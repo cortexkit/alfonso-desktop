@@ -11,6 +11,19 @@ fn has(report: &str, line: &str) -> bool {
     report.lines().any(|l| l == line)
 }
 
+/// Whether the test's own process has `fd` open for the programs it starts,
+/// beside the three standard streams. Rust opens nothing that way.
+#[cfg(target_os = "linux")]
+fn started_with(fd: &str) -> bool {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).unwrap_or_default();
+    let flags = (info.lines())
+        .find_map(|l| l.strip_prefix("flags:"))
+        .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok());
+    const CLOSED_BY_EXEC: u32 = 0o2_000_000;
+    let number: u32 = fd.parse().expect("a number");
+    number > 2 && flags.is_some_and(|flags| flags & CLOSED_BY_EXEC == 0)
+}
+
 #[test]
 fn the_renderer_gets_two_pipes_its_own_folder_and_nothing_else() {
     let scratch = Scratch::new(&format!("A m report {MEASURE}"));
@@ -65,7 +78,22 @@ fn the_renderer_gets_two_pipes_its_own_folder_and_nothing_else() {
     // Standard input, output and error, and the folder the renderer was
     // listing them with: nothing else is open.
     #[cfg(unix)]
-    assert!(has(&report, "fds 0,1,2,3"), "{report}");
+    {
+        let open = report
+            .lines()
+            .find_map(|l| l.strip_prefix("fds "))
+            .expect("the renderer's open files");
+        // Linux passes on what this test itself was started with, as a runner at
+        // GitHub leaves files open. The app stops that for all its programs
+        // at once, when it starts.
+        let open: Vec<&str> = open.split(',').collect();
+        #[cfg(target_os = "linux")]
+        let open: Vec<&str> = open.into_iter().filter(|fd| !started_with(fd)).collect();
+        assert!(
+            open.starts_with(&["0", "1", "2"]) && open.len() == 4,
+            "{report}"
+        );
+    }
     #[cfg(windows)]
     {
         assert!(has(&report, "console none"), "{report}");

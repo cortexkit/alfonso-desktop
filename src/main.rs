@@ -3286,6 +3286,8 @@ fn app_with_state(size: (f32, f32), min_size: (f32, f32), init: fn() -> App) -> 
 fn main() {
     #[cfg(target_os = "linux")]
     linux_startup::disable_dumps();
+    #[cfg(target_os = "linux")]
+    linux_startup::pass_no_open_files_on();
     // Before anything slow, so no other build can have taken this one's place
     // on the disk.
     module_health::recovery::remember_program();

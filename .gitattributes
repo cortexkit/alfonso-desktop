@@ -1,0 +1,3 @@
+# Every file is checked out byte for byte, on Windows too. The samples in
+# fixtures/ are compared by their checksums, and tests read the sources as text.
+* -text

@@ -736,8 +736,8 @@ fn a_scene_of_a_start_and_then_of_the_page_never_quits() {
 }
 
 /// A build put in this one's place while the app starts must not pass for
-/// the one that is running, so only the Linux guard against another process
-/// attaching, which takes no time, may come before the note of its file.
+/// the one that is running, so only the two Linux guards, one system call each,
+/// may come before the note of its file.
 #[test]
 fn main_notes_the_running_program_before_anything_slow() {
     let source = include_str!("../../main.rs");
@@ -746,13 +746,15 @@ fn main_notes_the_running_program_before_anything_slow() {
         .lines()
         .map(str::trim)
         .filter(|line| !line.starts_with("//"))
-        .take(3)
+        .take(5)
         .collect();
     assert_eq!(
         first,
         [
             "#[cfg(target_os = \"linux\")]",
             "linux_startup::disable_dumps();",
+            "#[cfg(target_os = \"linux\")]",
+            "linux_startup::pass_no_open_files_on();",
             "module_health::recovery::remember_program();",
         ]
     );

@@ -243,9 +243,10 @@ fn check_again_reads_once_without_the_gate_and_a_failed_read_offers_it_anew() {
     let release = a.pause_reply(GET);
     press(&mut w, CHECK_AGAIN);
     w.until("the read Check again asked for", |s| {
-        drawn(s).is_some_and(|drawn| {
-            drawn.status == Some(Status::Checking) && drawn.check_again.is_none()
-        })
+        gets(&a).len() >= 2
+            && drawn(s).is_some_and(|drawn| {
+                drawn.status == Some(Status::Checking) && drawn.check_again.is_none()
+            })
     });
     w.rt.frame(0.);
     assert_eq!(gets(&a), vec![get_params(); 2]);

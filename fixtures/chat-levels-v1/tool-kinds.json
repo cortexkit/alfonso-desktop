@@ -56,7 +56,17 @@
       "kind": "edits"
     },
     {
+      "tool": "move",
+      "when": null,
+      "kind": "edits"
+    },
+    {
       "tool": "ast_grep_replace",
+      "when": null,
+      "kind": "edits"
+    },
+    {
+      "tool": "ast_replace",
       "when": null,
       "kind": "edits"
     },
@@ -116,6 +126,11 @@
       "kind": "reads"
     },
     {
+      "tool": "callgraph",
+      "when": null,
+      "kind": "reads"
+    },
+    {
       "tool": "aft_inspect",
       "when": null,
       "kind": "reads"
@@ -131,7 +146,17 @@
       "kind": "reads"
     },
     {
+      "tool": "conflicts",
+      "when": null,
+      "kind": "reads"
+    },
+    {
       "tool": "ast_grep_search",
+      "when": null,
+      "kind": "reads"
+    },
+    {
+      "tool": "ast_search",
       "when": null,
       "kind": "reads"
     },
@@ -142,6 +167,11 @@
     },
     {
       "tool": "code_search",
+      "when": null,
+      "kind": "reads"
+    },
+    {
+      "tool": "github_code_search",
       "when": null,
       "kind": "reads"
     },
@@ -267,7 +297,23 @@
       "kind": "edits"
     },
     {
+      "tool": "safety",
+      "when": {
+        "field": "op",
+        "any_of": [
+          "undo",
+          "restore"
+        ]
+      },
+      "kind": "edits"
+    },
+    {
       "tool": "aft_safety",
+      "when": null,
+      "kind": "housekeeping"
+    },
+    {
+      "tool": "safety",
       "when": null,
       "kind": "housekeeping"
     }

@@ -93,14 +93,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast --workspace --exclude alfonso-desktop
 
-      # All of the window's tests in one program take about 13 GB to build,
-      # more than GitHub's Macs have.
+      # All of the window's tests in one program take about 13 GB to build, so
+      # they are built five areas at a time.
       - name: Window tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os != 'macOS' }}
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
-          AT_ONCE: ${{ runner.os == 'macOS' && 1 || 5 }}
-        run: script/window-tests "$AT_ONCE"
+        run: script/window-tests 5
+
+      # GitHub's Macs have memory for one area at a time, and all of them would
+      # take longer than a job may. So these run only the tests that belong to
+      # no area. The maintainers run every area on a Mac of their own before a
+      # change goes in.
+      - name: Window tests of no area
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          ALFONSO_TESTS: none
+        run: cargo test --locked --no-fail-fast --bin alfonso-desktop
 
       # The window tests that run the real PDF renderer program, and the
       # stand-in renderer one of them starts and leaves hanging, are ignored

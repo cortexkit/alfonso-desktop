@@ -1069,9 +1069,21 @@ fn the_permissions_page_reads_a_paired_list_and_a_click_in_its_window_revokes_a_
         let item = crate::menu::Item::action("Revoke", move |s: &mut App, tx: &mut Tx| {
             out.set(revoke_paired_row(s, &pressed, &grant, tx));
         });
-        crate::menu::Opened::new(crate::holder::pane_key(2), "Permission", vec![item]).show(s, tx);
+        // In the middle of the window: near its top, Windows draws its own
+        // buttons over whatever is there.
+        let mut item = Some(item);
+        crate::menu::Opened::from_rows_at(
+            [400., 300.],
+            "Permission",
+            [alfonso_core::menus::Row::Command(())],
+            |()| item.take().expect("one row"),
+        )
+        .expect("a menu with a row")
+        .show(s, tx);
     });
     settle(&mut rig.rt, 3);
+    // It stands still before its row is looked up for the click.
+    rig.rt.frame(1.);
     let elements = rig.rt.elements();
     let menu = elements
         .iter()
@@ -1088,7 +1100,12 @@ fn the_permissions_page_reads_a_paired_list_and_a_click_in_its_window_revokes_a_
         })
         .expect("the menu's row")
         .rect;
-    rig.rt.frame(1.);
+    let hit: Vec<String> = rig
+        .rt
+        .elements_at(item[0] + item[2] / 2., item[1] + item[3] / 2.)
+        .iter()
+        .map(|hit| hit.path().to_owned())
+        .collect();
     click(&mut rig.rt, item);
     settle(&mut rig.rt, 2);
     let still_open = rig
@@ -1098,8 +1115,8 @@ fn the_permissions_page_reads_a_paired_list_and_a_click_in_its_window_revokes_a_
         .any(|e| !e.exiting && e.key.as_deref() == Some(crate::menu::SURFACE));
     assert!(
         sent.get(),
-        "the click at {item:?} revoked nothing; the menu is still open: {still_open}, asked of \
-         the gate: {:?}",
+        "the click at {item:?} revoked nothing; the menu is still open: {still_open}, under the \
+         click: {hit:?}, asked of the gate: {:?}",
         crate::gate::take_attempted()
     );
     let passed = crate::gate::take_authorized();

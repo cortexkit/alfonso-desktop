@@ -262,7 +262,8 @@ fn only_the_check_confirms_a_press() {
             let source = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
             let source = source.split("\n#[cfg(test)]\n#[test]\n").next().unwrap();
             if source.contains(".confirm_assistive(") {
-                callers.push(path.strip_prefix(root).unwrap().display().to_string());
+                let caller = path.strip_prefix(root).unwrap().display().to_string();
+                callers.push(caller.replace('\\', "/"));
             }
         }
     }

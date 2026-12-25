@@ -37,7 +37,7 @@ The app owns no agent state. Every fact it shows is a reply from a module of the
 | Panes | `src/panes/`, `src/chat/` | One component each, drawn from core's rules. |
 | Dialogs | `src/dialog/` | Asks, approvals, tool calls, documents, rooms, devices, Stop everything. |
 | Input | `crates/wire/src/gate.rs`, `crates/wire/src/hold.rs`, `src/gate.rs`, `crates/core/src/window_keys.rs`, `crates/core/src/pane_keys.rs` | The input gate, hold-to-act, and the keys. |
-| The Linux desktop | `src/linux_startup.rs`, `crates/core/src/start_check.rs`, `crates/bus-helper` | Keeps other programs out of the app's memory, reaches the desktop's portal all the same, and checks before the window opens that the system has the libraries and the Vulkan driver it needs. |
+| The Linux desktop | `src/linux_startup.rs`, `crates/core/src/start_check.rs`, `crates/bus-helper` | Keeps other programs out of the app's memory, passes no file the app was started with on to the programs it starts, reaches the desktop's portal all the same, and checks before the window opens that the system has the libraries and the Vulkan driver it needs. |
 | Web pages | `crates/page-view`, `src/panes/document/native_page.rs` | A Fonso's HTML page in the system web view. |
 | Launcher | `crates/launcher` | Opens the app through the daemon on Windows and Linux. Its library, which the app uses too, shows a person the copy that is already open. |
 | App icon color | `crates/dock-tile`, `src/dock_icon.rs` | The picked color on the real icon, on macOS: the running app's, and the Dock's while the app is closed. |

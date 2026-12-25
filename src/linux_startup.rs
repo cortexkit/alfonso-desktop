@@ -20,6 +20,26 @@ pub fn disable_dumps() {
     }
 }
 
+/// Rust closes in a child what the app opened itself, but not what the app was
+/// started with: a terminal, a desktop or a test runner can leave files open
+/// for every program that comes after it. No program that the app starts gets
+/// them, and least of all the PDF renderer, which reads documents from
+/// strangers. It closes nothing here: what is open is only marked to be closed
+/// in a program that is started.
+#[cfg(target_os = "linux")]
+pub fn pass_no_open_files_on() {
+    // SAFETY: The call takes numbers alone and leaves every file open. A system
+    // older than Linux 5.11 doesn't know it, and the app runs there as before.
+    unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3 as libc::c_uint,
+            libc::c_uint::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn exit_for_vulkan_error(error: rune::LinuxVulkanDirectError) -> ! {
     vulkan_failure(program(), error).exit()
@@ -277,6 +297,25 @@ fn linux_disables_dumps_at_the_start_of_main() {
     );
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_file_the_app_was_started_with_reaches_no_program_it_starts() {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    let file = std::fs::File::open("/dev/null").unwrap();
+    // SAFETY: `file` is open, and the copy belongs to nobody else.
+    let left_open = unsafe { OwnedFd::from_raw_fd(libc::dup(file.as_raw_fd())) };
+    let seen_by_a_child = || {
+        std::process::Command::new("test")
+            .args(["-e", &format!("/proc/self/fd/{}", left_open.as_raw_fd())])
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(seen_by_a_child(), "a copy is passed on");
+    pass_no_open_files_on();
+    assert!(!seen_by_a_child());
+}
+
 #[cfg(test)]
 #[test]
 fn linux_vulkan_opt_in_precedes_app_startup() {
@@ -290,6 +329,8 @@ fn linux_vulkan_opt_in_precedes_app_startup() {
     let startup = [
         "#[cfg(target_os = \"linux\")]",
         "linux_startup::disable_dumps();",
+        "#[cfg(target_os = \"linux\")]",
+        "linux_startup::pass_no_open_files_on();",
         "module_health::recovery::remember_program();",
         "#[cfg(target_os = \"linux\")]",
         "if instance::only_checks_start() {",

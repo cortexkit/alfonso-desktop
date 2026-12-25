@@ -46,8 +46,9 @@ script/source-checks
 The tests draw the app's screens without a window, which needs a graphics device; on Linux a software
 Vulkan driver is enough. All of the window's tests in one program take about 13 GB of memory to build.
 On a computer with less, run `cargo test --locked --workspace --exclude alfonso-desktop` and
-`script/window-tests`, which builds them one area at a time. CI runs clippy and the tests on all three systems, and formatting, the second
-clippy and `script/source-checks` on Linux. `script/gate` is the maintainers'
+`script/window-tests`, which builds them one area at a time. CI runs clippy and the tests on all three systems, the
+window's tests on Linux and Windows, and formatting, the second clippy and `script/source-checks` on Linux.
+GitHub's Macs are too small for the window's tests, so the maintainers run those on a Mac before a change goes in. `script/gate` is the maintainers'
 way to run them on CortexKit's own build servers; you don't need it.
 
 A bug fix comes with a test that fails without the fix.

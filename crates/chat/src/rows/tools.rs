@@ -619,7 +619,9 @@ pub(super) struct KindRule {
 /// worker and room tools take the kinds their owners named; the kinds of
 /// the remaining tools are this app's guess. The phone app pins a copy of
 /// this table (`fixtures/chat-levels-v1/tool-kinds.json`) and sorts its
-/// own calls with it, so a change here regenerates that file.
+/// own calls with it, so a change here regenerates that file. It looks each
+/// name up as it comes, so a renamed tool has a row under both names, where
+/// this app asks for the first name only ([`view_key`]).
 pub(super) const KIND_RULES: &[KindRule] = &[
     KindRule {
         tool: "bash",
@@ -677,7 +679,17 @@ pub(super) const KIND_RULES: &[KindRule] = &[
         kind: Kind::Edits,
     },
     KindRule {
+        tool: "move",
+        when: None,
+        kind: Kind::Edits,
+    },
+    KindRule {
         tool: "ast_grep_replace",
+        when: None,
+        kind: Kind::Edits,
+    },
+    KindRule {
+        tool: "ast_replace",
         when: None,
         kind: Kind::Edits,
     },
@@ -737,6 +749,11 @@ pub(super) const KIND_RULES: &[KindRule] = &[
         kind: Kind::Reads,
     },
     KindRule {
+        tool: "callgraph",
+        when: None,
+        kind: Kind::Reads,
+    },
+    KindRule {
         tool: "aft_inspect",
         when: None,
         kind: Kind::Reads,
@@ -752,7 +769,17 @@ pub(super) const KIND_RULES: &[KindRule] = &[
         kind: Kind::Reads,
     },
     KindRule {
+        tool: "conflicts",
+        when: None,
+        kind: Kind::Reads,
+    },
+    KindRule {
         tool: "ast_grep_search",
+        when: None,
+        kind: Kind::Reads,
+    },
+    KindRule {
+        tool: "ast_search",
         when: None,
         kind: Kind::Reads,
     },
@@ -763,6 +790,11 @@ pub(super) const KIND_RULES: &[KindRule] = &[
     },
     KindRule {
         tool: "code_search",
+        when: None,
+        kind: Kind::Reads,
+    },
+    KindRule {
+        tool: "github_code_search",
         when: None,
         kind: Kind::Reads,
     },
@@ -876,7 +908,20 @@ pub(super) const KIND_RULES: &[KindRule] = &[
         kind: Kind::Edits,
     },
     KindRule {
+        tool: "safety",
+        when: Some(KindWhen {
+            field: "op",
+            any_of: &["undo", "restore"],
+        }),
+        kind: Kind::Edits,
+    },
+    KindRule {
         tool: "aft_safety",
+        when: None,
+        kind: Kind::Housekeeping,
+    },
+    KindRule {
+        tool: "safety",
         when: None,
         kind: Kind::Housekeeping,
     },
