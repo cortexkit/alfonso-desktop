@@ -1,0 +1,16 @@
+Producer: prefrontal
+Tag: phone-watch-v1.12 (tag object ec5700647)
+Commit: fcf3f4f79fd311c2095f4eb1e61055bcf630b9f0
+Source: test-vectors/phone-watch-v1/
+SHA256 of tagged SHA256SUMS: a061d3110dfaba3a325b89f1c510f160c0eab6787f7c4ad08afa9ca54f00d1fd
+
+The three ask attachment revision samples are pinned byte for byte from the tag:
+a file revised once, one revised twice, and one whose bytes changed and was then
+only retitled, which core keeps as a single earlier version.
+Each sample was checked against the tagged SHA256SUMS included here.
+
+`rooms.posts_watch/changes.json` and `SHA256SUMS` are the copies at commit
+b7865e146bfaf6a67c5c6e5bc635d5a0c71e949b (tag desktop-operator-vectors-v1.15), where
+shared rooms are merged in: a posts-watch notice that brings one post. SHA256 of
+that SHA256SUMS: 6ebd7d0da622def1691ba6654585d38a15d5674f12077d8a1be63652c48d78be.
+The three ask samples are unchanged there.

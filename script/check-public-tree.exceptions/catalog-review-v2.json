@@ -1,0 +1,92 @@
+[
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-google-calendar-first-install.json",
+    "category": "host",
+    "sha256": "fdd2539dd2d827bb5dbbad65c37c0dd96ef530e652a4227c370aec91e89118ba",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-google-chat-first-install.json",
+    "category": "host",
+    "sha256": "6aa55096b8d46a44b4a3cb32ddd16072c8873b6c75d251fd1ac352c8493a9ba6",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-google-docs-first-install.json",
+    "category": "host",
+    "sha256": "236c4ced75a30b73a6c6b3a3fdce90b1df6690c9cf62859b4afb18c7d76a7114",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-google-drive-first-install.json",
+    "category": "host",
+    "sha256": "e4bc1c503491fcfb7c1f2104a50c22dc533305fe6dd16a06b29f65e5be080882",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-google-sheets-first-install.json",
+    "category": "host",
+    "sha256": "da14279d1abb5d6089633bcac33741727c0f71db3026fe214a9a15fac9586258",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-google-slides-first-install.json",
+    "category": "host",
+    "sha256": "7ffe524d19596f3dfb9a488278711871d6c74f8104c407191cd5712df06da345",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-google-tasks-first-install.json",
+    "category": "host",
+    "sha256": "b1202cf10d3d545ba72282743acd97c901d5092f692cc96230b53d1fa231056d",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-slack-first-install.json",
+    "category": "host",
+    "sha256": "88cd676d4760110949486a250a871773b966293ce5e048241860a7758c65c68a",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/google-slack-slack-scope-update.json",
+    "category": "host",
+    "sha256": "a186049e902dd1f61c7a5311aafbb64dffec531dde0a78f1b076be40b42b596b",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/hire-github-skills.json",
+    "category": "execution-id",
+    "sha256": "2e42a7b2980e0c6cde729674100ee68e5fddc0b1417546e24c0c7b9c9b563f99",
+    "reason": "Ids made by the test program that recorded the sample"
+  },
+  {
+    "path": "fixtures/catalog-review-v2/hire-person-workspace.json",
+    "category": "execution-id",
+    "sha256": "a3be11778353bfa056496624ab85281c6302f74590aff63d6e9c6056a54e6e87",
+    "reason": "Ids made by the test program that recorded the sample"
+  },
+  {
+    "path": "fixtures/catalog-review-v2/hire-person.json",
+    "category": "execution-id",
+    "sha256": "5a222d6b5a14a79d7bd00fcb34556032260e8e68d1aa0eb6b0eb9f1af7bf163b",
+    "reason": "Ids made by the test program that recorded the sample"
+  },
+  {
+    "path": "fixtures/catalog-review-v2/hire.json",
+    "category": "execution-id",
+    "sha256": "83caf1f4c495e6dff38cfa2b9a2b411ca4d55adcae5fb6c053999348ef4a4734",
+    "reason": "Ids made by the test program that recorded the sample"
+  },
+  {
+    "path": "fixtures/catalog-review-v2/phone-key-provider.json",
+    "category": "host",
+    "sha256": "788e3c5b448e79367d70201734743afa65ec62319772dab49a60b5caf5ea2846",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/catalog-review-v2/plugin-install-slack.json",
+    "category": "host",
+    "sha256": "bdc0577b9f6066f087f0e06d0f3e1ffa34f452d88ffdb9f9f0e87e17ff3dabeb",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  }
+]

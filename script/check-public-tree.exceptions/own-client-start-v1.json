@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/own-client-start-v1/cases.json",
+    "category": "account-id",
+    "sha256": "bec79c9be50139834be40915fc15d266940615ee57b3d09eb9d7a495f0634002",
+    "reason": "Invented account names in the Credential Vault's samples."
+  },
+  {
+    "path": "fixtures/own-client-start-v1/cases.json",
+    "category": "host",
+    "sha256": "bec79c9be50139834be40915fc15d266940615ee57b3d09eb9d7a495f0634002",
+    "reason": "Slack's public sign-in page."
+  }
+]

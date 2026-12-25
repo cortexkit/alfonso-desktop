@@ -1,0 +1,12 @@
+{
+  "signed_in": true,
+  "account_id": "acct-example-0001",
+  "methods": null,
+  "computer": null,
+  "deletion": null,
+  "reachable": false,
+  "error": {
+    "code": "transport_error",
+    "message": "The account service could not be reached."
+  }
+}

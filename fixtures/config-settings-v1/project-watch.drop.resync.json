@@ -1,0 +1,48 @@
+{
+  "event": "resync",
+  "modules": [
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "gated": true,
+      "module_id": "a",
+      "schema_digest": "sha256:50f4d8ad093176c1878045c8a9819005b09492f01ca2c3fc2342d0a2394e3ef4",
+      "status": "adopted",
+      "view_problems": [
+        {
+          "code": "value_invalid",
+          "file": "/home/example/repos/workspace/.cortexkit/a.jsonc",
+          "project_id": "A",
+          "scope": "project"
+        }
+      ]
+    },
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "file_error": {
+        "code": "value_invalid",
+        "layer": "workspace",
+        "message": "configuration must be JSON with unique keys and lossless finite numbers",
+        "path": "/home/example/repos/workspace/.cortexkit/a.jsonc"
+      },
+      "gated": true,
+      "module_id": "a",
+      "project_id": "A",
+      "schema_digest": "sha256:50f4d8ad093176c1878045c8a9819005b09492f01ca2c3fc2342d0a2394e3ef4",
+      "status": "adopted",
+      "workspace_id": "W"
+    },
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "display_name": "CortexKit service",
+      "gated": true,
+      "module_id": "daemon",
+      "schema_digest": "sha256:1186e57fafd88bd67807e17a5d51a146c56270e08416eb96695e2563f015e927",
+      "status": "adopted"
+    }
+  ],
+  "op": "config.watch",
+  "stamped": false
+}

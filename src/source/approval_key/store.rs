@@ -1,0 +1,754 @@
+//! This computer's approval and deposit keys (`alfonso-approval-key`), opened
+//! on first need and used off the window's thread: each call may wait for
+//! the system's own check of the person.
+
+use std::sync::{Arc, Mutex};
+
+use alfonso_approval_key::{
+    self as keys, CheckOutcome, GuardKind, KeyError, KeyForm, KeyKind, KeyStore, Slot,
+};
+use alfonso_core::approval_registration::{self as registration, KeyFailure, Keys, MadeKey};
+use alfonso_core::grant_approval;
+use alfonso_core::log_line;
+use alfonso_core::panes::approval_key::{System, check_reason};
+use alfonso_core::wire::app_confirm::{self, Confirmed};
+use alfonso_core::wire::paired_approval::local::LocalPlan;
+use alfonso_core::wire::paired_approval::registration::ApprovalPublicKey;
+use alfonso_core::wire::paired_approval::vault_kept::{SignRefusal, read_signature};
+use alfonso_core::wire::setting_status::SigningInput;
+use subc_client_rs::{AppConfirmAction, AppConfirmTargets};
+
+use super::here::{HereLink, Step};
+
+/// The one key pair this app keeps per user account, whichever computers it
+/// is registered with. On macOS it lives in the app's own keychain group,
+/// so the development app keeps keys of its own.
+pub(crate) fn slot() -> Slot {
+    #[cfg(target_os = "macos")]
+    let group = alfonso_core::instance::bundle_id().map(|id| format!("5R5846NBPW.{id}"));
+    #[cfg(not(target_os = "macos"))]
+    let group = None;
+    Slot::new("io.cortexkit.alfonso.approval", "desktop", group)
+}
+
+/// How to open the store, chosen when it is first needed.
+#[derive(Clone)]
+pub(crate) enum Opener {
+    /// The system's own store. On Windows it needs the window Windows
+    /// Hello's prompt belongs to, by its native handle.
+    System {
+        #[cfg_attr(
+            not(windows),
+            allow(dead_code, reason = "only Windows Hello needs a window")
+        )]
+        window: Option<usize>,
+    },
+    /// A test's store in memory, which never asks the person.
+    #[cfg(test)]
+    Memory(keys::memory::MemoryStore, KeyForm, GuardKind),
+}
+
+impl Opener {
+    /// Whether the store can't be opened yet, only because this window has no
+    /// native handle so far. That says nothing about the store.
+    pub(super) fn waits_for_window(&self) -> bool {
+        cfg!(windows) && matches!(self, Self::System { window: None })
+    }
+
+    fn open(&self) -> Result<KeyStore, KeyError> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::System { .. } => Ok(keys::macos::open()),
+            #[cfg(target_os = "linux")]
+            Self::System { .. } => Ok(keys::linux::open()),
+            #[cfg(windows)]
+            Self::System { window } => window
+                .map(keys::windows::open_for_window_handle)
+                .ok_or(KeyError::StoreUnavailable),
+            #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+            Self::System { .. } => Err(KeyError::StoreUnavailable),
+            #[cfg(test)]
+            Self::Memory(store, form, guard) => Ok(store.open(*form, *guard)),
+        }
+    }
+}
+
+/// The store, opened once and shared by every job.
+#[derive(Clone, Default)]
+pub(crate) struct Store {
+    held: Arc<Mutex<Option<KeyStore>>>,
+    /// Supplies the answer after a memory store's prompt is built, without
+    /// sending anything to a daemon. With no override the check succeeds.
+    #[cfg(test)]
+    pub(crate) check_in_memory: Option<MemoryCheck>,
+}
+
+#[cfg(test)]
+type MemoryCheck = Arc<dyn Fn(AppConfirmAction) -> CheckOutcome + Send + Sync>;
+
+impl Store {
+    fn get(&self, opener: &Opener) -> Result<KeyStore, KeyError> {
+        let mut held = self.held.lock().map_err(|_| KeyError::Backend)?;
+        if let Some(store) = &*held {
+            return Ok(store.clone());
+        }
+        let store = opener.open()?;
+        *held = Some(store.clone());
+        Ok(store)
+    }
+}
+
+/// What the store holds, as the registration rules see it, and whether
+/// the approval key takes only the computer's password.
+pub(crate) fn look(store: &Store, opener: &Opener) -> (Keys, Option<bool>) {
+    let store = match store.get(opener) {
+        Ok(store) => store,
+        Err(error) => {
+            let blocked = registration::Slot::Blocked(failure(error));
+            return (
+                Keys {
+                    approval: blocked.clone(),
+                    deposit: registration::Slot::Blocked(failure(error)),
+                },
+                None,
+            );
+        }
+    };
+    let slot = slot();
+    let (approval, password_only) = match store.find_approval(&slot) {
+        Ok(key) => (
+            approval_slot(&key),
+            Some(key.guard() == GuardKind::PasswordOnly),
+        ),
+        Err(error) => (missing(error), None),
+    };
+    let deposit = match store.find_deposit(&slot) {
+        Ok(key) => registration::Slot::Found(*key.public().as_bytes()),
+        Err(error) => missing(error),
+    };
+    (Keys { approval, deposit }, password_only)
+}
+
+fn approval_slot(key: &keys::ApprovalKey) -> registration::Slot<registration::ApprovalKey> {
+    let bytes = key.public().as_bytes();
+    let public = match key.form() {
+        KeyForm::P256 => bytes.try_into().ok().map(ApprovalPublicKey::P256),
+        KeyForm::Rsa2048 => Some(ApprovalPublicKey::Rsa(bytes)),
+    };
+    match public.and_then(|public| registration::ApprovalKey::from_public(public).ok()) {
+        Some(key) => registration::Slot::Found(key),
+        None => registration::Slot::Blocked(KeyFailure::UnsupportedApprovalForm),
+    }
+}
+
+fn missing<K>(error: KeyError) -> registration::Slot<K> {
+    match error {
+        KeyError::Gone(_) => registration::Slot::Missing,
+        KeyError::HalfMade(_) => registration::Slot::HalfMade(None),
+        other => registration::Slot::Blocked(failure(other)),
+    }
+}
+
+fn failure(error: KeyError) -> KeyFailure {
+    match error {
+        KeyError::NoStore => KeyFailure::NoStore,
+        KeyError::StoreUnavailable | KeyError::Gone(_) => KeyFailure::LockedOrUnavailable,
+        KeyError::CheckUnavailable => KeyFailure::CheckUnavailable,
+        KeyError::CancelledOrDeclined => KeyFailure::Cancelled,
+        KeyError::HalfMade(_) | KeyError::Backend => KeyFailure::Backend,
+    }
+}
+
+/// Makes the key the rules asked for, or repairs a half-made one by
+/// removing what is left of it first.
+pub(crate) fn make(
+    store: &Store,
+    opener: &Opener,
+    kind: registration::KeyKind,
+    action: registration::KeyAction,
+) -> Result<MadeKey, KeyFailure> {
+    let store = store.get(opener).map_err(failure)?;
+    let slot = slot();
+    let stored = match kind {
+        registration::KeyKind::Approval => KeyKind::Approval,
+        registration::KeyKind::Deposit => KeyKind::Deposit,
+    };
+    if let registration::KeyAction::RepairHalfMade(_) = action {
+        store.delete(&slot, stored).map_err(failure)?;
+    }
+    match kind {
+        registration::KeyKind::Approval => {
+            let key = store.make_approval_if_absent(&slot).map_err(failure)?;
+            match approval_slot(&key) {
+                registration::Slot::Found(key) => Ok(MadeKey::Approval(key)),
+                _ => Err(KeyFailure::UnsupportedApprovalForm),
+            }
+        }
+        registration::KeyKind::Deposit => {
+            let key = store.make_deposit_if_absent(&slot).map_err(failure)?;
+            Ok(MadeKey::Deposit(*key.public().as_bytes()))
+        }
+    }
+}
+
+/// A permission review can make an absent key but never repair a slot.
+pub(super) fn make_grant_approval(
+    store: &Store,
+    opener: &Opener,
+) -> Result<(registration::ApprovalKey, keys::KeyOrigin), KeyFailure> {
+    let store = store.get(opener).map_err(failure)?;
+    let (key, origin) = store.make_approval_with_origin(&slot()).map_err(failure)?;
+    match approval_slot(&key) {
+        registration::Slot::Found(key) => Ok((key, origin)),
+        _ => Err(KeyFailure::UnsupportedApprovalForm),
+    }
+}
+
+/// The removal of both keys, after the last computer they were registered
+/// with let them go.
+pub(crate) fn delete_both(store: &Store, opener: &Opener) -> Result<(), KeyError> {
+    let store = store.get(opener)?;
+    let slot = slot();
+    store.delete(&slot, KeyKind::Approval)?;
+    store.delete(&slot, KeyKind::Deposit)
+}
+
+/// How the daemon's own check is asked for, on a system whose key store
+/// leaves the check to the app (Linux): over this app's connection, naming
+/// the computer and what is asked. None where the daemon doesn't offer it.
+#[derive(Clone)]
+pub(crate) struct DaemonCheck {
+    pub(crate) runtime: tokio::runtime::Handle,
+    pub(crate) consumer: Arc<subc_client_rs::SubcConsumer>,
+}
+
+/// The way to this computer's Credential Vault, which signs on a computer
+/// whose approval key it keeps: over this computer's own connection, while it
+/// is still the one at `epoch`.
+pub(super) struct VaultLink {
+    pub(super) runtime: tokio::runtime::Handle,
+    pub(super) link: Arc<dyn HereLink>,
+    pub(super) epoch: u64,
+}
+
+/// Why a signature didn't come, beyond cancelled or failed, so the screen
+/// can say it in the check's own terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unsigned {
+    /// The person declined this computer's check.
+    Declined,
+    /// No check of the person could be shown.
+    Unavailable,
+    Failed,
+}
+
+/// Each check must name the operation that produced the signing input.
+#[derive(PartialEq, Eq)]
+enum Kind {
+    Paired,
+    Shared,
+    /// A whole card: a permission's, or an automation's.
+    Card,
+    /// A change of this computer's own settings.
+    Here,
+}
+
+impl Kind {
+    /// Whether the signature must come from one exact registered key, which
+    /// the store is then checked for before the person is asked.
+    fn names_its_key(&self) -> bool {
+        matches!(self, Self::Card | Self::Here)
+    }
+}
+
+/// Signs one approval after this computer's check of the person.
+pub(crate) struct Signer {
+    store: Store,
+    opener: Opener,
+    system: System,
+    daemon: Option<DaemonCheck>,
+    action: AppConfirmAction,
+    kind: Kind,
+    reason: String,
+    /// Only a whole card's signer has one.
+    vault: Option<VaultLink>,
+    /// Why the last signature didn't come, read after the job.
+    pub(crate) unsigned: Arc<Mutex<Option<Unsigned>>>,
+}
+
+impl Signer {
+    /// For a shared spending limit, use the action built from the checked
+    /// change, with no paired details. For a paired approval, also pass the
+    /// original name and summary so the native prompt keeps its wording even
+    /// when the daemon's action needs whitespace removed.
+    pub(crate) fn new(
+        store: Store,
+        opener: Opener,
+        system: System,
+        daemon: Option<DaemonCheck>,
+        action: AppConfirmAction,
+        paired: Option<(&str, &str)>,
+    ) -> Option<Self> {
+        let (kind, reason) = match (&action, paired) {
+            (AppConfirmAction::ApproveForComputer { .. }, Some((name, summary)))
+                if app_confirm::approve_for_computer(name, summary) == action =>
+            {
+                (Kind::Paired, check_reason(name, summary))
+            }
+            (
+                AppConfirmAction::ApproveGrant {
+                    targets: AppConfirmTargets::EveryComputer,
+                    summary,
+                },
+                None,
+            ) => (Kind::Shared, format!("{summary} on all computers.")),
+            (AppConfirmAction::ApproveGrant { targets, summary }, None) => {
+                // Name the computers that will receive the bot permissions,
+                // not the computer that filed the permission request.
+                let scope = match targets {
+                    AppConfirmTargets::Names(names) if (1..=6).contains(&names.len()) => {
+                        let (last, rest) = names.split_last()?;
+                        if rest.is_empty() {
+                            last.clone()
+                        } else {
+                            format!("{} and {last}", rest.join(", "))
+                        }
+                    }
+                    AppConfirmTargets::Count {
+                        count: count @ 7..=64,
+                    } => counted_scope(count),
+                    _ => return None,
+                };
+                (Kind::Card, format!("Approve on {scope}: {summary}"))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            store,
+            opener,
+            system,
+            daemon,
+            action,
+            kind,
+            reason,
+            vault: None,
+            unsigned: Default::default(),
+        })
+    }
+
+    /// The same signer, for a card that the vault behind `vault` may have to
+    /// sign.
+    pub(super) fn with_vault(self, vault: Option<VaultLink>) -> Self {
+        Self { vault, ..self }
+    }
+
+    /// For the card whose one check asks for `facts`; none when that can't be
+    /// asked. `filed` names the computer that filed it, which the daemon's
+    /// own prompt says of an automation.
+    pub(crate) fn for_card(
+        store: Store,
+        opener: Opener,
+        system: System,
+        daemon: Option<DaemonCheck>,
+        facts: &grant_approval::ConfirmationFacts,
+        filed: &str,
+    ) -> Option<Self> {
+        if facts.is_automation() {
+            let reason = facts.summary();
+            return Some(Self {
+                action: app_confirm::approve_for_computer(filed, &reason),
+                store,
+                opener,
+                system,
+                daemon,
+                kind: Kind::Card,
+                reason,
+                vault: None,
+                unsigned: Default::default(),
+            });
+        }
+        let action = app_confirm::approve_bot_permissions(facts);
+        let mut signer = Self::new(store, opener, system, daemon, action, None)?;
+        if facts.signed_things() > 1 {
+            signer.reason = fitted(signer.reason, &signer.action, facts.computers().len());
+        }
+        Some(signer)
+    }
+
+    /// For one change of this computer's own settings, asked for by a card
+    /// titled `title`.
+    pub(crate) fn for_this_computer(
+        store: Store,
+        opener: Opener,
+        system: System,
+        daemon: Option<DaemonCheck>,
+        title: &str,
+    ) -> Option<Self> {
+        let here = alfonso_core::panes::approval_key::THIS_COMPUTER;
+        let action = app_confirm::approve_for_computer(here, title);
+        let paired = Self::new(store, opener, system, daemon, action, Some((here, title)))?;
+        Some(Self {
+            kind: Kind::Here,
+            ..paired
+        })
+    }
+
+    /// The private path to the key store's one raw signing call. Core creates
+    /// each signing job only after it uses the person's press to authorize
+    /// that operation once. Only the job can create the typed signing input.
+    fn sign_bytes(
+        &self,
+        bytes: &[u8],
+        kind: Kind,
+        public: Option<&[u8]>,
+        check: impl FnOnce() -> CheckOutcome,
+    ) -> Result<Vec<u8>, Unsigned> {
+        let result = if self.kind == kind && kind.names_its_key() == public.is_some() {
+            self.sign_inner(bytes, public, check)
+        } else {
+            Err(Unsigned::Failed)
+        };
+        if let Err(why) = result
+            && let Ok(mut held) = self.unsigned.lock()
+        {
+            *held = Some(why);
+        }
+        result
+    }
+
+    fn sign_inner(
+        &self,
+        bytes: &[u8],
+        public: Option<&[u8]>,
+        check: impl FnOnce() -> CheckOutcome,
+    ) -> Result<Vec<u8>, Unsigned> {
+        let (store, key) = approval_for_signing(&self.store, &self.opener)?;
+        if public.is_some_and(|expected| key.public().as_bytes() != expected) {
+            return Err(Unsigned::Failed);
+        }
+        sign_with_check(&store, &key, bytes, &self.reason, check)
+    }
+
+    /// The check the daemon shows when the key store leaves the prompt to
+    /// the app, and the daemon offers it.
+    fn daemon_check(&self) -> CheckOutcome {
+        let action = self.action.clone();
+        self.check_result(action)
+    }
+
+    fn check_result(&self, action: AppConfirmAction) -> CheckOutcome {
+        #[cfg(test)]
+        if matches!(self.opener, Opener::Memory(..)) {
+            return self
+                .store
+                .check_in_memory
+                .as_ref()
+                .map_or(CheckOutcome::Approved, |check| check(action));
+        }
+        confirm_with_daemon(self.system, self.daemon.as_ref(), action)
+    }
+}
+
+fn approval_for_signing(
+    store: &Store,
+    opener: &Opener,
+) -> Result<(KeyStore, keys::ApprovalKey), Unsigned> {
+    let store = store.get(opener).map_err(|_| Unsigned::Unavailable)?;
+    let key = store.find_approval(&slot()).map_err(|error| match error {
+        KeyError::CancelledOrDeclined => Unsigned::Declined,
+        _ => Unsigned::Failed,
+    })?;
+    Ok((store, key))
+}
+
+fn sign_with_check(
+    store: &KeyStore,
+    key: &keys::ApprovalKey,
+    bytes: &[u8],
+    reason: &str,
+    check: impl FnOnce() -> CheckOutcome,
+) -> Result<Vec<u8>, Unsigned> {
+    let mut declined = false;
+    let result = keys::sign_desktop_approval_bytes(store, key, bytes, reason, |_| {
+        let outcome = check();
+        declined = outcome == CheckOutcome::CancelledOrDeclined;
+        outcome
+    });
+    result.map_err(|error| match error {
+        KeyError::CancelledOrDeclined => Unsigned::Declined,
+        KeyError::CheckUnavailable => Unsigned::Unavailable,
+        _ if declined => Unsigned::Declined,
+        _ => Unsigned::Failed,
+    })
+}
+
+fn confirm_with_daemon(
+    system: System,
+    daemon: Option<&DaemonCheck>,
+    action: AppConfirmAction,
+) -> CheckOutcome {
+    let Some(daemon) = daemon.filter(|_| system == System::Linux) else {
+        return CheckOutcome::Unavailable;
+    };
+    let answer = daemon.runtime.block_on(daemon.consumer.app_confirm(action));
+    match app_confirm::confirmed(&answer) {
+        Confirmed::Yes => CheckOutcome::Approved,
+        Confirmed::Declined => CheckOutcome::CancelledOrDeclined,
+        Confirmed::Unavailable => CheckOutcome::Unavailable,
+    }
+}
+
+/// A separate signing purpose: the key lookup does not expose bytes to sign
+/// until core compares the job's opaque prompt and the registered slot key.
+pub(super) struct ReviewSigner {
+    pub(super) store: Store,
+    pub(super) opener: Opener,
+    pub(super) system: System,
+    pub(super) daemon: Option<(DaemonCheck, u64)>,
+    pub(super) prompt: alfonso_core::presence_approval::ReviewPrompt,
+}
+
+impl ReviewSigner {
+    pub(super) fn with_check(
+        &self,
+        current: impl Fn() -> bool,
+    ) -> impl alfonso_core::presence_approval::ReviewSigner {
+        GuardedReviewSigner {
+            signer: self,
+            current,
+        }
+    }
+}
+
+struct GuardedReviewSigner<'a, F> {
+    signer: &'a ReviewSigner,
+    current: F,
+}
+
+impl<F: Fn() -> bool> alfonso_core::presence_approval::ReviewSigner for GuardedReviewSigner<'_, F> {
+    fn sign(
+        &self,
+        input: alfonso_core::presence_approval::ReviewSigningInput<'_>,
+    ) -> Result<Vec<u8>, alfonso_core::presence_approval::SignError> {
+        use alfonso_core::presence_approval::SignError;
+        let signer = self.signer;
+        let (store, key) =
+            approval_for_signing(&signer.store, &signer.opener).map_err(review_sign_error)?;
+        let material = input
+            .authorize(&signer.prompt, key.public().as_bytes())
+            .map_err(|_| SignError::Failed)?;
+        if !(self.current)() {
+            return Err(SignError::Failed);
+        }
+        sign_with_check(
+            &store,
+            &key,
+            material.as_bytes(),
+            &material.check_reason(),
+            || {
+                let action = material.app_confirm_action();
+                #[cfg(test)]
+                if matches!(signer.opener, Opener::Memory(..))
+                    && let Some(check) = &signer.store.check_in_memory
+                {
+                    return check(action);
+                }
+                let daemon = signer.daemon.as_ref().and_then(|(daemon, epoch)| {
+                    (daemon.consumer.current_epoch() == *epoch).then_some(daemon)
+                });
+                let outcome = confirm_with_daemon(signer.system, daemon, action);
+                if signer
+                    .daemon
+                    .as_ref()
+                    .is_some_and(|(daemon, epoch)| daemon.consumer.current_epoch() != *epoch)
+                {
+                    CheckOutcome::Unavailable
+                } else {
+                    outcome
+                }
+            },
+        )
+        .map_err(review_sign_error)
+    }
+}
+
+fn review_sign_error(why: Unsigned) -> alfonso_core::presence_approval::SignError {
+    use alfonso_core::presence_approval::SignError;
+    match why {
+        Unsigned::Declined => SignError::Cancelled,
+        _ => SignError::Failed,
+    }
+}
+
+impl alfonso_core::presence_approval::Signer for Signer {
+    fn sign(
+        &self,
+        input: alfonso_core::presence_approval::SigningInput,
+    ) -> Result<Vec<u8>, alfonso_core::presence_approval::SignError> {
+        use alfonso_core::presence_approval::SignError;
+        self.sign_bytes(input.as_bytes(), Kind::Paired, None, || self.daemon_check())
+            .map_err(|why| match why {
+                Unsigned::Declined => SignError::Cancelled,
+                _ => SignError::Failed,
+            })
+    }
+}
+
+impl alfonso_core::vault_card_approval::Signer for Signer {
+    fn sign(
+        &self,
+        input: alfonso_core::vault_card_approval::SigningInput<'_>,
+    ) -> Result<Vec<u8>, alfonso_core::vault_card_approval::SignError> {
+        use alfonso_core::vault_card_approval::SignError;
+        self.sign_bytes(input.as_bytes(), Kind::Paired, None, || self.daemon_check())
+            .map_err(|why| match why {
+                Unsigned::Declined => SignError::Cancelled,
+                _ => SignError::Failed,
+            })
+    }
+}
+
+/// A paired computer's fleet card, signed for that computer as its other
+/// paired approvals are, after the same check of the person.
+impl alfonso_core::fleet_secret_card::paired::Signer for Signer {
+    fn sign(
+        &self,
+        input: alfonso_core::fleet_secret_card::paired::SigningInput<'_>,
+    ) -> Result<Vec<u8>, alfonso_core::fleet_secret_card::paired::SignError> {
+        use alfonso_core::fleet_secret_card::paired::SignError;
+        self.sign_bytes(input.as_bytes(), Kind::Paired, None, || self.daemon_check())
+            .map_err(|why| match why {
+                Unsigned::Declined => SignError::Cancelled,
+                _ => SignError::Failed,
+            })
+    }
+}
+
+impl alfonso_core::wire::setting_status::Signer for Signer {
+    fn sign(
+        &self,
+        input: SigningInput<'_>,
+    ) -> Result<Vec<u8>, alfonso_core::vault_card_approval::SignError> {
+        use alfonso_core::vault_card_approval::SignError;
+        self.sign_bytes(input.as_bytes(), Kind::Shared, None, || self.daemon_check())
+            .map_err(|why| match why {
+                Unsigned::Declined => SignError::Cancelled,
+                _ => SignError::Failed,
+            })
+    }
+}
+
+impl alfonso_core::settings_card_approval::Signer for Signer {
+    fn sign(
+        &self,
+        input: alfonso_core::settings_card_approval::SigningInput<'_>,
+    ) -> Result<Vec<u8>, alfonso_core::settings_card_approval::SignError> {
+        use alfonso_core::settings_card_approval::SignError;
+        self.sign_bytes(input.as_bytes(), Kind::Here, Some(input.public()), || {
+            self.daemon_check()
+        })
+        .map_err(|why| match why {
+            Unsigned::Declined => SignError::Cancelled,
+            Unsigned::Unavailable => SignError::Unavailable,
+            Unsigned::Failed => SignError::Failed,
+        })
+    }
+}
+
+/// The most characters the check for a card with several records shows.
+const CHECK_TEXT: usize = 200;
+
+/// `reason`, or when it is longer than [`CHECK_TEXT`] the same with its
+/// `computers` counted: up to six long names can leave the question no room.
+/// The daemon lays its own prompt out and refuses a count of so few
+/// computers, so only this app's own text counts them.
+fn fitted(reason: String, action: &AppConfirmAction, computers: usize) -> String {
+    match action {
+        AppConfirmAction::ApproveGrant { summary, .. } if reason.chars().count() > CHECK_TEXT => {
+            format!("Approve on {}: {summary}", counted_scope(computers))
+        }
+        _ => reason,
+    }
+}
+
+fn counted_scope(count: impl std::fmt::Display) -> String {
+    format!("the {count} computers listed in the app")
+}
+
+/// Has the vault ask the person and sign what `call` holds, once. A lost
+/// answer isn't asked for again: the person would be asked twice.
+fn signed_by_the_vault(
+    vault: Option<&VaultLink>,
+    call: LocalPlan,
+) -> Result<Vec<u8>, grant_approval::SignError> {
+    use grant_approval::SignError;
+    let vault = vault.ok_or(SignError::Failed)?;
+    let reply = vault
+        .runtime
+        .block_on(vault.link.call(Step::VaultSign, call, vault.epoch));
+    read_signature(reply.as_deref()).map_err(|why| {
+        if why != SignRefusal::Declined {
+            log_line!("approval key: the vault didn't sign an answer: {why:?}");
+        }
+        match why {
+            SignRefusal::Declined => SignError::Cancelled,
+            SignRefusal::PresenceUnavailable | SignRefusal::StoreError => SignError::Unavailable,
+            SignRefusal::PasswordMissing => SignError::NoPassword,
+            SignRefusal::KeyMissing | SignRefusal::NotServed => SignError::KeyGone,
+            SignRefusal::NotSignable => SignError::NotSignable,
+            SignRefusal::Refused(_) | SignRefusal::NotSent | SignRefusal::Lost => SignError::Failed,
+        }
+    })
+}
+
+/// Signs one text for a whole card, after one check of the person. The
+/// registered key decides who asks and signs: the system's store with this
+/// app, or the Credential Vault with the CortexKit service.
+impl grant_approval::Signer for Signer {
+    fn sign(
+        &self,
+        input: grant_approval::SigningInput<'_>,
+    ) -> Result<Vec<u8>, grant_approval::SignError> {
+        use grant_approval::SignError;
+        if !app_confirm::asks_for(&self.action, input.confirmation()) {
+            return Err(SignError::Failed);
+        }
+        if !input.is_reserved() {
+            return Err(SignError::Cancelled);
+        }
+        if let Some(call) = input.vault_call() {
+            return signed_by_the_vault(self.vault.as_ref(), call);
+        }
+        // The card can be given back while the person is asked: then nothing
+        // is signed, whatever they answered.
+        let check = || {
+            let outcome = self.daemon_check();
+            if input.is_reserved() {
+                outcome
+            } else {
+                CheckOutcome::CancelledOrDeclined
+            }
+        };
+        self.sign_bytes(input.text(), Kind::Card, Some(input.public()), check)
+            .map_err(|why| match why {
+                Unsigned::Declined => SignError::Cancelled,
+                _ => SignError::Failed,
+            })
+    }
+}
+
+/// A signature by the approval key in `memory`, which a test gives to a
+/// stand-in for the Credential Vault, and the key's public half.
+#[cfg(test)]
+pub(crate) fn test_vault_signature(
+    memory: &keys::memory::MemoryStore,
+    bytes: &[u8],
+) -> (Vec<u8>, Vec<u8>) {
+    let store = memory.open(KeyForm::P256, GuardKind::PasswordOnly);
+    let key = store.make_approval_if_absent(&slot()).unwrap();
+    let signed = sign_with_check(&store, &key, bytes, "test", || CheckOutcome::Approved);
+    (signed.unwrap(), key.public().as_bytes().to_vec())
+}
+
+#[cfg(all(test, tests_in = "source"))]
+mod tests;

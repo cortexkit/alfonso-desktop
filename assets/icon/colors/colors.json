@@ -1,0 +1,149 @@
+{
+  "automatic": {
+    "light": "butter",
+    "dark": "night"
+  },
+  "colors": [
+    {
+      "id": "cream",
+      "name": "Cream",
+      "ground": "#fffaf1",
+      "head": "dark"
+    },
+    {
+      "id": "sand",
+      "name": "Sand",
+      "ground": "#ecdcc0",
+      "head": "dark"
+    },
+    {
+      "id": "butter",
+      "name": "Butter",
+      "ground": "#ffe08a",
+      "head": "dark"
+    },
+    {
+      "id": "yellow",
+      "name": "Yellow",
+      "ground": "#ffb310",
+      "head": "dark"
+    },
+    {
+      "id": "peach",
+      "name": "Peach",
+      "ground": "#ffc6a3",
+      "head": "dark"
+    },
+    {
+      "id": "coral",
+      "name": "Coral",
+      "ground": "#ff7a52",
+      "head": "dark"
+    },
+    {
+      "id": "pink",
+      "name": "Pink",
+      "ground": "#ffb0c4",
+      "head": "dark"
+    },
+    {
+      "id": "lilac",
+      "name": "Lilac",
+      "ground": "#d8caff",
+      "head": "dark"
+    },
+    {
+      "id": "sky",
+      "name": "Sky",
+      "ground": "#aee0ff",
+      "head": "dark"
+    },
+    {
+      "id": "mint",
+      "name": "Mint",
+      "ground": "#b9efcf",
+      "head": "dark"
+    },
+    {
+      "id": "lime",
+      "name": "Lime",
+      "ground": "#cdf05c",
+      "head": "dark"
+    },
+    {
+      "id": "grey",
+      "name": "Grey",
+      "ground": "#d7dae2",
+      "head": "dark"
+    },
+    {
+      "id": "sunrise",
+      "name": "Sunrise",
+      "gradient": {
+        "from": "#ffe9a8",
+        "to": "#ff9c8f",
+        "start": [
+          0.2,
+          0
+        ],
+        "end": [
+          0.8,
+          1
+        ]
+      },
+      "head": "dark"
+    },
+    {
+      "id": "dawn",
+      "name": "Dawn",
+      "gradient": {
+        "from": "#e2d4ff",
+        "to": "#ffc4b0",
+        "start": [
+          0.2,
+          0
+        ],
+        "end": [
+          0.8,
+          1
+        ]
+      },
+      "head": "dark"
+    },
+    {
+      "id": "lagoon",
+      "name": "Lagoon",
+      "gradient": {
+        "from": "#c5f5d6",
+        "to": "#8fd3ff",
+        "start": [
+          0.2,
+          0
+        ],
+        "end": [
+          0.8,
+          1
+        ]
+      },
+      "head": "dark"
+    },
+    {
+      "id": "night",
+      "name": "Night",
+      "ground": "#211f50",
+      "head": "light"
+    },
+    {
+      "id": "black",
+      "name": "Black",
+      "ground": "#0c0c10",
+      "head": "light"
+    },
+    {
+      "id": "plum",
+      "name": "Plum",
+      "ground": "#3a1450",
+      "head": "light"
+    }
+  ]
+}

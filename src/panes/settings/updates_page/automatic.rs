@@ -1,0 +1,140 @@
+//! The switch above the Catalog's own list. A missing setting isn't Off.
+
+use alfonso_core::panes::catalog::update::auto_updates::Token;
+use alfonso_core::panes::catalog::update::automatic as rules;
+use alfonso_core::panes::catalog::update::service::Choice;
+use rune::{El, Tx, col, row};
+
+use super::super::{Edge, Page, fields, frame, views};
+use super::{App, discovered_updates, styled};
+use crate::source::catalog_reads::automatic;
+use crate::ui::scale::{S4, S8, S10, S12, SETTINGS_ROW_TITLE, UPDATES_DETAIL, UPDATES_ROW_START};
+
+pub(super) fn card(s: &crate::state::InWindow, pane: u64) -> El {
+    let p = &s.palette;
+    let notice = automatic::message(s);
+    // While a change is out, or its answer waits for the read sent after
+    // it, the answer's words (if any) take the note's place.
+    let waiting = |control| {
+        (
+            control,
+            notice.unwrap_or("Waiting for confirmation."),
+            notice.is_some(),
+        )
+    };
+    let (control, note, warning) = if let Some(state) = automatic::waiting(s) {
+        waiting(match state {
+            automatic::Waiting::Saving => styled("Saving…", UPDATES_DETAIL, p.ink_3),
+            automatic::Waiting::Nothing => row(),
+        })
+    } else if let Some(token) = automatic::token(s) {
+        let on = token.setting().on();
+        let (key, press) = press(pane, token);
+        let control = fields::activate(
+            fields::switch(on, p).label(rules::TITLE).focusable(true),
+            key,
+            press,
+        );
+        (
+            control,
+            notice.unwrap_or_else(|| rules::explanation(on)),
+            notice.is_some(),
+        )
+    } else {
+        (
+            styled("Unavailable", UPDATES_DETAIL, p.ink_3),
+            notice.unwrap_or(rules::UNAVAILABLE),
+            true,
+        )
+    };
+    let body = col()
+        .w_full()
+        .min_w(0.)
+        .px(UPDATES_ROW_START)
+        .py(S12)
+        .gap(S4)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.)
+                .gap(S8)
+                .center_y()
+                .child(
+                    styled(rules::TITLE, SETTINGS_ROW_TITLE, p.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .shrink()
+                        .wrap(),
+                )
+                .child(control),
+        )
+        .child(
+            styled(rules::SCOPE, UPDATES_DETAIL, p.ink_3)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            styled(rules::ACCESS, UPDATES_DETAIL, p.ink_3)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            crate::ui::refusal_text(note, !s.windows.get(s.id()).gate.looks_only(), |words| {
+                styled(
+                    words,
+                    UPDATES_DETAIL,
+                    if warning { p.page_warning } else { p.ink_3 },
+                )
+            })
+            .pt(S4)
+            .w_full()
+            .wrap(),
+        );
+    col()
+        .w_full()
+        .min_w(0.)
+        .pt(S10)
+        .child(frame(body, Edge::at(0, 1), p))
+}
+
+/// The switch's key in `pane` and what a press on it does, for the value
+/// `token` stands for. The key names the token, so a press held while the
+/// value or its fleet changed lands on a different control and does nothing.
+fn press(pane: u64, token: Token) -> (String, impl Fn(&mut App, &mut Tx) + 'static) {
+    let key = format!("automatic-{pane}-{}", token.serial());
+    let control = key.clone();
+    let press = move |s: &mut App, tx: &mut Tx| {
+        if s.windows.has(tx.window_key()) && views(s, tx.window_key()).page == Page::Updates {
+            automatic::toggle(s, &control, &token, tx);
+        }
+    };
+    (key, press)
+}
+
+/// A press a test keeps to make later.
+#[cfg(test)]
+pub(crate) type KeptPress = Box<dyn Fn(&mut App, &mut Tx)>;
+
+/// The switch's key in `pane` and its press exactly as the card would draw
+/// them now, for a test to press later, after the value has changed under
+/// it. None while the setting is unavailable.
+#[cfg(test)]
+pub(crate) fn press_as_drawn(s: &App, pane: u64) -> Option<(String, KeptPress)> {
+    let (key, press) = press(pane, automatic::token(s)?);
+    Some((key, Box::new(press)))
+}
+
+/// Only current offers have a choice. Index them once per list, not once
+/// per row, and don't attach a reason to a different version of a package.
+pub(super) fn reasons(s: &App) -> std::collections::HashMap<&str, (&Choice, String)> {
+    let on = automatic::token(s).is_some_and(|token| token.setting().on());
+    discovered_updates(s)
+        .into_iter()
+        .flat_map(|projection| projection.rows())
+        .filter_map(|row| {
+            let offer = row.choice()?;
+            let words = rules::offer_reason(row.inventory.eligibility?, on, s.zone())?;
+            Some((offer.package.as_str(), (offer, words)))
+        })
+        .collect()
+}

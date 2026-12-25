@@ -1,0 +1,99 @@
+{
+  "result": {
+    "computer": "0123456789abcdef0123456789abcdef",
+    "created_at_ms": 1800000000000,
+    "expires_at_ms": 1802592000000,
+    "groups": [
+      {
+        "counts": {
+          "memories": 1,
+          "not_synced": 0,
+          "observations": 0
+        },
+        "group": "memories_shared",
+        "label": "1 shared project memory on this computer",
+        "scope": "all_computers",
+        "shared_view": {
+          "count": 1,
+          "ids_digest": "73c888ba15d393fd8439e78336fbf00af5c7baf565d1a5f85d967bf3b3213139",
+          "synced_through": 42
+        }
+      },
+      {
+        "counts": {
+          "memories": 7,
+          "observations": 2
+        },
+        "group": "memories_local",
+        "label": "7 project memories only on this computer",
+        "scope": "this_computer"
+      },
+      {
+        "counts": {
+          "answers": 0,
+          "not_synced": 0
+        },
+        "group": "answers_shared",
+        "label": "0 shared stored answers on this computer",
+        "scope": "all_computers",
+        "shared_view": {
+          "count": 0,
+          "ids_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "synced_through": 42
+        }
+      },
+      {
+        "counts": {
+          "answers": 1
+        },
+        "group": "answers_local",
+        "label": "1 stored answer only on this computer",
+        "scope": "this_computer"
+      },
+      {
+        "chats": [
+          {
+            "harness": "opencode",
+            "session_id": "legacy"
+          },
+          {
+            "harness": "opencode2",
+            "runner": "thalamus-harness",
+            "session_id": "s"
+          }
+        ],
+        "counts": {
+          "chats": 2,
+          "notes_in_chats": 3,
+          "summaries": 2
+        },
+        "group": "chats",
+        "label": "Summaries and search index of 2 chats",
+        "scope": "this_computer"
+      },
+      {
+        "counts": {
+          "notes": 2
+        },
+        "group": "notes",
+        "label": "2 project notes",
+        "scope": "this_computer"
+      },
+      {
+        "counts": {
+          "answer_candidates": 0,
+          "docs_proposals": 0,
+          "indexed_commits": 0,
+          "keeper_rows": 0,
+          "task_runs": 3
+        },
+        "group": "records",
+        "label": "Nightly-task records and code index",
+        "scope": "this_computer"
+      }
+    ],
+    "review_digest": "ffb22b32f3953988bed4f31a368c8f4a09741f25c63ac2f8100e43a0932a8bd8",
+    "review_id": "3d4842e5b0c667c461eef0685bd4f839",
+    "sharing": "on"
+  }
+}

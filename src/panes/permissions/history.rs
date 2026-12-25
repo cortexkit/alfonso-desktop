@@ -1,0 +1,881 @@
+//! The answers given on each computer, beside the standing permissions: the
+//! tab in the pane, its list, and the question before a history is deleted.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use alfonso_core::panes::permissions::history::{
+    self as rules, Answers, Content, Face, Fact, Opened, Query, Row,
+};
+use rune::{Cursor, El, GrowthSpec, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
+
+use super::{Component, Drawn, END, GUTTER, allowed_now, group_alfonso, room, scroll, step_key};
+use crate::icons;
+use crate::menu::{self, Item};
+use crate::palette::Palette;
+use crate::shown::Shown;
+use crate::source::answer_history::Sight;
+use crate::state::{App, InWindow, WindowId};
+use crate::ui::action::{self, Size, Weight};
+use crate::ui::kit::{Choice, choice};
+use crate::ui::scale::{
+    BODY, CODE, LABEL, META, QUESTION, S2, S4, S6, S8, S10, S12, S16, TEXT, TITLE, TOOL_TAG,
+    TOOL_TITLE,
+};
+use crate::ui::{self, avatar, icon};
+
+const COLUMN: f32 = 700.;
+const ROW: f32 = 50.;
+const TILE: f32 = 22.;
+const RADIUS: f32 = 9.;
+const ANSWERED_BY: &str = "Answered by";
+const ALL_FONSOS: &str = "All Fonsos";
+
+pub(crate) mod delete;
+pub(crate) mod scenes;
+
+#[derive(Default)]
+pub(super) struct State {
+    panes: HashMap<u64, Pick>,
+    /// The lists whose end is near the bottom of their pane.
+    near: Rc<RefCell<HashMap<u64, Near>>>,
+}
+
+/// A list's end as it was drawn: which list, and how many answers it showed.
+/// Older ones are read only while the list still ends there. Otherwise the
+/// next layout says anew whether its end is near.
+#[derive(Clone, PartialEq)]
+struct Near {
+    query: Query,
+    shown: usize,
+}
+
+#[derive(Clone, Default)]
+struct Pick {
+    history: bool,
+    answers: Answers,
+    fonso: Option<String>,
+    open: Option<rules::Key>,
+    reached: Option<rules::Key>,
+    allowed_fonso: Option<String>,
+}
+
+fn state(s: &App, window: WindowId) -> &State {
+    &s.windows.get(window).panes.permissions.history
+}
+
+fn picks<'a>(s: &'a mut App, pane: u64, tx: &Tx) -> &'a mut Pick {
+    s.windows
+        .get_mut(tx.window_key())
+        .panes
+        .permissions
+        .history
+        .panes
+        .entry(pane)
+        .or_default()
+}
+
+/// Whether the page has the tab: this computer's Approvals keeps a history.
+pub(crate) fn offered(s: &App) -> bool {
+    s.data.module_names.answer_history()
+}
+
+/// The list pane `pane` shows with these picks: in a Fonso's group only that
+/// Fonso's answers.
+fn query_of(pick: &Pick, group: Option<&str>) -> Query {
+    Query {
+        answered_by: pick.answers.by(),
+        agent: group.or(pick.fonso.as_deref()).map(str::to_owned),
+    }
+}
+
+/// Whether the window `window` shows the tab.
+pub(crate) fn shown_in(s: &App, window: WindowId) -> bool {
+    s.shown_panes(window)
+        .iter()
+        .any(|(pane, component)| *component == Component::Permissions && active(s, window, *pane))
+}
+
+/// The lists the open windows show now, and which of them are scrolled so
+/// near to their last row that older answers are wanted. A window that
+/// shows the app's sample data reads nothing.
+pub(crate) fn in_sight(s: &App) -> Sight {
+    let mut sight = Sight::default();
+    if s.sample() || !offered(s) {
+        return sight;
+    }
+    for window in s.windows.ids() {
+        let own = state(s, window);
+        let root = &s.view_of(window).root;
+        for (pane, component) in s.panes_in_sight(window) {
+            if component != Component::Permissions || !active(s, window, pane) {
+                continue;
+            }
+            let query = query_of(&own.panes[&pane], group_alfonso(root, pane));
+            let near = own.near.borrow().get(&pane).is_some_and(|near| {
+                let list = s.data.answer_history.lists.list(&query);
+                near.query == query && list.is_some_and(|list| list.count() == near.shown)
+            });
+            if near {
+                sight.older.insert(query.clone());
+            }
+            sight.lists.insert(query);
+        }
+    }
+    sight
+}
+
+pub(super) fn active(s: &App, window: WindowId, pane: u64) -> bool {
+    offered(s)
+        && state(s, window)
+            .panes
+            .get(&pane)
+            .is_some_and(|pick| pick.history)
+}
+
+pub(super) fn allowed_fonso(s: &App, window: WindowId, pane: u64) -> Option<&str> {
+    if !offered(s) {
+        return None;
+    }
+    state(s, window).panes.get(&pane)?.allowed_fonso.as_deref()
+}
+
+fn part(pane: u64, name: &str) -> String {
+    format!("permission-history-{pane}-{name}")
+}
+
+fn entry_key(pane: u64, part: &str, key: &rules::Key) -> String {
+    // Length-prefix the computer so separators inside either id cannot make
+    // two computers' answers share a row.
+    let computer = key.computer.as_deref().unwrap_or_default();
+    format!(
+        "permission-history-{pane}-{part}-{}:{computer}{}-{}",
+        computer.len(),
+        key.at_ms,
+        key.entry
+    )
+}
+
+fn row_key(pane: u64, key: &rules::Key) -> String {
+    entry_key(pane, "row", key)
+}
+
+fn disclosure_key(pane: u64, key: &rules::Key) -> String {
+    entry_key(pane, "disclose", key)
+}
+
+fn select(s: &mut App, pane: u64, history: bool, tx: &mut Tx) {
+    let pick = picks(s, pane, tx);
+    if pick.history != history {
+        pick.history = history;
+        pick.allowed_fonso = None;
+    }
+}
+
+pub(super) fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
+    let [_, h] = room(pane)?;
+    let pick = state(s, s.id())
+        .panes
+        .get(&pane)
+        .cloned()
+        .unwrap_or_default();
+    let group = group_alfonso(&s.view().root, pane);
+    let query = query_of(&pick, group);
+    let held = &s.data.answer_history;
+    let view = pick.history.then(|| {
+        rules::view(
+            held.lists.list(&query),
+            &rules::Shown {
+                query: &query,
+                narrowed: pick.fonso.is_some() || pick.answers == Answers::YourFonsos,
+                open: pick.open.as_ref(),
+                computers: &held.computers,
+                this_device: held.this_device.as_deref(),
+                fonso: &|id| s.agent(id).map(|agent| agent.name.clone()),
+                now: s.fleet_model().now,
+                zone: s.zone(),
+            },
+        )
+    });
+    let bar = bar(s, pane, &pick, group);
+    let mut drawn = match view {
+        Some(view) => Drawn {
+            body: history_list(s, pane, h, view, &pick, query),
+            count: None,
+            bare: false,
+            trailing: (!held.offered.is_empty()).then(|| more_button(s, pane)),
+            recessed: true,
+            column: Some(COLUMN),
+        },
+        None => allowed_now(s, pane)?,
+    };
+    drawn.body = col()
+        .w_full()
+        .h_full()
+        .min_w(0.)
+        .min_h(0.)
+        .items_center()
+        .child(bar)
+        .child(drawn.body.grow(1.).shrink().min_h(0.));
+    Some(drawn)
+}
+
+/// The "…" of the History tab, with what is done to a whole history.
+fn more_button(s: &InWindow, pane: u64) -> El {
+    let key = part(pane, "more");
+    let open = s
+        .window()
+        .menu
+        .as_ref()
+        .is_some_and(|menu| menu.anchored_to(&key));
+    let button = action::compact_icon(&s.palette, "More", &icons::ELLIPSIS, true).key(key.clone());
+    let page = s.view().id.clone();
+    menu::trigger(
+        ui::pressable(button, move |s, tx| {
+            let delete = Item::action(rules::DELETE, move |s, tx| delete::open(s, pane, tx));
+            menu::Opened::new(key.clone(), "History", vec![delete])
+                .bound_to(page.clone(), Some(pane))
+                .show(s, tx);
+        }),
+        open,
+    )
+}
+
+fn bar(s: &InWindow, pane: u64, pick: &Pick, group: Option<&str>) -> El {
+    let on = pick.history;
+    let tabs = choice(
+        s,
+        part(pane, "tabs"),
+        "Permissions",
+        &[Choice::text("Allowed now"), Choice::text("History")],
+        usize::from(on),
+        move |s, index, tx| {
+            select(s, pane, index == 1, tx);
+        },
+    )
+    .on_key(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+        if ev.mods != Mods::default() || !matches!(ev.key, Key::Left | Key::Right) {
+            return false;
+        }
+        if !tx.key_repeat() {
+            select(s, pane, !on, tx);
+        }
+        true
+    });
+    let mut bar = row()
+        .w_full()
+        .min_w(0.)
+        .max_w(COLUMN + 2. * GUTTER)
+        .px(GUTTER)
+        .pt(S6)
+        .pb(S12)
+        .gap(S8)
+        .center_y()
+        .justify_between()
+        .flex_wrap()
+        .child(tabs);
+    if on {
+        let answers = pick.answers;
+        let items = move || {
+            Answers::ALL
+                .into_iter()
+                .map(|value| {
+                    Item::action(value.label(), move |s, tx| {
+                        filters(s, pane, Some(value), None, tx)
+                    })
+                })
+                .collect()
+        };
+        let mut controls = row()
+            .min_w(0.)
+            .shrink()
+            .flex_wrap()
+            .center_y()
+            .gap(S6)
+            .child(menu_button(
+                s,
+                pane,
+                ANSWERED_BY,
+                format!("{ANSWERED_BY}: {}", answers.label()),
+                items,
+                Answers::ALL.iter().position(|&value| value == answers),
+            ));
+        if group.is_none() {
+            controls = controls.child(fonso_menu(s, pane, pick.fonso.as_deref()));
+        }
+        bar = bar.child(controls);
+    }
+    bar
+}
+
+fn fonso_menu(s: &InWindow, pane: u64, pick: Option<&str>) -> El {
+    let ordered = rules::fonsos(&s.data.answer_history.lists, pick);
+    let checked = ordered
+        .iter()
+        .position(|(id, _)| Some(id.as_str()) == pick)
+        .map_or(0, |at| at + 1);
+    let face = checked
+        .checked_sub(1)
+        .map_or_else(|| ALL_FONSOS.to_owned(), |at| ordered[at].1.clone());
+    let items = move || {
+        let mut items = vec![Item::action(ALL_FONSOS, move |s, tx| {
+            filters(s, pane, None, Some(None), tx)
+        })];
+        items.extend(ordered.iter().cloned().map(|(id, name)| {
+            Item::action(name, move |s, tx| {
+                filters(s, pane, None, Some(Some(id)), tx)
+            })
+        }));
+        items
+    };
+    menu_button(s, pane, "Fonso", face, items, Some(checked))
+}
+
+fn filters(
+    s: &mut App,
+    pane: u64,
+    answers: Option<Answers>,
+    fonso: Option<Option<String>>,
+    tx: &mut Tx,
+) {
+    let pick = picks(s, pane, tx);
+    let answers = answers.unwrap_or(pick.answers);
+    let fonso = fonso.unwrap_or_else(|| pick.fonso.clone());
+    if (answers, &fonso) != (pick.answers, &pick.fonso) {
+        pick.answers = answers;
+        pick.fonso = fonso;
+        pick.open = None;
+        pick.reached = None;
+        tx.scroll_to_instant(part(pane, "scroll"), 0., 0.);
+    }
+}
+
+fn menu_button(
+    s: &InWindow,
+    pane: u64,
+    name: &'static str,
+    words: String,
+    items: impl Fn() -> Vec<Item> + Clone + 'static,
+    checked: Option<usize>,
+) -> El {
+    let p = &s.palette;
+    let key = part(pane, name);
+    let showing = s
+        .window()
+        .menu
+        .as_ref()
+        .is_some_and(|menu| menu.anchored_to(&key));
+    let page = s.view().id.clone();
+    let control = ui::filter_chip(row().gap(S4).min_w(0.).shrink(), showing, p)
+        .key(key.clone())
+        .role("button")
+        .label(words.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .max_w(230.)
+        .child(
+            text(words)
+                .font(TEXT)
+                .color(p.ink)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .a11y_hidden(),
+        )
+        .child(icon(&icons::CHEVRON_DOWN, 12., p.ink_3).a11y_hidden());
+    menu::trigger(
+        ui::pressable(control, move |s, tx| {
+            menu::Opened::new(key.clone(), name, items())
+                .bound_to(page.clone(), Some(pane))
+                .checked(checked)
+                .highlight_checked()
+                .show(s, tx);
+        }),
+        showing,
+    )
+}
+
+fn history_list(
+    s: &InWindow,
+    pane: u64,
+    h: f32,
+    view: rules::View,
+    pick: &Pick,
+    query: Query,
+) -> El {
+    let p = &s.palette;
+    let shown = match &view.content {
+        Content::Rows(rows) => rows.len(),
+        _ => 0,
+    };
+    let retried = query.clone();
+    let content = match view.content {
+        Content::Rows(rows) => list(s, pane, rows, pick.reached.as_ref()),
+        Content::Reading => skeleton(p),
+        Content::Empty => empty_line(p, rules::EMPTY),
+        Content::NoMatches => empty_line(p, rules::NO_MATCHES).child(ui::pressable(
+            action::button(p, "Show all", Weight::Plain, Size::Compact, true),
+            move |s, tx| filters(s, pane, Some(Answers::Everybody), Some(None), tx),
+        )),
+        Content::Failed(reason) => empty_line(p, &reason).child(ui::pressable(
+            action::button(p, "Try again", Weight::Plain, Size::Compact, true)
+                .key(part(pane, "retry")),
+            move |s, _| {
+                Shown::apply(&mut s.data.answer_history, |held| {
+                    held.lists.retry(&retried)
+                });
+                s.wake_for_poll();
+            },
+        )),
+    };
+    let notices = view.notices.iter().map(|line| quiet(p, line).pb(S8));
+    let viewport = scroll(part(pane, "scroll"), h).child(
+        col()
+            .w_full()
+            .min_w(0.)
+            .px(GUTTER)
+            .pb(END)
+            .items_center()
+            .growth(GrowthSpec::default())
+            .children(notices)
+            .child(content)
+            .children(view.reading_older.then(|| quiet(p, rules::OLDER).pt(S12)))
+            .children(view.cut.then(|| quiet(p, rules::CUT).pt(S12))),
+    );
+    note_end(s, pane, viewport, Near { query, shown })
+}
+
+/// Has `viewport` note when the end of its list is within a screen of its
+/// bottom. A draw only reads the app, so the poll asks for older answers.
+fn note_end(s: &InWindow, pane: u64, viewport: El, end: Near) -> El {
+    let ends = state(s, s.id()).near.clone();
+    let wake = s.poll_waker();
+    viewport.on_scroll_offset(move |at| {
+        let height = at.viewport[1];
+        let near = height > 0. && at.max[1] - at.offset[1] <= height + END;
+        let mut ends = ends.borrow_mut();
+        if !near {
+            ends.remove(&pane);
+        } else if ends.get(&pane) != Some(&end) {
+            ends.insert(pane, end.clone());
+            drop(ends);
+            if let Some(wake) = &wake {
+                wake();
+            }
+        }
+    })
+}
+
+fn quiet(p: &Palette, line: &str) -> El {
+    text(line)
+        .font(TEXT)
+        .color(p.ink_3)
+        .w_full()
+        .max_w(COLUMN)
+        .min_w(0.)
+        .wrap_anywhere()
+}
+
+fn empty_line(p: &Palette, line: &str) -> El {
+    col()
+        .w_full()
+        .max_w(COLUMN)
+        .min_w(0.)
+        .items_center()
+        .pt(S16)
+        .gap(S8)
+        .child(icon(&icons::CLOCK, TILE, p.ink_3).a11y_hidden())
+        .child(
+            text(line)
+                .font(BODY)
+                .color(p.ink_2)
+                .min_w(0.)
+                .wrap_anywhere()
+                .align(rune::Align::Center),
+        )
+}
+
+fn skeleton(p: &Palette) -> El {
+    col()
+        .w_full()
+        .max_w(COLUMN)
+        .min_w(0.)
+        .radius(RADIUS)
+        .role("status")
+        .label("Reading answers…")
+        .children((0..4).map(|at| {
+            row()
+                .w_full()
+                .h(ROW)
+                .min_w(0.)
+                .center_y()
+                .gap(S10)
+                .px(S12)
+                .fill(p.sheet)
+                .border_sides([if at == 0 { 1. } else { 0. }, 1., 1., 1.], p.rule)
+                .border_layout()
+                .child(el().size(TILE, TILE).radius(TILE / 2.).fill(p.sheet_3))
+                .child(
+                    col()
+                        .min_w(0.)
+                        .shrink()
+                        .gap(S6)
+                        .child(
+                            el().w(153. + 19. * at as f32)
+                                .max_w(260.)
+                                .h(S8)
+                                .radius(S4)
+                                .fill(p.sheet_3),
+                        )
+                        .child(el().w(95.).h(S6).radius(S4).fill(p.sheet_2)),
+                )
+                .a11y_hidden()
+        }))
+}
+
+fn list(s: &InWindow, pane: u64, rows: Vec<Row>, reached: Option<&rules::Key>) -> El {
+    let ring = super::super::ringed(s, pane, reached).cloned();
+    let selected = super::super::selected(s, pane, reached).cloned();
+    let rows = Rc::new(rows);
+    let keys = rows.clone();
+    let for_keyboard = rows.clone();
+    let len = rows.len();
+    let window = s.id();
+    let mut list = col()
+        .key(part(pane, "list"))
+        .role("list")
+        .label("Answer history")
+        .focusable(true)
+        .w_full()
+        .min_w(0.)
+        .max_w(COLUMN)
+        .growth(GrowthSpec::default());
+    if let Some(key) = &selected {
+        list = list.active_descendant(disclosure_key(pane, key));
+    }
+    list.on_key(move |s, ev, tx| key(s, pane, &for_keyboard, ev, tx))
+        .virtual_rows(
+            len,
+            ROW,
+            move |_: &App, at| row_key(pane, &keys[at].key).into(),
+            move |s, at| {
+                let entry = &rows[at];
+                let last = rows.get(at + 1).is_none_or(|next| next.day.is_some());
+                let mut item = col()
+                    .w_full()
+                    .min_w(0.)
+                    .role("listitem")
+                    .a11y_selected(selected.as_ref() == Some(&entry.key));
+                if let Some(day) = &entry.day {
+                    item = item.child(
+                        text(day)
+                            .font(TOOL_TAG)
+                            .color(s.palette.ink_3)
+                            .role("heading")
+                            .label(day)
+                            .pt(if at == 0 { S4 } else { S16 })
+                            .pb(S6),
+                    );
+                }
+                item.child(answer_row(
+                    &InWindow::new(s, window),
+                    pane,
+                    entry,
+                    last,
+                    ring.as_ref() == Some(&entry.key),
+                ))
+            },
+        )
+        .virtual_overscan(0., 0.)
+}
+
+fn toggle(s: &mut App, pane: u64, key: rules::Key, tx: &mut Tx) {
+    let pick = picks(s, pane, tx);
+    pick.open = (pick.open.as_ref() != Some(&key)).then(|| key.clone());
+    pick.reached = Some(key);
+}
+
+fn key(s: &mut App, pane: u64, rows: &[Row], ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Mods::default() {
+        return false;
+    }
+    if ev.key == Key::Escape {
+        if picks(s, pane, tx).open.take().is_some() {
+            ui::focus(tx, part(pane, "list"));
+            return true;
+        }
+        return false;
+    }
+    if tx.focused() != Some(part(pane, "list").as_str()) {
+        return false;
+    }
+    let pick = picks(s, pane, tx);
+    let at = pick
+        .reached
+        .as_ref()
+        .and_then(|key| rows.iter().position(|row| row.key == *key));
+    if let Some(by) = step_key(&ev.key).filter(|_| !matches!(ev.key, Key::Text(_))) {
+        if let Some(last) = rows.len().checked_sub(1) {
+            let next = match (at, by) {
+                (_, isize::MIN) | (None, 1) => 0,
+                (_, isize::MAX) | (None, _) => last,
+                (Some(at), by) => at.saturating_add_signed(by).min(last),
+            };
+            let key = rows[next].key.clone();
+            tx.scroll_into_view_in(part(pane, "scroll"), row_key(pane, &key));
+            pick.reached = Some(key);
+        }
+        return true;
+    }
+    if let (Key::Enter, Some(at)) = (&ev.key, at) {
+        if !tx.key_repeat() {
+            toggle(s, pane, rows[at].key.clone(), tx);
+        }
+        return true;
+    }
+    false
+}
+
+/// The picture at the start of a row: who asked, or whom or what it was
+/// about.
+fn face(s: &InWindow, face: &Face) -> El {
+    let p = &s.palette;
+    let mark = |glyph| icon(glyph, TILE, p.ink_3);
+    let fonso = |id: &String| match s.agent(id) {
+        Some(agent) => avatar(s, agent, TILE),
+        // It is gone, or lives on a computer this app can't see.
+        None => mark(&icons::USER),
+    };
+    match face {
+        Face::Fonsos { ids, more: 0 } if ids.len() == 1 => fonso(&ids[0]),
+        Face::Fonsos { ids, more } => row()
+            .shrink_by(0.)
+            .center_y()
+            .gap(S2)
+            .children(ids.iter().map(fonso))
+            .children((*more > 0).then(|| {
+                text(format!("+ {more}"))
+                    .font(META)
+                    .color(p.ink_3)
+                    .nowrap()
+                    .pl(S2)
+            })),
+        Face::QuickSession => mark(&icons::MESSAGE_SQUARE),
+        Face::Service(name) => crate::panes::catalog::mark::package(s, name, TILE)
+            .unwrap_or_else(|| mark(&icons::PLUG)),
+        Face::Deleted => mark(&icons::CLOCK),
+        Face::Nobody => mark(&icons::USER),
+    }
+}
+
+fn answer_row(s: &InWindow, pane: u64, entry: &Row, last: bool, ring: bool) -> El {
+    let p = &s.palette;
+    let first = entry.day.is_some();
+    let top = if first { RADIUS } else { 0. };
+    let bottom = if last { RADIUS } else { 0. };
+    let open = entry.opened.is_some();
+    let subject = entry.job.as_ref().map_or_else(
+        || entry.subject.clone(),
+        |job| format!("{} · {job}", entry.subject),
+    );
+    // Only the parts this answer has.
+    let words: Vec<&str> = [
+        subject.as_str(),
+        &entry.answer,
+        &entry.who,
+        entry.computer.as_deref().unwrap_or_default(),
+    ]
+    .into_iter()
+    .filter(|words| !words.is_empty())
+    .collect();
+    let mut spoken = format!("{}, {}, {}", entry.summary, entry.time, words.join(" · "));
+    if !entry.about.is_empty() {
+        spoken = format!("{spoken}, about {}", entry.about.join(", "));
+    }
+    let quiet = |words: &str| text(words).font(META).color(p.ink_3).truncate();
+    // Long names give way before the answer and the computer. A choice
+    // supplied by a newer service can still be cut short if its own wording
+    // is long, and so can a computer's name.
+    let kept = |words: &str, style: TextStyle, most: f32| {
+        let (width, _) = rune::text::measure(words, &[], style, None);
+        width.ceil().min(most)
+    };
+    let given = |words: &str| (!words.is_empty()).then(|| quiet(words).min_w(0.).shrink());
+    let answer = (!entry.answer.is_empty()).then(|| {
+        text(&entry.answer)
+            .key(entry_key(pane, "answer", &entry.key))
+            .font(LABEL)
+            .color(p.ink)
+            .min_w(kept(&entry.answer, LABEL, 120.))
+            .truncate()
+    });
+    let computer = entry.computer.as_deref().map(|words| {
+        let least = kept(words, META, 80.);
+        quiet(words).min_w(least).shrink()
+    });
+    let parts = [given(&subject), answer, given(&entry.who), computer];
+    let mut line = row().min_w(0.).shrink().center_y().gap(S4);
+    for (at, part) in parts.into_iter().flatten().enumerate() {
+        if at > 0 {
+            line = line.child(text("·").font(META).color(p.ink_3).nowrap());
+        }
+        line = line.child(part);
+    }
+    let control = row()
+        .w_full()
+        .h(ROW)
+        .min_w(0.)
+        .center_y()
+        .gap(S10)
+        .px(S12)
+        .corners([
+            top,
+            top,
+            if open { 0. } else { bottom },
+            if open { 0. } else { bottom },
+        ])
+        .key(disclosure_key(pane, &entry.key))
+        .role("button")
+        .label(spoken)
+        .expanded(open)
+        .focusable(true)
+        .tab_index(-1)
+        .cursor(Cursor::Pointer)
+        .fill(if ring { p.neutral_wash } else { p.sheet })
+        .hover_fill(p.sheet_2)
+        .child(face(s, &entry.face).a11y_hidden())
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .shrink()
+                .gap(S2)
+                .a11y_hidden()
+                .child(
+                    text(&entry.summary)
+                        .font(LABEL)
+                        .color(p.ink)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
+                .child(line),
+        )
+        .child(text(&entry.time).font(META).color(p.ink_3).a11y_hidden())
+        .child(
+            icon(
+                if open {
+                    &icons::CHEVRON_UP
+                } else {
+                    &icons::CHEVRON_DOWN
+                },
+                12.,
+                p.ink_3,
+            )
+            .a11y_hidden(),
+        );
+    let key = entry.key.clone();
+    let control = ui::pressable(control, move |s, tx| {
+        toggle(s, pane, key.clone(), tx);
+        ui::focus(tx, part(pane, "list"));
+    });
+    col()
+        .w_full()
+        .min_w(0.)
+        .corners([top, top, bottom, bottom])
+        .fill(p.sheet)
+        .border_sides([if first { 1. } else { 0. }, 1., 1., 1.], p.rule)
+        .border_layout()
+        .child(control)
+        .children(entry.opened.as_ref().map(|opened| details(p, pane, opened)))
+}
+
+fn detail_text(value: &str, style: TextStyle, color: rune::Color) -> El {
+    text(value)
+        .font(style)
+        .color(color)
+        .min_w(0.)
+        .shrink()
+        .wrap_anywhere()
+}
+
+fn facts<'a>(p: &'a Palette, facts: &'a [Fact]) -> impl Iterator<Item = El> + 'a {
+    facts
+        .iter()
+        .map(|fact| pair(p, &fact.label, &fact.value, fact.code))
+}
+
+fn pair(p: &Palette, name: &str, value: &str, code: bool) -> El {
+    let style = QUESTION;
+    row()
+        .w_full()
+        .min_w(0.)
+        .items_start()
+        .gap(S12)
+        .child(detail_text(name, style, p.ink_3).w(116.).min_w(62.))
+        .child(detail_text(value, if code { CODE } else { style }, p.ink).grow(1.))
+}
+
+fn details(p: &Palette, pane: u64, opened: &Opened) -> El {
+    let style = BODY;
+    let caption = |words: &'static str| text(words).font(TITLE).color(p.ink);
+    let mut body = col()
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .px(S16)
+        .py(S12)
+        .border_sides([1., 0., 0., 0.], p.rule)
+        .border_layout();
+    if !opened.prompt.is_empty() {
+        body = body.child(detail_text(&opened.prompt, style, p.ink));
+    }
+    body = body
+        .children(facts(p, &opened.facts))
+        .children(facts(p, &opened.details));
+    if !opened.refused.is_empty() {
+        body = body
+            .child(caption("Not allowed").pt(S4))
+            .children(facts(p, &opened.refused));
+    }
+    body = body
+        .child(caption("Your answer").pt(S4))
+        .child(detail_text(&opened.answer, TOOL_TITLE, p.ink))
+        .child(detail_text(&opened.when, style, p.ink_3))
+        .children(
+            opened
+                .picked
+                .as_ref()
+                .map(|picked| pair(p, "Selected", picked, false)),
+        )
+        .children(
+            opened
+                .verified
+                .then(|| pair(p, "Verify it's you", "Confirmed", false)),
+        )
+        .children(
+            opened
+                .shortened
+                .then(|| detail_text("Shortened when it was saved.", style, p.ink_3)),
+        );
+    if let Some((fonso, button)) = &opened.permissions {
+        let fonso = fonso.clone();
+        body = body.child(
+            row().child(ui::pressable(
+                action::button(p, button, Weight::Plain, Size::Compact, true)
+                    .key(part(pane, "allowed")),
+                move |s, tx| {
+                    let pick = picks(s, pane, tx);
+                    pick.history = false;
+                    pick.allowed_fonso = Some(fonso.clone());
+                    ui::focus(tx, crate::holder::pane_key(pane));
+                },
+            )),
+        );
+    }
+    body
+}
+
+#[cfg(test)]
+mod tests;

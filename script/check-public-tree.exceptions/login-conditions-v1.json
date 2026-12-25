@@ -1,0 +1,20 @@
+[
+  {
+    "path": "fixtures/login-conditions-v1/peer-list.json",
+    "category": "account-id",
+    "sha256": "86f79405c83c8d8f871356952da4371e1e8b791b45ce32cfb1538cba1036a5de",
+    "reason": "Invented account names in the Credential Vault's samples."
+  },
+  {
+    "path": "fixtures/login-conditions-v1/surfaces.json",
+    "category": "account-id",
+    "sha256": "28fb3545dbe4d9656b94ff59550eb98dcd9d7cbda0143716c0915827763d19f7",
+    "reason": "Invented account names in the Credential Vault's samples."
+  },
+  {
+    "path": "fixtures/login-conditions-v1/surfaces.json",
+    "category": "host",
+    "sha256": "28fb3545dbe4d9656b94ff59550eb98dcd9d7cbda0143716c0915827763d19f7",
+    "reason": "Google's public service that the Credential Vault's sample sign-in belongs to."
+  }
+]

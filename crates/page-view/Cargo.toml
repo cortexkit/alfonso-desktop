@@ -1,0 +1,79 @@
+[package]
+# A Fonso's HTML page in the system's own web view, held to the page's rules
+# on each system. A crate of its own so the measurement program
+# (`examples/probe.rs`) opens the very view the app shows.
+name = "alfonso-page-view"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+measure = ["alfonso-core/page-samples", "alfonso-page-view-client/measure"]
+
+[[example]]
+name = "keyboard-probe"
+required-features = ["measure"]
+
+[[example]]
+name = "tls-probe"
+required-features = ["measure"]
+
+[dependencies]
+alfonso-core = { path = "../core" }
+wry = { version = "0.53.3", package = "lb-wry" }
+percent-encoding = "2"
+# The load rules, which WebView2 checks in code. Already in the app's build.
+regex = "1"
+serde_json.workspace = true
+tokio.workspace = true
+
+# WKWebView's configuration: Lockdown Mode, a data store that keeps nothing,
+# the content rule list, and the UI delegate that refuses what a page asks.
+# The versions and features wry itself uses, so this adds no crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "WKContentRuleList",
+    "WKContentRuleListStore",
+    "WKFrameInfo",
+    "WKNavigationAction",
+    "WKSecurityOrigin",
+    "WKUIDelegate",
+    "WKUserContentController",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebpagePreferences",
+    "WKWebsiteDataStore",
+    "WKWindowFeatures",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSError", "NSNotification", "NSOperation", "NSString", "NSURL", "NSURLRequest"] }
+block2 = "0.6"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSDate", "NSRunLoop"] }
+
+# WebKitGTK's settings and content filter, the version and features wry uses,
+# so this adds no crate; the compiled filter is kept in the user's cache.
+[target.'cfg(target_os = "linux")'.dependencies]
+alfonso-page-view-client = { path = "client" }
+webkit2gtk = { version = "=2.0.1", features = ["v2_38"] }
+dirs.workspace = true
+gtk = "0.18"
+gdkx11 = "0.18"
+x11-dl = "2"
+
+# WebView2's permission and request events, the versions wry uses.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
+windows = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# A page built from files on disk rather than read from Prefrontal, for the
+# measurement program.
+alfonso-core = { path = "../core", features = ["test-support"] }

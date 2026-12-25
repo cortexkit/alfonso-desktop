@@ -1,0 +1,349 @@
+//! Sample setup states for drawing without a daemon. The restore page and the
+//! computers that fell out of the backup are filled from saved Backup and
+//! Restore replies.
+
+use alfonso_core::panes::backup::attempt::{Press, Standing};
+use alfonso_core::panes::backup::setup::{
+    ComputerState, First, Offer, PairedComputer, Reason, Setup, Start, State,
+};
+
+use alfonso_core::wire::backup;
+use serde_json::json;
+
+use super::{SAMPLED, story};
+use crate::dialog::Dialog;
+use crate::panes::backup::setup::{Choice, Opened};
+use crate::source::backup::Peer;
+use crate::state::App;
+use crate::views::Component;
+
+const MINUTE: i64 = 60_000;
+const DEADLINE: i64 = SAMPLED + (6 * 60 + 32) * MINUTE;
+const DECEMBER_3: i64 = 1_827_792_000_000;
+const DAY: i64 = 24 * 60 * MINUTE;
+const JOIN_NOW: i64 = DECEMBER_3 + 19 * DAY + 12 * 60 * MINUTE;
+const JOIN_LAST_SEEN: i64 = JOIN_NOW - (2 * 60 + 48) * MINUTE;
+const JOIN_DEADLINE: i64 = JOIN_NOW + DAY + (2 * 60 + 32) * MINUTE;
+/// The sample's paired computer: its pairing's fingerprint and the fleet's
+/// id for it.
+const PEER: &str = "sample-peer";
+const PEER_MACHINE: &str = "sample-peer-machine";
+const LONG_NAME: &str = "OperationsAndContinuityReviewWorkstation OperationsAndContinuityReviewWorkstation OperationsAndContinuityReviewWorkstation";
+
+/// The `setup` of the recorded overview `name` of a computer that fell out of
+/// the backup.
+fn recorded(name: &str) -> Setup {
+    let all: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../../fixtures/engram-backup-join-v1/way-back.json"
+    ))
+    .expect("the pinned samples of the way back are JSON");
+    let reply = serde_json::to_vec(&all[name]["reply"]).unwrap();
+    backup::body::<backup::Overview>(&reply, name)
+        .expect("a pinned sample decodes")
+        .setup
+        .expect("the sample carries a setup")
+}
+
+/// A computer whose attempt with `asked` ended because the two know different
+/// histories of the account, as engram's replies told this app about it.
+/// `computers` is the list after that, or none while it isn't there yet.
+fn disagreed(before: Setup, asked: &str, computers: Option<Vec<PairedComputer>>) -> Standing {
+    let ended = recorded("overview_removed_computers_disagree");
+    let key = ended.request_key.clone().unwrap();
+    let mut standing = Standing::default();
+    standing.notice(Some(before));
+    let press = Press::Start(Start::Join {
+        computer: asked.into(),
+    });
+    let call = standing
+        .press(press, || key)
+        .expect("no other call of the scene is out");
+    let _ = standing.answered(&call, Ok(ended.clone()));
+    if computers.is_some() {
+        standing.notice(Some(Setup { computers, ..ended }));
+    }
+    standing
+}
+
+pub(in crate::panes::backup) fn show(s: &mut App, scene: &str) {
+    if !s.sample() {
+        return;
+    }
+    let first = First {
+        name: Some("Studio".into()),
+        since_ms: Some(DECEMBER_3),
+    };
+    // A computer that was in the backup before.
+    let back = scene.starts_with("back-");
+    let join = back || scene.starts_with("join-");
+    let mut setup = Setup {
+        offer: Some(Offer {
+            currency: "USD".into(),
+            storage_per_gb_month_nanos: 15_000_000,
+            credit_nanos: Some(5_000_000_000),
+        }),
+        ..Setup::default()
+    };
+    match scene {
+        "off" | "other-off" | "other-dialog" => {}
+        "off-declined" => setup.reason = Some(Reason::Declined),
+        "off-no-prices" => setup.offer = None,
+        "needs-key" => setup.state = State::NeedsRecoveryKey,
+        "waiting" => {
+            setup.state = State::WaitingForPerson;
+            setup.confirm_by_ms = Some(DEADLINE);
+            setup.first_computer = Some(first.clone());
+        }
+        "setting-up" => setup.state = State::SettingUp,
+        "needs-approval" | "unknown-computer" | "long" => {
+            setup.state = State::NeedsApproval;
+            setup.first_computer = Some(if scene == "long" {
+                First {
+                    name: Some(LONG_NAME.into()),
+                    ..first.clone()
+                }
+            } else {
+                first.clone()
+            });
+            setup.computers = Some(Vec::new());
+        }
+        "failed" => {
+            setup.state = State::Failed;
+            setup.reason = Some(Reason::CloudUnavailable);
+        }
+        "first-run" => setup.state = State::On,
+        "join-ready" | "join-declined" | "join-ready-dialog" => {
+            setup.state = State::NeedsApproval;
+            setup.first_computer = Some(first.clone());
+            setup.computers = Some(vec![paired("studio", "Studio", ComputerState::Ready, None)]);
+            if scene == "join-declined" {
+                setup.reason = Some(Reason::Declined);
+            }
+        }
+        "join-away" => {
+            setup.state = State::NeedsApproval;
+            setup.first_computer = Some(first.clone());
+            setup.computers = Some(vec![paired(
+                "studio",
+                "Studio",
+                ComputerState::Away,
+                Some(JOIN_LAST_SEEN),
+            )]);
+        }
+        "join-away-two" | "join-away-three" => {
+            setup.state = State::NeedsApproval;
+            setup.first_computer = Some(first.clone());
+            let mut computers = vec![
+                paired(
+                    "studio",
+                    "Studio",
+                    ComputerState::Away,
+                    Some(JOIN_LAST_SEEN),
+                ),
+                paired(
+                    "mini",
+                    "Mini",
+                    ComputerState::Away,
+                    Some(JOIN_LAST_SEEN - DAY),
+                ),
+            ];
+            if scene == "join-away-three" {
+                computers.push(paired("desk", "Desk", ComputerState::Away, None));
+            }
+            setup.computers = Some(computers);
+        }
+        "join-unavailable" | "join-unavailable-and-away" => {
+            setup.state = State::NeedsApproval;
+            setup.first_computer = Some(first.clone());
+            let mut computers = Vec::new();
+            if scene == "join-unavailable-and-away" {
+                computers.push(paired(
+                    "studio",
+                    "Studio",
+                    ComputerState::Away,
+                    Some(JOIN_LAST_SEEN),
+                ));
+            }
+            computers.push(paired("mini", "Mini", ComputerState::Unavailable, None));
+            setup.computers = Some(computers);
+        }
+        "back-removed" | "back-disagree" | "back-disagree-old" | "back-disagree-only" => {
+            setup = recorded("overview_removed_computers");
+            if scene != "back-removed" && scene != "back-disagree-only" {
+                // Another computer is there to try next.
+                setup.computers.as_mut().unwrap()[1].state = ComputerState::Ready;
+            }
+        }
+        "back-keys" => setup = recorded("overview_keys_lost"),
+        "back-alone" => setup = recorded("overview_keys_lost_alone"),
+        "back-replacing" => setup = recorded("overview_replacing"),
+        "back-removed-away" | "back-dialog" => {
+            setup.state = State::Removed;
+            let state = if scene == "back-removed-away" {
+                ComputerState::Away
+            } else {
+                ComputerState::Ready
+            };
+            setup.computers = Some(vec![paired(
+                "studio",
+                "Studio",
+                state,
+                Some(JOIN_LAST_SEEN),
+            )]);
+        }
+        "join-looking" => {
+            setup.state = State::NeedsApproval;
+            setup.first_computer = Some(first.clone());
+        }
+        "join-pair" | "join-pair-unnamed" => {
+            setup.state = State::NeedsApproval;
+            setup.first_computer = Some(First {
+                name: (scene == "join-pair").then(|| "Studio".into()),
+                ..first.clone()
+            });
+            setup.computers = Some(Vec::new());
+        }
+        "join-waiting" => {
+            setup.state = State::WaitingForPerson;
+            setup.confirm_by_ms = Some(JOIN_DEADLINE);
+            setup.first_computer = Some(first.clone());
+            setup.computers = Some(vec![paired("studio", "Studio", ComputerState::Ready, None)]);
+            setup.waiting_for = Some("Studio".into());
+        }
+        "join-interrupted" => {
+            setup.state = State::SettingUp;
+            setup.reason = Some(Reason::ComputerAway);
+            setup.first_computer = Some(first.clone());
+            setup.computers = Some(vec![paired("studio", "Studio", ComputerState::Away, None)]);
+            setup.waiting_for = Some("Studio".into());
+        }
+        _ => panic!("unknown backup setup scene {scene}"),
+    }
+    let other = matches!(
+        scene,
+        "other-off" | "other-dialog" | "long" | "join-ready-dialog" | "back-dialog"
+    );
+    if other || back || setup.state == State::On {
+        story(s, "rest");
+        if back && !other {
+            let overview = s.data.backup.overview.as_mut().unwrap();
+            overview.state = alfonso_core::wire::backup::State::Failing;
+            overview.code = None;
+            overview.last_backup_at = Some(JOIN_NOW - 3 * DAY);
+        }
+        if setup.state == State::On {
+            first_backup(s);
+        }
+    } else {
+        s.show_view_keyed(alfonso_core::panes::backup::TITLE);
+    }
+    if scene == "waiting" {
+        s.pin_sample_time(DEADLINE - MINUTE);
+    } else if join {
+        s.pin_sample_time(JOIN_NOW);
+    } else if setup.state == State::NeedsApproval {
+        s.pin_sample_time(DECEMBER_3 + 19 * DAY);
+    }
+    let asked = matches!(
+        scene,
+        "waiting" | "setting-up" | "join-waiting" | "join-interrupted"
+    );
+    let standing = if scene.starts_with("back-disagree") {
+        let computers = setup.computers.clone().unwrap();
+        let asked = computers[0].id.clone();
+        // The old list stays, with its button off, until the new one comes.
+        let after = (scene != "back-disagree-old").then_some(computers);
+        disagreed(setup.clone(), &asked, after)
+    } else {
+        Standing::seeded(setup.clone(), asked)
+    };
+    if other {
+        let name = match scene {
+            "long" => LONG_NAME,
+            "join-ready-dialog" | "back-dialog" => "Laptop",
+            _ => "Test VM",
+        };
+        let held = &mut *s.data.backup;
+        let row = held
+            .computers
+            .iter_mut()
+            .flatten()
+            .find(|computer| !computer.this_computer)
+            .expect("the backup page has a sample peer");
+        row.name = Some(name.into());
+        row.machine = Some(PEER_MACHINE.into());
+        held.peers.insert(
+            PEER.into(),
+            Peer {
+                machine: Some(PEER_MACHINE.into()),
+                name: name.into(),
+                reachable: true,
+                standing,
+            },
+        );
+        if matches!(
+            scene,
+            "other-dialog" | "long" | "join-ready-dialog" | "back-dialog"
+        ) {
+            let pane = s
+                .shown_panes(s.windows.first_id())
+                .into_iter()
+                .find_map(|(pane, component)| (component == Component::Backup).then_some(pane))
+                .expect("the sample shows the Backup & Restore place");
+            *s.windows.scene_mut().dialog = Some(Dialog::BackupSetup(Box::new(Opened::sample(
+                pane,
+                PEER.into(),
+                name.into(),
+            ))));
+        }
+    } else {
+        let held = &mut *s.data.backup;
+        held.setup = standing;
+        if setup.state != State::On && !back {
+            // What engram says of the rest while backup is off.
+            held.overview = Some(
+                serde_json::from_value::<backup::Overview>(json!({
+                    "state": "off", "sentence": "Backup is off on this computer.",
+                }))
+                .expect("the sample overview reads"),
+            );
+        }
+        if let Some(overview) = held.overview.as_mut() {
+            overview.setup = Some(setup);
+        }
+    }
+    s.windows.scene_mut().panes.backup.setup_choice = Choice {
+        unknown_computer: scene == "unknown-computer",
+        ..Choice::default()
+    };
+}
+
+fn paired(id: &str, name: &str, state: ComputerState, last_seen_ms: Option<i64>) -> PairedComputer {
+    PairedComputer {
+        id: id.into(),
+        name: Some(name.into()),
+        state,
+        last_seen_ms,
+    }
+}
+
+fn first_backup(s: &mut App) {
+    let held = &mut *s.data.backup;
+    held.points = Some(Vec::new());
+    held.history = Some(Vec::new());
+    if let Some(overview) = held.overview.as_mut() {
+        overview.last_backup_at = None;
+    }
+    for computer in held.computers.iter_mut().flatten() {
+        computer.last_backup_at = None;
+        computer.last_generation = None;
+        computer.restore_points = Some(0);
+    }
+    if let Some(usage) = held.usage.as_mut() {
+        usage.used_bytes = usage.recovery_copy_bytes;
+        usage.live_bytes = Some(0);
+        usage.deleting_bytes = Some(0);
+        usage.abandoned_kept_bytes = Some(0);
+    }
+    s.windows.scene_mut().panes.backup.pick = None;
+}

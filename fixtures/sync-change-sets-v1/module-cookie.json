@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "credential.deposit_cookie",
+    "params": {
+      "consent_ref": "consent-123",
+      "cookie": "session=fixture-redeposit",
+      "id": "cookie:example.com:ada"
+    }
+  },
+  "response": {
+    "result": {
+      "id": "cookie:example.com:ada",
+      "outcome": "replaced",
+      "record_version": 2
+    }
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "cases": [
+    {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "secret-use-approval",
+            "secret-use-envelope"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJkdXJhdGlvbiI6Im9uY2UiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiNTQ2OTNiNzZmYWVhMjI4ZWMzM2I5MGQwOTlhMzFkNjI3MzIxZGEzNjVlYzVlOTk4MjM4Y2E4N2MzNDA2MWJmMCJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ",
+          "signature_b64url": "MEYCIQDq-O-ZMc5HsG5uW-lxltxxDtaBPkS0MPucVVjtFDPl4AIhANgnjlir-id8xntz1G7tS5Nkd0hayqESTKcHOH7JLJ06"
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_answer",
+            "message": "elicitation_invalid_answer: device_fingerprint must be 64 lowercase hex characters"
+          }
+        }
+      },
+      "case": "pairing-fingerprint"
+    },
+    {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "secret-use-approval",
+            "secret-use-envelope"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQiIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiI1NDY5M2I3NmZhZWEyMjhlYzMzYjkwZDA5OWEzMWQ2MjczMjFkYTM2NWVjNWU5OTgyMzhjYTg3YzM0MDYxYmYwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEUCIQDnHCERdim2aBpjWZpyPueC2p2loHaRP8o5uuwUBgjK4gIgc9bN14PYeBnJDIoMF3R77tGgMfcynDjuifdad4KT7JE"
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_answer",
+            "message": "elicitation_invalid_answer: device_fingerprint must be 64 lowercase hex characters"
+          }
+        }
+      },
+      "case": "uppercase-fingerprint"
+    },
+    {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "secret-use-approval",
+            "secret-use-envelope"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoib25jZSIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiI1NDY5M2I3NmZhZWEyMjhlYzMzYjkwZDA5OWEzMWQ2MjczMjFkYTM2NWVjNWU5OTgyMzhjYTg3YzM0MDYxYmYwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEUCIQCOTd_m7i6Rxvfhc9Ab2IZnDPaXWOpxr2yy8gHCr5D4FQIgSuO_XoiaoAaEh5aR6n-Cdpu1RfJUSWO_A8RPxTe-nHc"
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_answer",
+            "message": "elicitation_invalid_answer: grant_expires_at_ms must match the fleet duration from issued_at_ms"
+          }
+        }
+      },
+      "case": "once-expiry"
+    },
+    {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "secret-use-approval",
+            "secret-use-envelope"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoic2Vzc2lvbiIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwODY0MDAwMDEsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiI1NDY5M2I3NmZhZWEyMjhlYzMzYjkwZDA5OWEzMWQ2MjczMjFkYTM2NWVjNWU5OTgyMzhjYTg3YzM0MDYxYmYwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEUCIQDwOitsEPd0xLhg1nC8ZstVfPE_gjyANOKA4phQUh2_RQIgOumtKyJQQnHxl6PhZCrMKhI7QLnImdZMMcQtgGpZYYA"
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_answer",
+            "message": "elicitation_invalid_answer: grant_expires_at_ms must match the fleet duration from issued_at_ms"
+          }
+        }
+      },
+      "case": "session-expiry"
+    },
+    {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "secret-use-approval",
+            "secret-use-envelope"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoiaG91ciIsImdyYW50X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDM2MDAwMDAsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwiaXRlbXMiOlt7InJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiI1NDY5M2I3NmZhZWEyMjhlYzMzYjkwZDA5OWEzMWQ2MjczMjFkYTM2NWVjNWU5OTgyMzhjYTg3YzM0MDYxYmYwIn1dLCJ2IjoiY2stc2VjcmV0LXVzZS1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEQCIG_yiS3Pm6N2r4BTLfdFarmYwWjjehpxEQt3Tr9nNXbhAiBGFLdmTjCOmCB-T6oZBwlsmJYPLMXqzYpEtXP9bATm4w"
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_answer",
+            "message": "elicitation_invalid_answer: fleet envelope duration must be once or session"
+          }
+        }
+      },
+      "case": "hour"
+    },
+    {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "secret-use-approval",
+            "secret-use-envelope"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyIsImR1cmF0aW9uIjoicGVybWFuZW50IiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic3RhdGVtZW50X3NoYTI1NiI6IjU0NjkzYjc2ZmFlYTIyOGVjMzNiOTBkMDk5YTMxZDYyNzMyMWRhMzY1ZWM1ZTk5ODIzOGNhODdjMzQwNjFiZjAifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEQCIFJFJ7wglMuvBEHb6bfpyxFMquFyjiPrimtL90xzCtUZAiAfZfxWlpyIPjRhMKvZF2tJ4CyNjbffcIG4axO0qRRFFw"
+        },
+        "reply": {
+          "error": {
+            "code": "elicitation_invalid_answer",
+            "message": "elicitation_invalid_answer: fleet envelope duration must be once or session"
+          }
+        }
+      },
+      "case": "permanent"
+    }
+  ],
+  "filing": {
+    "dedup_key": "01HF7YAT000000000000000001",
+    "kind": "secret_use",
+    "secret_use": {
+      "items": [
+        {
+          "request_id": "01HF7YAT000000000000000001",
+          "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJzZXNzaW9uIl0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm1vZGUiOiJmbGVldCIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInVzZSI6eyJsb2NhdGlvbiI6ImhlYWRlcjpYLUFwaS1LZXkiLCJydWxlcyI6W3siaG9zdCI6IiouZXhhbXBsZS50ZXN0IiwicGF0aF9wcmVmaXgiOiIvcmVwb3MvYSJ9XX0sInYiOiJjay1zZWNyZXQtdXNlLXN0YXRlbWVudC92NCJ9"
+        }
+      ]
+    }
+  }
+}

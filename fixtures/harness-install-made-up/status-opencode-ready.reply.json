@@ -1,0 +1,43 @@
+{
+  "result": {
+    "harnesses": [
+      {
+        "can_install": true,
+        "download_bytes": 231000000,
+        "harness": "claude-code",
+        "sign_ins": [
+          "oauth:anthropic"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "can_install": true,
+        "download_bytes": 148000000,
+        "harness": "antigravity",
+        "sign_ins": [
+          "antigravity:google"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "can_install": true,
+        "harness": "opencode",
+        "label": "verified",
+        "path": "/fixture/harnesses/opencode/2.4.0/package/opencode",
+        "sign_ins": [
+          "apikey:opencode-zen"
+        ],
+        "source": "thalamus",
+        "state": "ready",
+        "update_available": false,
+        "version": "2.4.0"
+      },
+      {
+        "can_install": false,
+        "harness": "pi",
+        "sign_ins": [],
+        "state": "not_installed"
+      }
+    ]
+  }
+}

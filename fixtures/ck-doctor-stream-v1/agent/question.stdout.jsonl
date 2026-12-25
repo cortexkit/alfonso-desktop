@@ -1,0 +1,34 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","from":null,"mode":"agent"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"consent_needed","bytes":76,"model":"fixture-model","provider":"openai","text_path":"<text_path>"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"ready"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"reply_delta","answer_id":1,"text":"The local check is complete."}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"reply_end","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"command_start","answer_id":1,"command":"ck module status vault","id":"status-1","is_fix":false}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"command_end","exit_code":0,"id":"status-1"}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"command_start","answer_id":1,"command":"ck doctor --fix --json --stream --only vault/fixture@sha256:1111111111111111111111111111111111111111111111111111111111111111","id":"repair-1","is_fix":true}
+{"schema":"ck.doctor.event/v1","seq":9,"type":"plan","command_id":"repair-1","fixes":[{"class":"safe","key":"vault/fixture","needs_stop":false,"owner":"vault","steps":["Reset the fixture state."]}]}
+{"schema":"ck.doctor.event/v1","seq":10,"type":"confirm_wait","command_id":"repair-1","prompt":"Apply CortexKit doctor fixes: vault/fixture?"}
+{"schema":"ck.doctor.event/v1","seq":11,"type":"confirm_result","command_id":"repair-1","outcome":"approved"}
+{"schema":"ck.doctor.event/v1","seq":12,"type":"fix_started","command_id":"repair-1","key":"vault/fixture"}
+{"schema":"ck.doctor.event/v1","seq":13,"type":"fix_result","command_id":"repair-1","key":"vault/fixture","outcome":"fixed","sentence":"Fixed."}
+{"schema":"ck.doctor.event/v1","seq":14,"type":"group_start","command_id":"repair-1","group":"install","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":15,"type":"group_start","command_id":"repair-1","group":"service","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":16,"type":"group_start","command_id":"repair-1","group":"daemon","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":17,"type":"group_start","command_id":"repair-1","group":"disk","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":18,"type":"group_start","command_id":"repair-1","group":"update","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":19,"type":"group_start","command_id":"repair-1","group":"modules","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":20,"type":"group_start","command_id":"repair-1","group":"module:vault","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":21,"type":"group_end","command_id":"repair-1","group":"install","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":22,"type":"group_end","command_id":"repair-1","group":"service","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":23,"type":"summary","command_id":"repair-1","group":"daemon","phase":"after","sentence":"CortexKit service running"}
+{"schema":"ck.doctor.event/v1","seq":24,"type":"group_end","command_id":"repair-1","group":"daemon","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":25,"type":"group_end","command_id":"repair-1","group":"disk","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":26,"type":"group_end","command_id":"repair-1","group":"update","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":27,"type":"summary","command_id":"repair-1","group":"modules","phase":"after","sentence":"1 module running"}
+{"schema":"ck.doctor.event/v1","seq":28,"type":"finding","command_id":"repair-1","finding":{"explains_from":false,"fix":null,"id":"index.stale","key":"vault/index.stale","next":[],"owner":"vault","section":"attention","sentence":"The index is stale.","severity":"warning"},"group":"module:vault","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":29,"type":"group_end","command_id":"repair-1","group":"module:vault","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":30,"type":"summary","command_id":"repair-1","group":"modules","phase":"after","sentence":"0 notes"}
+{"schema":"ck.doctor.event/v1","seq":31,"type":"group_end","command_id":"repair-1","group":"modules","outcome":"checked","phase":"after"}
+{"schema":"ck.doctor.event/v1","seq":32,"type":"command_end","exit_code":0,"id":"repair-1"}
+{"schema":"ck.doctor.event/v1","seq":33,"type":"idle","answer_id":1}
+{"schema":"ck.doctor.event/v1","seq":34,"type":"end","exit_code":0}

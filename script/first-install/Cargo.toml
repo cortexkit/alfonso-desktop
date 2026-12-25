@@ -1,0 +1,12 @@
+[package]
+name = "alfonso-setup-inputs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Packaging runs on the build host, never in the installed application.
+[workspace]
+
+[dependencies]
+cortexkit-release-index = "=0.3.0"
+serde_json = "1"

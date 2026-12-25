@@ -1,0 +1,192 @@
+//! Pictures of the card that puts this computer into the app's account, at
+//! the page's full width and narrow. Each holds only display facts, and the
+//! lines `ck` would have printed are the made-up ones in `fixtures/`.
+
+use alfonso_core::account_login::{Standing, line};
+use alfonso_core::panes::computers::add_here::Run;
+use alfonso_core::panes::computers::desktop::{Joining, Way};
+use alfonso_core::wire::computers::DeviceEvent;
+
+use crate::source::account_login::Driver;
+use crate::state::App;
+use crate::views::{Axis, Child, Extent, Node};
+
+/// The account the app is in, in every picture.
+pub(super) const ACCOUNT: &str = "acct-example-0001";
+
+macro_rules! recorded {
+    ($name:literal) => {
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/ck-account-login-made-up/",
+            $name
+        ))
+    };
+}
+
+/// Each state twice, wide and narrow.
+macro_rules! scenes {
+    ($($name:literal => $scene:expr),+ $(,)?) => {
+        pub(crate) const SCENES: &[crate::Scene] = &[$(
+            ($name, |s| show(s, $scene, false)),
+            (concat!($name, "-narrow"), |s| show(s, $scene, true)),
+        )+];
+    };
+}
+
+scenes! {
+    "add-here-offer" => Scene::Offer,
+    "add-here-ways" => Scene::Ways,
+    "add-here-folded" => Scene::Folded,
+    "add-here-asking" => Scene::Run("", None),
+    "add-here-browser" => Scene::Lines(recorded!("done.jsonl"), 2),
+    "add-here-by-hand" => Scene::ByHand,
+    "add-here-resumed" => Scene::Lines(recorded!("done-resumed.jsonl"), 3),
+    "add-here-approval" => Scene::Lines(recorded!("done-after-approval.jsonl"), 4),
+    "add-here-done" => Scene::Run(recorded!("done.jsonl"), Some(0)),
+    "add-here-other-sign-in" => Scene::Run(recorded!("refused-account_mismatch.jsonl"), Some(1)),
+    "add-here-timed-out" => Scene::Run(recorded!("refused-sign_in_timeout.jsonl"), Some(1)),
+    "add-here-declined" => Scene::Run(recorded!("refused-join_declined.jsonl"), Some(1)),
+    "add-here-busy" => Scene::Run(recorded!("refused-enrollment_busy.jsonl"), Some(1)),
+    "add-here-other-way" => Scene::Run(recorded!("refused-unsupported_method.jsonl"), Some(1)),
+    "add-here-refused" => Scene::Run(recorded!("refused-vault_error.jsonl"), Some(1)),
+    "add-here-old-ck" => Scene::Run("", Some(2)),
+    "add-here-stopped" => Scene::Run(recorded!("stopped.jsonl"), Some(1)),
+    "add-here-emailed-code" => Scene::EmailedCode,
+    "add-here-sign-in" => Scene::SignIn,
+    "add-here-with-sign-in" => Scene::WithSignIn(Joining::AddingComputer, ""),
+    "add-here-with-sign-in-silent" => Scene::WithSignIn(Joining::Sending, ""),
+    "add-here-not-the-first" => Scene::WithSignIn(IN, recorded!("stopped.jsonl")),
+    "add-here-emailed-code-refused" => Scene::EmailedCodeRefused,
+    "add-here-other-account" => Scene::OtherAccount,
+    "add-here-deleted" => Scene::Deleted,
+    "add-here-long" => Scene::Long,
+}
+
+/// The app in its account, whose computers aren't listed yet.
+const IN: Joining = Joining::Joined { computers: None };
+
+#[derive(Clone)]
+enum Scene {
+    Offer,
+    Ways,
+    Folded,
+    /// A run that printed this and ended with this code, if it ended.
+    Run(&'static str, Option<i32>),
+    /// A run that has printed this many lines so far.
+    Lines(&'static str, usize),
+    ByHand,
+    EmailedCode,
+    /// The ways to sign in, while this computer is in no account.
+    SignIn,
+    /// A run that got the app's own sign-in and has printed this, and how far
+    /// the app is.
+    WithSignIn(Joining, &'static str),
+    /// The same with an emailed code, refused.
+    EmailedCodeRefused,
+    OtherAccount,
+    Deleted,
+    /// Long words wherever a name or the program's own sentence goes.
+    Long,
+}
+
+fn played(output: &str, lines: usize) -> Run {
+    heard(Run::new(ACCOUNT, Way::GitHub), output, lines)
+}
+
+fn heard(mut run: Run, output: &str, lines: usize) -> Run {
+    for text in output.lines().take(lines) {
+        run.hear(line(text.as_bytes()));
+    }
+    run
+}
+
+fn show(s: &mut App, scene: Scene, narrow: bool) {
+    crate::live_computers_scene(s);
+    super::scenes::joined(s);
+    if let Some(mut inventory) = s.data.computers.inventory.clone() {
+        inventory.name = Some(if matches!(scene, Scene::Long) {
+            "Communications and accessibility workstation ".repeat(4)
+        } else {
+            "mac-garden".into()
+        });
+        s.data
+            .computers
+            .apply_devices(DeviceEvent::Snapshot(inventory));
+    }
+    // Connected Devices has no list of the account's computers before this
+    // one is in it, as the page says in these states.
+    if !matches!(scene, Scene::OtherAccount | Scene::Deleted)
+        && let Some(Ok(list)) = &mut s.data.computers.read
+    {
+        list.registry = "waiting".into();
+        list.devices.clear();
+    }
+    let run = match &scene {
+        Scene::Run(output, exit) => {
+            let mut run = played(output, usize::MAX);
+            if exit.is_some() {
+                run.ended(*exit);
+            }
+            Some(run)
+        }
+        Scene::Lines(output, lines) => Some(played(output, *lines)),
+        Scene::WithSignIn(_, output) => {
+            let run = Run::with_sign_in(ACCOUNT, Way::GitHub);
+            Some(heard(run, output, usize::MAX))
+        }
+        Scene::EmailedCodeRefused => {
+            let run = Run::with_sign_in(ACCOUNT, Way::Email);
+            Some(heard(
+                run,
+                recorded!("refused-vault_error.jsonl"),
+                usize::MAX,
+            ))
+        }
+        Scene::ByHand => {
+            let mut run = played(recorded!("done.jsonl"), 2);
+            run.opens_by_hand();
+            Some(run)
+        }
+        Scene::Long => {
+            let message = "The account service refused this computer. ".repeat(6);
+            let refused = serde_json::json!({
+                "event": "refused", "code": "join_refused", "message": message.trim(),
+            });
+            Some(played(&refused.to_string(), 1))
+        }
+        _ => None,
+    };
+    let here = match scene {
+        Scene::OtherAccount => Standing::In("acct-example-0002".into()),
+        Scene::Deleted => Standing::AccountDeleted,
+        _ => Standing::NotIn,
+    };
+    let window = s.windows.first_id();
+    let mut driver = Driver::pictured(Some(here), run.map(|run| (window, run)));
+    driver.choosing = matches!(scene, Scene::Ways);
+    driver.folded = matches!(scene, Scene::Folded);
+    s.panes.computers.add_here = driver;
+    if matches!(scene, Scene::EmailedCode | Scene::EmailedCodeRefused) {
+        s.panes.computers.account.picture_signed_in_by(Way::Email);
+    }
+    let joining = match scene {
+        Scene::Deleted => Some(Joining::NotJoined { ended: None }),
+        Scene::SignIn => Some(Joining::Choosing),
+        Scene::WithSignIn(joining, _) => Some(joining),
+        _ => None,
+    };
+    if let (Some(joining), Some(preview)) = (joining, &mut s.panes.computers.desktop.preview) {
+        preview.joining = joining;
+    }
+    if narrow {
+        let root = s.windows.scene().view.root.clone();
+        s.set_shown_root(Node::Split {
+            axis: Axis::Row,
+            children: vec![Child {
+                node: root,
+                size: Extent::Px(520. + 2. * crate::shell::PANE_INSET),
+            }],
+        });
+    }
+}

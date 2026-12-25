@@ -1,0 +1,12 @@
+[package]
+# Where the files that come with the app are: its PDF renderer, its other
+# helper programs, its license texts. It depends on nothing, because the small
+# programs beside the app use it too.
+name = "alfonso-own-files"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+tempfile.workspace = true

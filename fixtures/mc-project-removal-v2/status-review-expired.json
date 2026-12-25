@@ -1,0 +1,14 @@
+{
+  "result": {
+    "computer": "0123456789abcdef0123456789abcdef",
+    "groups": [
+      {
+        "group": "memories_local",
+        "scope": "this_computer",
+        "status": "review_expired"
+      }
+    ],
+    "receipt": "known",
+    "removal_id": "sample-pending"
+  }
+}

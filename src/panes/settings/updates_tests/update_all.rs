@@ -1,0 +1,391 @@
+//! "Update all…" in a real window: its place on the page, what its dialog
+//! asks this computer for, and what a press, a held key, an unsettled or a
+//! scripted window sends. This computer's Fonsos and Projects is a stand-in
+//! that answers with reviews made up from the recorded ones
+//! (`scenes::update_all`), and counts what it was sent.
+
+use std::sync::{Arc, Mutex};
+
+use alfonso_core::panes::catalog::review::update_all as rules;
+use alfonso_core::panes::catalog::update::service::{DiscoveryStamp, Freshness, Projection};
+use alfonso_core::wire::Op;
+use alfonso_core::wire::projects::{kinds, update_check};
+use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode};
+use serde_json::{Value, json};
+use subc_client_rs::CallError;
+
+use super::*;
+use crate::dialog::Dialog;
+use crate::dialog::one_holder::Held;
+use crate::panes::catalog::review::update_all::{
+    ACT, CANCEL, Opened, UPDATE, opened, review_key, tick_key,
+};
+use crate::panes::settings::scenes::update_all::{
+    Package, answer, everything, installed, installed_after, listed, mixed,
+};
+use crate::panes::settings::updates_page::all_key;
+use crate::source::catalog_reads::stand_in_offers;
+
+type Packages = Vec<Package>;
+
+/// This computer's service: every request it was sent, and what its next
+/// apply answers.
+#[derive(Clone)]
+struct Service {
+    packages: Arc<Packages>,
+    sent: Arc<Mutex<Vec<(Op, Value)>>>,
+    apply: Arc<Mutex<Option<CallError>>>,
+}
+
+impl Service {
+    fn new(packages: Packages) -> Self {
+        Self {
+            packages: Arc::new(packages),
+            sent: Arc::default(),
+            apply: Arc::default(),
+        }
+    }
+
+    fn call(&self, op: Op, body: &[u8]) -> Result<Vec<u8>, CallError> {
+        let params: Value = serde_json::from_slice(body).unwrap();
+        let count = {
+            let mut sent = self.sent.lock().unwrap();
+            sent.push((op, params["params"].clone()));
+            sent.len()
+        };
+        let bytes = |value: Value| Ok(serde_json::to_vec(&value).unwrap());
+        match op {
+            Op::CatalogInstalled => bytes(installed(&self.packages)),
+            Op::CatalogReviewPrepare => {
+                Ok(answer(&self.packages, &format!("review-{count}"), body))
+            }
+            Op::CatalogReviewApply => match self.apply.lock().unwrap().take() {
+                Some(error) => Err(error),
+                None => bytes(json!({"result": {"state": "applied", "generation": 3,
+                    "pin_digest": "0".repeat(64)}})),
+            },
+            op => panic!("unexpected call {op:?}"),
+        }
+    }
+
+    fn sent(&self, op: Op) -> Vec<Value> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter()
+            .filter(|(one, _)| *one == op)
+            .map(|(_, params)| params.clone())
+            .collect()
+    }
+
+    fn applies(&self) -> usize {
+        self.sent(Op::CatalogReviewApply).len()
+    }
+}
+
+/// A window `size` big on the Updates page listing `packages`, over
+/// `service`, whose input gate has settled.
+fn on_page(size: (f32, f32), service: &Service) -> Runtime<App> {
+    let mut rt = window_of(size);
+    give(&mut rt, listed(&service.packages));
+    rt.update(shell_open);
+    wait_for(&mut rt, |rt| has(rt, facts::THIS_COMPUTER));
+    let mut offered = installed(&service.packages);
+    let rows = offered["result"]["packages"].as_array_mut().unwrap();
+    for (row, (_, made)) in rows.iter_mut().zip(service.packages.iter()) {
+        row["update"] = json!({"version": made.to});
+    }
+    offered["result"]["updates"] = json!({"checked_at_ms": 700, "complete": true});
+    let offered = serde_json::to_vec(&offered).unwrap();
+    let list = serde_json::to_vec(&installed(&service.packages)).unwrap();
+    let calls = service.clone();
+    rt.update(move |s, _| {
+        *s.windows.first_mut().gate = alfonso_core::gate::Gate::settled(crate::gate::now(s));
+        let held = &mut *s.data.cloud_catalog;
+        held.installed = Some(kinds::Answer::Read(kinds::installed_reply(&list).unwrap()));
+        held.fetch = Some(Arc::new(|_| Err("offline".into())));
+        held.calls = Some(Arc::new(move |request| {
+            calls.call(request.op(), &request.body())
+        }));
+        let offers = Projection::from_read(
+            update_check::installed_reply(&offered).unwrap(),
+            DiscoveryStamp {
+                generation: 1,
+                target: "local:1".into(),
+                accepted_read: 1,
+            },
+            Freshness::Current,
+        );
+        stand_in_offers(s, |slot| *slot = Some(offers));
+    });
+    settle(&mut rt, 3);
+    crate::gate::take_authorized();
+    rt
+}
+
+fn dialog(rt: &Runtime<App>) -> Option<&Opened> {
+    opened(&rt.state, rt.state.windows.first_id())
+}
+
+fn enabled(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key) && !e.disabled)
+}
+
+/// The dialog opened by a press on Update all…, once its button can be
+/// pressed.
+fn reviewed(size: (f32, f32), service: &Service) -> Runtime<App> {
+    let mut rt = on_page(size, service);
+    let key = all_key(pane_id(&rt.state));
+    hit(&mut rt, &key);
+    assert!(dialog(&rt).is_some(), "the dialog opens at once");
+    wait_for(&mut rt, |rt| enabled(rt, UPDATE));
+    rt.frame(1.);
+    rt
+}
+
+/// Scrolls the dialog until its part `key` is in sight.
+fn bring(rt: &mut Runtime<App>, key: String) {
+    // The dialog's frame scrolls its body.
+    rt.update(move |_, tx| tx.scroll_into_view_in("dialog-content", key));
+    settle(rt, 3);
+}
+
+/// Whether a group stands under the caption `words`, which is drawn in
+/// capitals.
+fn captioned(rt: &Runtime<App>, words: &str) -> bool {
+    has(rt, &words.to_uppercase())
+}
+
+fn names(change: &Value) -> Vec<&str> {
+    match &change["change"]["update"] {
+        Value::Array(list) => list
+            .iter()
+            .map(|one| one["name"].as_str().unwrap())
+            .collect(),
+        one => vec![one["name"].as_str().unwrap()],
+    }
+}
+
+/// The button ends the Catalog heading's line, inside the page, at every
+/// size; the rows keep their own.
+#[test]
+fn the_button_ends_the_catalog_headings_line() {
+    for size in SIZES {
+        let service = Service::new(everything());
+        let mut rt = on_page(size, &service);
+        let pane = pane_id(&rt.state);
+        assert!(has(&rt, facts::UPDATE_ALL));
+        let at = rect_of(&rt, &all_key(pane)).expect("Update all…");
+        let first = rect_of(&rt, &piece_key(pane, Part::Catalog, 0)).expect("the first row");
+        assert!(at[1] + at[3] <= first[1], "over the list at {size:?}");
+        assert!(
+            (at[0] + at[2] - (first[0] + first[2])).abs() <= 1.5,
+            "{size:?}"
+        );
+        assert!(rect_of(&rt, &button(&rt, Part::Catalog, 0)).is_some());
+        change(&mut rt, listed(&service.packages[..1]));
+        wait_for(&mut rt, |rt| rect_of(rt, &all_key(pane)).is_none());
+    }
+}
+
+/// One press on Update: one operation at the gate that names every package
+/// with both its versions, and one apply. The rows then say how each stands
+/// on this computer.
+#[test]
+fn one_press_updates_every_package_once() {
+    let service = Service::new(everything()[..9].to_vec());
+    let mut rt = reviewed((1280., 800.), &service);
+    assert!(
+        rt.state
+            .window_holds(&Held::CatalogUpdates, rt.state.windows.first_id())
+    );
+    assert!(has(&rt, "Update 9 packages?") && has(&rt, "Update 9"));
+    let prepares = service.sent(Op::CatalogReviewPrepare);
+    assert_eq!(prepares.len(), 1);
+    assert_eq!(names(&prepares[0]).len(), 9);
+    let at = rect_of(&rt, UPDATE).unwrap();
+    click(&mut rt, at);
+    click(&mut rt, at);
+    settle(&mut rt, 3);
+    let passed = crate::gate::take_authorized();
+    assert_eq!(passed.len(), 1);
+    assert_eq!(passed[0].kind, "catalog.review_apply");
+    for (_, made) in service.packages.iter() {
+        for part in [made.package, made.from, made.to] {
+            assert!(passed[0].target.contains(part), "{part}");
+        }
+    }
+    assert_eq!(service.applies(), 1);
+    wait_for(&mut rt, |rt| has(rt, rules::UPDATING));
+    assert!(!has(&rt, rules::UPDATED));
+    bring(&mut rt, "update-all-last".into());
+    assert!(has(&rt, rules::OTHERS));
+    // The service's change reaches this computer's own list a moment later.
+    let after = serde_json::to_vec(&installed_after(&service.packages, 1)).unwrap();
+    rt.update(move |s, _| {
+        crate::shown::Shown::apply(&mut s.data.cloud_catalog, |held| {
+            let list = alfonso_core::wire::projects::review::readiness(&after);
+            held.readiness_here = Some(list.map_err(|_| ()));
+            true
+        });
+    });
+    wait_for(&mut rt, |rt| {
+        has(rt, rules::UPDATED) && has(rt, rules::UPDATING)
+    });
+    assert!(rect_of(&rt, UPDATE).is_none());
+    assert_eq!(service.applies(), 1);
+}
+
+/// A held Return, a window not yet settled and one a script drives each
+/// send nothing.
+#[test]
+fn a_press_that_is_not_the_persons_sends_nothing() {
+    for refusing in ["held", "unsettled", "scripted"] {
+        let service = Service::new(everything()[..3].to_vec());
+        let mut rt = reviewed((980., 640.), &service);
+        if refusing == "held" {
+            rt.update(|_, tx| crate::ui::focus(tx, UPDATE));
+            wait_for(&mut rt, |rt| focused(rt, UPDATE));
+            let enter = KeyEvent {
+                key: Key::Enter,
+                mods: Mods::default(),
+            };
+            rt.physical_key_input(
+                PhysicalInput::Key {
+                    key: PhysicalKeyCode::Enter,
+                    mods: Mods::default(),
+                    text: None,
+                    consumed_mods: Mods::default(),
+                    pressed: true,
+                    repeat: true,
+                },
+                enter,
+                None,
+            );
+        } else {
+            rt.update(move |s, _| {
+                let gate = &mut *s.windows.first_mut().gate;
+                if refusing == "scripted" {
+                    gate.look_only();
+                } else {
+                    gate.unsettle();
+                }
+            });
+            let at = rect_of(&rt, UPDATE).unwrap();
+            click(&mut rt, at);
+        }
+        settle(&mut rt, 3);
+        assert_eq!(service.applies(), 0, "{refusing}");
+        assert!(crate::gate::take_authorized().is_empty(), "{refusing}");
+    }
+}
+
+/// Return approves only with the keyboard on the button: on the dialog
+/// itself, which has it at first, it sends nothing. Tab reaches the box,
+/// each Review update…, Cancel and Update; Esc closes.
+#[test]
+fn the_keyboard_reaches_every_control_and_return_updates_only_from_its_button() {
+    let service = Service::new(mixed());
+    let mut rt = reviewed((980., 640.), &service);
+    push(&mut rt, Key::Enter);
+    settle(&mut rt, 3);
+    assert_eq!(service.applies(), 0);
+    let tick = tick_key("@cortexkit/plugin-issue-tracker");
+    let reviews = ["@cortexkit/flow-ci-watch", "@cortexkit/flow-morning-mail"].map(review_key);
+    tab_to(&mut rt, &tick);
+    for key in [&*reviews[0], &*reviews[1], CANCEL, UPDATE] {
+        tab_to(&mut rt, key);
+        settle(&mut rt, 3);
+        let at = rect_of(&rt, key).unwrap();
+        assert!(
+            at[1] >= 0. && at[1] + at[3] <= 640.,
+            "{key} is in sight: {at:?}"
+        );
+    }
+    push(&mut rt, Key::Enter);
+    settle(&mut rt, 3);
+    assert_eq!(service.applies(), 1);
+
+    let service = Service::new(mixed());
+    let mut rt = reviewed((980., 640.), &service);
+    push(&mut rt, Key::Escape);
+    settle(&mut rt, 4);
+    assert!(rt.state.windows.first().dialog.is_none());
+    assert_eq!(service.applies(), 0);
+    assert_eq!(shown_page(&rt), Page::Updates);
+}
+
+/// The plugin that asks for more is in the approved set only once its box
+/// is ticked, and what is left out never is.
+#[test]
+fn a_tick_reviews_the_new_set_before_it_can_be_approved() {
+    const PLUGIN: &str = "@cortexkit/plugin-issue-tracker";
+    let service = Service::new(mixed());
+    let mut rt = reviewed((1280., 800.), &service);
+    assert!(has(&rt, "Update 5"));
+    bring(&mut rt, tick_key(PLUGIN));
+    assert!(captioned(&rt, rules::ASK_FOR_MORE));
+    bring(&mut rt, review_key("@cortexkit/flow-ci-watch"));
+    assert!(captioned(&rt, rules::LEFT_OUT));
+    bring(&mut rt, tick_key(PLUGIN));
+    let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
+    assert!(!names(&last).contains(&PLUGIN));
+    hit(&mut rt, &tick_key(PLUGIN));
+    wait_for(&mut rt, |rt| has(rt, "Update 6") && enabled(rt, UPDATE));
+    let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
+    assert_eq!(names(&last).len(), 6);
+    assert!(names(&last).contains(&PLUGIN));
+    assert_eq!(service.applies(), 0, "a tick approves nothing");
+    let ticked = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(tick_key(PLUGIN).as_str()))
+        .unwrap();
+    assert_eq!(ticked.role, "checkbox");
+    assert_eq!(
+        ticked.label.as_deref(),
+        Some("Issue tracker, 1.6.0 \u{2192} 1.7.0")
+    );
+}
+
+/// Review update… beside a package left out closes the dialog and opens
+/// that package's own review.
+#[test]
+fn a_package_left_out_opens_its_own_review() {
+    const FLOW: &str = "@cortexkit/flow-ci-watch";
+    let service = Service::new(mixed());
+    let mut rt = reviewed((1280., 800.), &service);
+    bring(&mut rt, review_key(FLOW));
+    hit(&mut rt, &review_key(FLOW));
+    wait_for(&mut rt, |rt| {
+        matches!(
+            &*rt.state.windows.first().dialog,
+            Some(Dialog::CatalogReview(_))
+        )
+    });
+    let last = service.sent(Op::CatalogReviewPrepare).pop().unwrap();
+    assert_eq!(names(&last), [FLOW]);
+    assert_eq!(service.applies(), 0);
+}
+
+/// The dialog closed while the confirmation was up, and its answer was lost:
+/// Update all… shows that approval again, sends no second one, and only
+/// Check status asks how it ended.
+#[test]
+fn a_lost_answer_is_shown_again_and_never_sent_again() {
+    let service = Service::new(everything()[..3].to_vec());
+    *service.apply.lock().unwrap() = Some(CallError::OutcomeUnknown("timed out".into()));
+    let mut rt = reviewed((1280., 800.), &service);
+    hit(&mut rt, UPDATE);
+    push(&mut rt, Key::Escape);
+    settle(&mut rt, 4);
+    assert!(rt.state.windows.first().dialog.is_none());
+    let prepares = service.sent(Op::CatalogReviewPrepare).len();
+    let key = all_key(pane_id(&rt.state));
+    rt.frame(1.);
+    hit(&mut rt, &key);
+    wait_for(&mut rt, |rt| rect_of(rt, ACT).is_some());
+    assert!(dialog(&rt).unwrap().dialog.attempt_key().is_some());
+    assert_eq!(service.sent(Op::CatalogReviewPrepare).len(), prepares);
+    assert_eq!(service.applies(), 1);
+}

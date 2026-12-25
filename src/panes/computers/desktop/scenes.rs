@@ -1,0 +1,297 @@
+//! Named account-card pictures hold only display facts, never a connection.
+
+use alfonso_core::panes::computers::desktop::{
+    Joining, KeyStore, PairState, Unpaired, Way, cant_ask,
+};
+use alfonso_core::panes::device_approvals::OwnRequest;
+
+use crate::state::App;
+
+pub(crate) const GITHUB_CODE: crate::Scene = ("desktop-github-code", |s| show(s, Step::Browser));
+pub(crate) const GITHUB_WAITING: crate::Scene =
+    ("desktop-github-waiting", |s| show(s, Step::BrowserWaiting));
+pub(crate) const GITHUB_COPIED: crate::Scene =
+    ("desktop-github-copied", |s| show(s, Step::BrowserCopied));
+pub(crate) const KEY_STORE_ASKING: crate::Scene = ("desktop-key-store-asking", |s| {
+    show(s, Step::AskingKeyStore)
+});
+pub(crate) const KEY_STORE_LINUX_MISSING: crate::Scene = ("desktop-key-store-linux-missing", |s| {
+    show(s, Step::NoKeyStore(KeyStore::LinuxMissing))
+});
+pub(crate) const KEY_STORE_LINUX_NO_DEFAULT: crate::Scene =
+    ("desktop-key-store-linux-no-default", |s| {
+        show(s, Step::NoKeyStore(KeyStore::LinuxNoDefault))
+    });
+pub(crate) const KEY_STORE_LINUX_LOCKED: crate::Scene = ("desktop-key-store-linux-locked", |s| {
+    show(s, Step::NoKeyStore(KeyStore::LinuxLocked))
+});
+pub(crate) const KEY_STORE_MAC: crate::Scene = ("desktop-key-store-mac", |s| {
+    show(s, Step::NoKeyStore(KeyStore::MacOs))
+});
+pub(crate) const KEY_STORE_WINDOWS: crate::Scene = ("desktop-key-store-windows", |s| {
+    show(s, Step::NoKeyStore(KeyStore::Windows))
+});
+pub(crate) const TYPE_CODE: crate::Scene = ("desktop-type-code", |s| show(s, Step::TypeCode));
+
+#[derive(Clone, Copy)]
+pub(crate) enum Step {
+    NotJoined,
+    /// Left the account, which may still list this app.
+    MayBeListed,
+    Choose,
+    /// The key store hasn't answered for a second.
+    AskingKeyStore,
+    NoKeyStore(KeyStore),
+    Email,
+    Asking,
+    Browser,
+    BrowserWaiting,
+    BrowserCopied,
+    TypeCode,
+    Sending,
+    Failed,
+    Approving,
+    /// Waiting for approval, in the Computers place, where this computer's
+    /// Device approvals lists this app's own request below the join card.
+    ApprovingHere,
+    Installing,
+    Joined,
+    Leaving,
+    Cleanup,
+    Unavailable,
+    Pairing,
+    Compare,
+    Mismatch,
+    Paired,
+    PairWaiting,
+    PairUnknown,
+    PairChecking,
+    PairRefused,
+    /// The attempt ran out before the computer answered.
+    PairExpired,
+    /// Pair pressed when this computer couldn't be asked to confirm, so
+    /// nothing started.
+    PairCantAsk,
+    Long,
+}
+
+pub(in crate::panes::computers) struct Preview {
+    pub(in crate::panes::computers) joining: Joining,
+    pub(super) refusal: Option<String>,
+    pub(super) target: Option<String>,
+    /// Why nothing started, named with the computers of the scene.
+    cant_ask: Option<String>,
+    step: Step,
+    pub(super) progress: Option<f32>,
+    /// The deletion step a deletion scene shows.
+    pub(super) deletion: Option<super::deletion::Preview>,
+}
+
+pub(in crate::panes::computers) struct Pair<'a> {
+    pub paired: bool,
+    pub panel: Option<PairState<'a>>,
+}
+
+impl Preview {
+    pub(super) fn copied(&self) -> bool {
+        matches!(self.step, Step::BrowserCopied)
+    }
+
+    pub(super) fn may_be_listed(&self) -> bool {
+        matches!(self.step, Step::MayBeListed)
+    }
+
+    pub(in crate::panes::computers) fn pairing(&self, fingerprint: &str) -> Option<Pair<'_>> {
+        if !matches!(self.joining, Joining::Joined { .. })
+            || self.target.as_deref() != Some(fingerprint)
+        {
+            return None;
+        }
+        Some(Pair {
+            paired: matches!(self.step, Step::Paired),
+            panel: match self.step {
+                Step::Pairing => Some(PairState::Connecting),
+                Step::Compare | Step::Long => Some(PairState::Compare {
+                    code: "604118",
+                    here: Some(Some("604 118")),
+                    armed: false,
+                }),
+                Step::Mismatch => Some(PairState::Mismatch),
+                Step::PairWaiting => Some(PairState::AwaitingGrant),
+                Step::PairUnknown => Some(PairState::Unknown),
+                Step::PairChecking => Some(PairState::Checking),
+                Step::PairRefused => Some(PairState::Refused {
+                    words: "That computer has no way to be reached for pairing right now.",
+                    check: false,
+                }),
+                Step::PairExpired => Some(PairState::NotGranted(Unpaired::Expired)),
+                Step::PairCantAsk => self.cant_ask.as_deref().map(|words| PairState::Refused {
+                    words,
+                    check: false,
+                }),
+                _ => None,
+            },
+        })
+    }
+}
+
+pub(crate) fn show(s: &mut App, step: Step) {
+    if matches!(step, Step::ApprovingHere) {
+        own_request_listed(s);
+    } else {
+        crate::live_computers_scene(s);
+    }
+    let mut target = None;
+    let mut target_name = None;
+    let long = matches!(step, Step::Long);
+    if let Some(Ok(list)) = &mut s.data.computers.read
+        && let Some(first) = list
+            .devices
+            .iter_mut()
+            .find(|computer| computer.state == "paired")
+    {
+        target = Some(first.fingerprint.clone());
+        if long {
+            first.name = format!("{} — {}", first.name, "Interoperability".repeat(12));
+        }
+        target_name = Some(first.name.clone());
+    }
+    if long && let Some(local) = &mut s.data.computers.inventory {
+        local.name = Some("Communications and accessibility workstation ".repeat(5));
+    }
+    let joined = || Joining::Joined {
+        computers: Some(Ok(if long {
+            vec![
+                "Regional communications and accessibility office ".repeat(7),
+                "Interoperability".repeat(15),
+            ]
+        } else {
+            vec!["Mac Studio".into(), "Workshop PC".into()]
+        })),
+    };
+    let joining = match step {
+        Step::NotJoined | Step::MayBeListed => Joining::NotJoined { ended: None },
+        Step::Choose => Joining::Choosing,
+        Step::AskingKeyStore => Joining::AskingKeyStore,
+        Step::NoKeyStore(store) => Joining::NoKeyStore(store),
+        Step::Email => Joining::EmailAddress,
+        Step::Asking => Joining::Asking,
+        Step::Browser | Step::BrowserWaiting | Step::BrowserCopied => Joining::Browser {
+            way: Way::GitHub,
+            code: "WDJB-MJHT".into(),
+            opened: matches!(step, Step::BrowserWaiting),
+            notice: None,
+        },
+        Step::TypeCode => Joining::TypeCode {
+            way: Way::Passkey,
+            page: true,
+        },
+        Step::Sending => Joining::Sending,
+        Step::Failed => Joining::Failed(
+            "The sign-in provider had a problem. Try again, or choose another way.".into(),
+        ),
+        Step::Approving => Joining::Approving {
+            code: Some("418207963551".into()),
+            own: None,
+        },
+        Step::ApprovingHere => {
+            let code = "4182-0796-3551";
+            let card = s
+                .data
+                .device_approvals
+                .pending()
+                .into_iter()
+                .find(|card| card.device_name == OWN_NAME)
+                .expect("the pinned join, named as this app");
+            Joining::Approving {
+                code: Some(code.into()),
+                own: OwnRequest::new(&card.id, OWN_FINGERPRINT, Some(code)),
+            }
+        }
+        Step::Installing => Joining::Installing,
+        Step::Cleanup => Joining::CleanupRequired,
+        Step::Unavailable => Joining::Unavailable { asking: false },
+        _ => joined(),
+    };
+    let cant_ask = target_name
+        .filter(|_| matches!(step, Step::PairCantAsk))
+        .map(|name| {
+            cant_ask(
+                s.data
+                    .computers
+                    .inventory
+                    .as_ref()
+                    .and_then(|here| here.name.as_deref())
+                    .unwrap_or("This computer"),
+                &name,
+            )
+        });
+    s.panes.computers.desktop.preview = Some(Preview {
+        joining,
+        refusal: long.then(|| "No answer came back, so it isn’t known whether it went through. Check below for the account’s reply. ".repeat(4)),
+        target,
+        cant_ask,
+        step,
+        progress: matches!(step, Step::Leaving).then_some(0.55),
+        deletion: None,
+    });
+}
+
+/// The account at `step`, with the app's own pairing about the computer
+/// `target`, over whatever list the scene shows.
+pub(in crate::panes::computers) fn with(s: &mut App, step: Step, target: &str) {
+    s.panes.computers.desktop.preview = Some(Preview {
+        joining: match step {
+            Step::NotJoined => Joining::NotJoined { ended: None },
+            _ => Joining::Joined {
+                computers: Some(Ok(Vec::new())),
+            },
+        },
+        refusal: None,
+        target: Some(target.into()),
+        cant_ask: None,
+        step,
+        progress: None,
+        deletion: None,
+    });
+}
+
+/// The account joined, with no pairing under way: for pictures of the
+/// cards under the computer list.
+pub(crate) fn joined(s: &mut App) {
+    s.panes.computers.desktop.preview = Some(Preview {
+        joining: Joining::Joined {
+            computers: Some(Ok(Vec::new())),
+        },
+        refusal: None,
+        target: None,
+        cant_ask: None,
+        step: Step::Joined,
+        progress: None,
+        deletion: None,
+    });
+}
+
+/// The name the app gives its own request to join, as the account lists it.
+const OWN_NAME: &str = "Alfonso on mac-garden";
+/// The approval fingerprint of the pinned join's synthetic keys, which this app
+/// would know from its own keys: Callosum's join cards leave it off.
+const OWN_FINGERPRINT: &str = "8b5391699779104ad11d3b6f1eac7bd57ff27610650560a3177a3da8b9dc8dd9";
+
+/// The Computers place drawn from the recorded module replies kept in
+/// `fixtures/`, with the recorded join named as this app's own request.
+fn own_request_listed(s: &mut App) {
+    crate::live_device_approval_readings(s);
+    crate::live_permission_readings(s);
+    // The approvals and the computers readings each set the window's clock
+    // to their recording's time. The computers' goes last, so their rows
+    // read as they do in the other account scenes.
+    crate::live_computers_readings(s);
+    s.show_view_keyed("Computers");
+    let held = &mut s.data.device_approvals;
+    let mut cards = held.pending();
+    if let Some(join) = cards.first_mut() {
+        join.device_name = OWN_NAME.into();
+    }
+    held.landed(Ok((cards, vec![])));
+}

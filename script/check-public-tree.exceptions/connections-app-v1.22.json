@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/connections-app-v1.22/README.md",
+    "category": "account-id",
+    "sha256": "2f6665fb7fa84ec8c93ddf5eb08f964a90270801b0768fcd749343944e9449c3",
+    "reason": "The invented account name in Service Connections' README"
+  }
+]

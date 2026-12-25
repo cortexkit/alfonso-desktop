@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/charge-basis-v1.1/admin.json",
+    "category": "account-id",
+    "sha256": "afd5fc5bc7d522bdf2877237443168948fe215d107a4f652ff3de14944d6ff32",
+    "reason": "Invented account names in the Credential Vault's samples."
+  },
+  {
+    "path": "fixtures/charge-basis-v1.1/connectors.json",
+    "category": "account-id",
+    "sha256": "3a44565738abb8217b46239f701acb0e57302e99a996fb69e16820b02c024eae",
+    "reason": "Invented account names in the Credential Vault's samples."
+  }
+]

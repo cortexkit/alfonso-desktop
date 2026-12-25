@@ -1,0 +1,16 @@
+{
+ "method": "route.settings_simulate",
+ "params": {
+  "base": {
+   "generation": 17,
+   "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "edits": [],
+  "task": "prefrontal.mason",
+  "iq": 90,
+  "eq": 20,
+  "out_of_quota": [
+   "anthropic"
+  ]
+ }
+}

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Proves a test guards a fix: undoes the fix in a scratch copy of this tree and
+# runs the tests that must then fail.
+#
+#   script/red <label> <file> <old> <new> [cargo test arguments...]
+#
+# <old> must occur exactly once in <file>, a path relative to the repository;
+# it is replaced by <new> in the copy, never in the checkout, and the copy is
+# put back afterwards. So it also works on build servers where the files git
+# tracks are read-only. For example, in one Linux job:
+#
+#   script/red "a moved send offered Try again" crates/wire/src/wire/outbox.rs \
+#     'if !retried {' 'if false {' -p alfonso-wire --lib \
+#     a_moving_send_keeps_its_id_but_a_moved_send_cannot_retry_here
+#
+# The copy lives under $TMPDIR and follows the checkout. It builds into its
+# own folder, target/red, kept beside the repository's build, so several
+# breaks rebuild only what each one changes. It must not share the
+# repository's build folder: Cargo names a path crate's build by its path
+# relative to the workspace, so the copy's broken build of a crate replaced
+# the repository's under the same name, and its sources' older times made
+# Cargo take it as current, so later test runs kept running the broken code.
+# The script prints the test summary, each panic with the assertion's message
+# under it, and a compile error with where it is. A guard holds when the test
+# it names fails at its own assertion: a break that does not compile, or that
+# fails somewhere else, proves nothing.
+set -euo pipefail
+
+if [ "$#" -lt 4 ]; then
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+fi
+label=$1 file=$2 old=$3 new=$4
+shift 4
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+copy="${TMPDIR:-/tmp}/red-$(basename "$root")"
+mkdir -p "$copy"
+# The copy follows the checkout on every run: a copy kept from an earlier run
+# on this computer would otherwise test old code. Files are compared by
+# content, so one the checkout hasn't changed keeps its time in the copy and
+# its crate stays built, and one it has changed comes over with the time of
+# the copy and is rebuilt. Times are never copied from the checkout (no -t,
+# so not -a): rsync would then set a file it didn't copy back to the
+# checkout's older time, and a file restored after an earlier run's change
+# would look older than the build made from the changed file, so Cargo would
+# reuse that build and the next run would test the earlier change too.
+rsync -rlpD --checksum --delete --exclude=/target --exclude=/.git "$root/" "$copy/"
+
+cp -p "$root/$file" "$copy/$file"
+python3 - "$copy/$file" "$old" "$new" <<'EOF'
+import sys
+path, old, new = sys.argv[1:]
+text = open(path).read()
+count = text.count(old)
+if count != 1:
+    sys.exit(f"red: the text to replace occurs {count} times in {path}, not once")
+open(path, "w").write(text.replace(old, new, 1))
+EOF
+
+echo "== red: $label"
+status=0
+# Build servers set CARGO_BUILD_BUILD_DIR, which moves the intermediate build
+# out of CARGO_TARGET_DIR. It is cleared so the copy's whole build stays in
+# target/red, apart from the repository's however the servers name folders.
+# A panic's message runs from the line after `panicked at` to Rust's `note:`
+# line, and can be many lines when a test lists what it found.
+(cd "$copy" && env -u CARGO_BUILD_BUILD_DIR CARGO_TARGET_DIR="$root/target/red" cargo test --locked "$@" 2>&1) \
+  | awk '
+      /panicked at/ { print; message = 20; next }
+      message > 0 {
+        if ($0 ~ /^note: |^stack backtrace:|^---- |^failures:/) { message = 0 } else { print; message-- }
+        next
+      }
+      /^error/ { print; where = 3; next }
+      where > 0 { print; where--; next }
+      /test result/ { print }
+    ' | head -60 || status=$?
+# The file goes back with a new time, not its own: the broken build is newer
+# than the file's own time, so Cargo would take that build as current and a
+# later break in another crate would run against this one's broken code too.
+cp "$root/$file" "$copy/$file"
+exit "$status"

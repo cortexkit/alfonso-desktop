@@ -1,0 +1,21 @@
+commit 1234567890abcdef
+Author: Example Author <author@example.com>
+
+    Adjust the options in the example.
+
+diff --git a/src/options.rs b/src/options.rs
+index 0123456..1234567 100644
+--- a/src/options.rs
++++ b/src/options.rs
+@@ -4,4 +4,5 @@   fn options() {
+ before
+-choose café red today
+-choose the small token
++choose café green today
++choose the large token
++extra explanation
+ after
+@@ -21,2 +22,2 @@ fn description() {
+ describe
+-let description = "previous description";
++let description = "updated description";

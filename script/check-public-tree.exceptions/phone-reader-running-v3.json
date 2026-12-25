@@ -1,0 +1,32 @@
+[
+  {
+    "path": "fixtures/phone-reader-running-v3/02-simple-watch-bash-running.json",
+    "category": "execution-id",
+    "sha256": "eaeae2ef16945b767f66ba36e9fd9d71d845fa63d638c28b28053be8e9fd8535",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v3/03-simple-watch-newer-call-without-pin.json",
+    "category": "execution-id",
+    "sha256": "b7487c5bff32ab5461fc0b469514be25e93892683eb797ba6b067ecc2fedf7c1",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v3/04-simple-page-two-running.json",
+    "category": "execution-id",
+    "sha256": "be679315d30c6199e81958aff5721d8c58be2e3ab515c3feca8b804c14fa1436",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v3/06-simple-watch-older-call-again.json",
+    "category": "execution-id",
+    "sha256": "eaeae2ef16945b767f66ba36e9fd9d71d845fa63d638c28b28053be8e9fd8535",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v3/07-simple-watch-run-ended.json",
+    "category": "execution-id",
+    "sha256": "7a2b14f42cd71eee22e401a6c39571795ee0d3eb068cfdf3e9212c345b73ccd2",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

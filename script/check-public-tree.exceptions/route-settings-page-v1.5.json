@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/route-settings-page-v1.5/page.json",
+    "category": "account-id",
+    "sha256": "70701acbbf0eff16e45a4ab5a777402b49d7d3da58b58e583572e63dbb1b69c3",
+    "reason": "Invented login names in AI Model Routing's samples."
+  }
+]

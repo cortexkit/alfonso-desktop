@@ -1,0 +1,18 @@
+{
+  "reply": {
+    "code": "operator_carrier_required",
+    "message": "Only your Alfonso app on this computer or your paired phone can read the score report."
+  },
+  "request": {
+    "method": "work.score_report",
+    "params": {
+      "from_ms": 100,
+      "split_effort": false,
+      "to_ms": 300
+    }
+  },
+  "route": {
+    "harness": "fed-phone:spoof",
+    "principal": "direct"
+  }
+}

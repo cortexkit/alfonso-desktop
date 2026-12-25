@@ -1,0 +1,532 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MCP gateway settings",
+  "properties": {
+    "harness": {
+      "description": "Overlays by app name",
+      "patternProperties": {
+        "^.+$": {
+          "description": "App settings overlay",
+          "properties": {
+            "prompts": {
+              "description": "Prompt visibility",
+              "properties": {
+                "default_enabled": {
+                  "default": false,
+                  "description": "Show prompts without an override",
+                  "title": "Show prompts by default",
+                  "type": "boolean",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user",
+                    "project"
+                  ]
+                },
+                "overrides": {
+                  "description": "Overrides by prompt name",
+                  "patternProperties": {
+                    "^.+$": {
+                      "description": "Prompt override",
+                      "properties": {
+                        "enabled": {
+                          "description": "Show this prompt",
+                          "title": "Show",
+                          "type": "boolean",
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user",
+                            "project"
+                          ],
+                          "x-ck-required": false
+                        }
+                      },
+                      "title": "Prompt",
+                      "type": "object",
+                      "unevaluatedProperties": false,
+                      "x-ck-apply": "live",
+                      "x-ck-layers": [
+                        "user",
+                        "project"
+                      ],
+                      "x-ck-required": false
+                    }
+                  },
+                  "title": "Prompt overrides",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user",
+                    "project"
+                  ],
+                  "x-ck-required": false
+                }
+              },
+              "title": "Prompts",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ],
+              "x-ck-required": false
+            },
+            "providers": {
+              "description": "Providers by module id",
+              "patternProperties": {
+                "^.+$": {
+                  "description": "Provider settings",
+                  "properties": {
+                    "enabled": {
+                      "description": "Expose this provider",
+                      "title": "Enabled",
+                      "type": "boolean",
+                      "x-ck-apply": "live",
+                      "x-ck-layers": [
+                        "user",
+                        "project"
+                      ],
+                      "x-ck-required": false
+                    },
+                    "namespace": {
+                      "description": "Tool name prefix; defaults to the module id",
+                      "title": "Tool name prefix",
+                      "type": "string",
+                      "x-ck-apply": "live",
+                      "x-ck-layers": [
+                        "user",
+                        "project"
+                      ],
+                      "x-ck-required": false
+                    },
+                    "tools": {
+                      "description": "Tool policy",
+                      "properties": {
+                        "default_enabled": {
+                          "default": true,
+                          "description": "Expose tools without an override",
+                          "title": "Expose tools by default",
+                          "type": "boolean",
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user",
+                            "project"
+                          ]
+                        },
+                        "overrides": {
+                          "description": "Overrides by tool name",
+                          "patternProperties": {
+                            "^.+$": {
+                              "description": "Tool override",
+                              "properties": {
+                                "description": {
+                                  "description": "Replace the provider's tool description",
+                                  "title": "Description",
+                                  "type": "string",
+                                  "x-ck-apply": "live",
+                                  "x-ck-layers": [
+                                    "user",
+                                    "project"
+                                  ],
+                                  "x-ck-required": false
+                                },
+                                "enabled": {
+                                  "description": "Expose this tool",
+                                  "title": "Expose",
+                                  "type": "boolean",
+                                  "x-ck-apply": "live",
+                                  "x-ck-layers": [
+                                    "user",
+                                    "project"
+                                  ],
+                                  "x-ck-required": false
+                                },
+                                "mode": {
+                                  "default": "forward",
+                                  "description": "Forward calls or acknowledge them locally",
+                                  "enum": [
+                                    "forward",
+                                    "ack_only"
+                                  ],
+                                  "title": "Call handling",
+                                  "type": "string",
+                                  "x-ck-apply": "live",
+                                  "x-ck-layers": [
+                                    "user",
+                                    "project"
+                                  ]
+                                },
+                                "upfront": {
+                                  "description": "Expose this tool before search",
+                                  "title": "Show before search",
+                                  "type": "boolean",
+                                  "x-ck-apply": "live",
+                                  "x-ck-layers": [
+                                    "user",
+                                    "project"
+                                  ],
+                                  "x-ck-required": false
+                                }
+                              },
+                              "title": "Tool",
+                              "type": "object",
+                              "unevaluatedProperties": false,
+                              "x-ck-apply": "live",
+                              "x-ck-layers": [
+                                "user",
+                                "project"
+                              ],
+                              "x-ck-required": false
+                            }
+                          },
+                          "title": "Tool overrides",
+                          "type": "object",
+                          "unevaluatedProperties": false,
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user",
+                            "project"
+                          ],
+                          "x-ck-required": false
+                        }
+                      },
+                      "title": "Tools",
+                      "type": "object",
+                      "unevaluatedProperties": false,
+                      "x-ck-apply": "live",
+                      "x-ck-layers": [
+                        "user",
+                        "project"
+                      ],
+                      "x-ck-required": false
+                    }
+                  },
+                  "title": "Provider",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user",
+                    "project"
+                  ],
+                  "x-ck-required": false
+                }
+              },
+              "title": "Providers",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ],
+              "x-ck-required": false
+            },
+            "refresh": {
+              "default": "on_attach",
+              "description": "When settings changes affect attached hosts",
+              "enum": [
+                "on_attach",
+                "immediate"
+              ],
+              "title": "When changes apply",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ]
+            },
+            "surface_mode": {
+              "default": "full",
+              "description": "Expose tools directly or through search",
+              "enum": [
+                "full",
+                "search"
+              ],
+              "title": "Tool exposure",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ]
+            }
+          },
+          "title": "App",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "App overlays",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "prompts": {
+      "description": "Prompt visibility",
+      "properties": {
+        "default_enabled": {
+          "default": false,
+          "description": "Show prompts without an override",
+          "title": "Show prompts by default",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "project"
+          ]
+        },
+        "overrides": {
+          "description": "Overrides by prompt name",
+          "patternProperties": {
+            "^.+$": {
+              "description": "Prompt override",
+              "properties": {
+                "enabled": {
+                  "description": "Show this prompt",
+                  "title": "Show",
+                  "type": "boolean",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user",
+                    "project"
+                  ],
+                  "x-ck-required": false
+                }
+              },
+              "title": "Prompt",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Prompt overrides",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Prompts",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "providers": {
+      "description": "Providers by module id",
+      "patternProperties": {
+        "^.+$": {
+          "description": "Provider settings",
+          "properties": {
+            "enabled": {
+              "description": "Expose this provider",
+              "title": "Enabled",
+              "type": "boolean",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ],
+              "x-ck-required": false
+            },
+            "namespace": {
+              "description": "Tool name prefix; defaults to the module id",
+              "title": "Tool name prefix",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ],
+              "x-ck-required": false
+            },
+            "tools": {
+              "description": "Tool policy",
+              "properties": {
+                "default_enabled": {
+                  "default": true,
+                  "description": "Expose tools without an override",
+                  "title": "Expose tools by default",
+                  "type": "boolean",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user",
+                    "project"
+                  ]
+                },
+                "overrides": {
+                  "description": "Overrides by tool name",
+                  "patternProperties": {
+                    "^.+$": {
+                      "description": "Tool override",
+                      "properties": {
+                        "description": {
+                          "description": "Replace the provider's tool description",
+                          "title": "Description",
+                          "type": "string",
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user",
+                            "project"
+                          ],
+                          "x-ck-required": false
+                        },
+                        "enabled": {
+                          "description": "Expose this tool",
+                          "title": "Expose",
+                          "type": "boolean",
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user",
+                            "project"
+                          ],
+                          "x-ck-required": false
+                        },
+                        "mode": {
+                          "default": "forward",
+                          "description": "Forward calls or acknowledge them locally",
+                          "enum": [
+                            "forward",
+                            "ack_only"
+                          ],
+                          "title": "Call handling",
+                          "type": "string",
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user",
+                            "project"
+                          ]
+                        },
+                        "upfront": {
+                          "description": "Expose this tool before search",
+                          "title": "Show before search",
+                          "type": "boolean",
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user",
+                            "project"
+                          ],
+                          "x-ck-required": false
+                        }
+                      },
+                      "title": "Tool",
+                      "type": "object",
+                      "unevaluatedProperties": false,
+                      "x-ck-apply": "live",
+                      "x-ck-layers": [
+                        "user",
+                        "project"
+                      ],
+                      "x-ck-required": false
+                    }
+                  },
+                  "title": "Tool overrides",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user",
+                    "project"
+                  ],
+                  "x-ck-required": false
+                }
+              },
+              "title": "Tools",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "project"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Provider",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Providers",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "refresh": {
+      "default": "on_attach",
+      "description": "When settings changes affect attached hosts",
+      "enum": [
+        "on_attach",
+        "immediate"
+      ],
+      "title": "When changes apply",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "project"
+      ]
+    },
+    "surface_mode": {
+      "default": "full",
+      "description": "Expose tools directly or through search",
+      "enum": [
+        "full",
+        "search"
+      ],
+      "title": "Tool exposure",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "project"
+      ]
+    }
+  },
+  "title": "MCP Gateway",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "x-ck-apply": "live",
+  "x-ck-layers": [
+    "user",
+    "project"
+  ]
+}

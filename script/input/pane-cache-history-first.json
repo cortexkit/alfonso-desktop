@@ -1,0 +1,6 @@
+[
+  {"t": 0.4, "type": "wheel", "key": "cache-2-turns", "dy": -20000},
+  {"t": 0.8, "type": "wheel", "key": "cache-2-turns", "dy": -20000},
+  {"t": 1.2, "type": "move", "x": 20, "y": 4},
+  {"t": 1.8, "type": "mark", "name": "end"}
+]

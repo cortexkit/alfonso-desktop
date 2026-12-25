@@ -1,0 +1,158 @@
+[
+  {
+    "name": "@pierre/highlights",
+    "version": "0.2.0",
+    "license": "Apache-2.0",
+    "source": "https://www.npmjs.com/package/@pierre/highlights/v/0.2.0",
+    "text_file": "pierre-highlights.txt"
+  },
+  {
+    "name": "Adobe CMap resources",
+    "version": "as packed in hayro-cmap 0.1.2",
+    "license": "BSD-3-Clause",
+    "source": "https://docs.rs/crate/hayro-cmap/0.1.2/source/assets/",
+    "text_file": "adobe-cmap-resources.txt"
+  },
+  {
+    "name": "Adobe Glyph List",
+    "version": "2.0",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/adobe-type-tools/agl-aglfn/tree/4036a9ca80a62f64f9de4f7321a9a045ad0ecfd6",
+    "text_file": "adobe-glyph-list.txt"
+  },
+  {
+    "name": "BIP-39 English word list",
+    "version": "c1adae92e056679a24d0849d46a9909e5f3cbf93",
+    "license": "MIT",
+    "source": "https://github.com/bitcoin/bips/blob/c1adae92e056679a24d0849d46a9909e5f3cbf93/bip-0039/english.txt",
+    "text_file": "bip39.txt"
+  },
+  {
+    "name": "Cantarell",
+    "version": "0.05",
+    "license": "OFL-1.1",
+    "source": "https://github.com/cortexkit/rune/blob/11bd7e78fd474bce6a175408b321c30ecd087093/vendor/sctk-adwaita/src/title/Cantarell-Regular.ttf",
+    "text_file": "cantarell.txt"
+  },
+  {
+    "name": "Chromium code in AccessKit",
+    "version": "0.25.2",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0",
+    "text_file": "accesskit-chromium.txt"
+  },
+  {
+    "name": "Chromium cursors and broken-image icon",
+    "version": "159.0.8154.113",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/chromium/chromium/tree/159.0.8154.113/ui/resources/cursors",
+    "text_file": "chromium.txt"
+  },
+  {
+    "name": "Compact ICC Profiles",
+    "version": "bdd84663061bc4ae95ca70decff54f581e27f702",
+    "license": "CC0-1.0",
+    "source": "https://github.com/saucecontrol/Compact-ICC-Profiles/tree/bdd84663061bc4ae95ca70decff54f581e27f702",
+    "text_file": "compact-icc-profiles.txt"
+  },
+  {
+    "name": "Inter",
+    "version": "4.001 (9221beed3)",
+    "license": "OFL-1.1",
+    "source": "https://github.com/rsms/inter/tree/9221beed3e5b521ce94050ca542f568755c17c22",
+    "text_file": "inter.txt"
+  },
+  {
+    "name": "KDE Plasma blur protocol",
+    "version": "as packed in wayland-protocols-plasma 0.3.12",
+    "license": "LGPL-2.1-or-later",
+    "source": "https://docs.rs/crate/wayland-protocols-plasma/0.3.12/source/plasma-wayland-protocols/src/protocols/blur.xml",
+    "text_file": "kde-blur.txt",
+    "file": "blur.xml",
+    "public_source": "https://github.com/cortexkit/alfonso-desktop"
+  },
+  {
+    "name": "LAB color profile from hayro",
+    "version": "as packed in hayro-interpret 0.10.0",
+    "license": "CC0-1.0",
+    "source": "https://docs.rs/crate/hayro-interpret/0.10.0/source/assets/",
+    "text_file": "compact-icc-profiles.txt"
+  },
+  {
+    "name": "Lucide icons",
+    "version": "0.577.0",
+    "license": "ISC",
+    "source": "https://github.com/lucide-icons/lucide/tree/0.577.0",
+    "text_file": "lucide.txt"
+  },
+  {
+    "name": "Microsoft WebView2 loader",
+    "version": "1.0.3650.58",
+    "license": "BSD-3-Clause",
+    "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3650.58",
+    "text_file": "webview2.txt"
+  },
+  {
+    "name": "models.dev provider logos",
+    "version": "9afe121d524c044965ab0442daac933d99edf010",
+    "license": "MIT",
+    "source": "https://github.com/sst/models.dev/tree/9afe121d524c044965ab0442daac933d99edf010",
+    "text_file": "models-dev.txt"
+  },
+  {
+    "name": "PDFium standard fonts (Foxit)",
+    "version": "as packed in hayro-font 0.6.0",
+    "license": "BSD-3-Clause",
+    "source": "https://docs.rs/crate/hayro-font/0.6.0/source/assets/",
+    "text_file": "pdfium.txt"
+  },
+  {
+    "name": "Public Suffix List",
+    "version": "46320cb23b6d1c992705ca025e47ff1ec3e2e3a5",
+    "license": "MPL-2.0",
+    "source": "https://github.com/publicsuffix/list/tree/46320cb23b6d1c992705ca025e47ff1ec3e2e3a5",
+    "text_file": "public-suffix-list.txt"
+  },
+  {
+    "name": "Public Suffix List",
+    "version": "ab73a956765706dc3f42dbac5c7e48df2297e1ac",
+    "license": "MPL-2.0",
+    "source": "https://github.com/publicsuffix/list/tree/ab73a956765706dc3f42dbac5c7e48df2297e1ac",
+    "text_file": "public-suffix-list.txt"
+  },
+  {
+    "name": "Simple Icons (GitHub and Apple marks)",
+    "version": "16.39.0",
+    "license": "CC0-1.0",
+    "source": "https://github.com/simple-icons/simple-icons/tree/16.39.0",
+    "text_file": "simple-icons.txt"
+  },
+  {
+    "name": "Source Serif 4",
+    "version": "4.004 (ba5b6e57f)",
+    "license": "OFL-1.1",
+    "source": "https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/sourceserif4",
+    "text_file": "source-serif-4.txt"
+  },
+  {
+    "name": "three.js",
+    "version": "r160 (its sphere, tube, Catmull-Rom curve and ray code, rewritten in Rust)",
+    "license": "MIT",
+    "source": "https://github.com/mrdoob/three.js/tree/r160/src",
+    "text_file": "three-js.txt"
+  },
+  {
+    "name": "Wayland core protocol",
+    "version": "as packed in wayland-client 0.31.15",
+    "license": "MIT",
+    "source": "https://docs.rs/crate/wayland-client/0.31.15/source/wayland.xml",
+    "text_file": "wayland.txt"
+  },
+  {
+    "name": "Wayland protocols",
+    "version": "as packed in wayland-protocols 0.32.13",
+    "license": "MIT",
+    "source": "https://docs.rs/crate/wayland-protocols/0.32.13/source/protocols/",
+    "text_file": "wayland-protocols.txt"
+  }
+]

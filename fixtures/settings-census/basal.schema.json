@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "flow_install": {
+      "properties": {
+        "net_hosts": {
+          "default": [],
+          "description": "Exact net.fetch hosts eligible for installation without a card.",
+          "items": {
+            "description": "An exact host name.",
+            "type": "string",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ],
+            "x-ck-required": true
+          },
+          "title": "Websites reachable without approval",
+          "type": "array",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "self": {
+          "default": "allow",
+          "description": "Whether a head can install for its own agent without a card.",
+          "enum": [
+            "allow",
+            "ask"
+          ],
+          "title": "Own automations need no approval",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "workspace": {
+          "default": "ask",
+          "description": "Whether a live project head can install for its project's workspace without a card.",
+          "enum": [
+            "allow",
+            "ask"
+          ],
+          "title": "Workspace automations need no approval",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Automation approvals",
+      "type": "object",
+      "unevaluatedProperties": false
+    }
+  },
+  "title": "Basal",
+  "type": "object",
+  "unevaluatedProperties": false
+}

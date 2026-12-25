@@ -1,0 +1,317 @@
+//! The form's list of computers, and what makes a paired one ready: its own
+//! catalog, over its own link. The paired computers here are links that hold
+//! a catalog, as the app's real ones do, and record every request. A session
+//! opens over the link of the computer picked and over no other.
+
+use super::*;
+use crate::rail::quick_form::{
+    CHECKING, NEEDS_UPDATE, NOT_CONNECTED, too_old_words, unanswered_words,
+};
+use crate::screen_tests::sessions_rail::comparison::{bytes, ledger_computer, pair_ledgers};
+use crate::source::quick_sessions::readiness::{NEEDS, ready_for};
+use crate::source::quick_sessions::tests::C;
+use crate::source::reach::fake::Recorder as Ledger;
+use alfonso_core::wire::Op;
+
+const D: &str = "dddddddddddddddddddddddddddddddd";
+
+/// Every operation a quick session needs but `op`.
+fn without(op: Op) -> Vec<Op> {
+    NEEDS.into_iter().filter(|need| *need != op).collect()
+}
+
+/// A paired computer with no sessions that answers what a form reads and
+/// whose catalog offers `ops`.
+pub(super) fn offering(ops: &[Op]) -> Arc<Ledger> {
+    let link = ledger_computer(&[]);
+    let models = models_reply(&[("example", "example-model", false)]);
+    link.reply(PROJECTS, bytes(&projects()))
+        .reply(MODELS, bytes(&models));
+    link.offer(ops);
+    link
+}
+
+/// A window that offers sessions, whose computers become ready by their
+/// catalogs. This computer hasn't read its own, so it is still being asked.
+pub(super) fn window() -> Rig {
+    let mut rig = connected((1280., 800.));
+    rig.rt.update(|s, _| name_computers(s));
+    rig.follow_catalogs();
+    rig
+}
+
+pub(super) fn ready(rig: &Rig, id: &str) -> bool {
+    ready_for(&rig.rt.state, &key(id)).is_some()
+}
+
+/// The rows of the open menu, as a screen reader reads them, with where each
+/// stands.
+fn menu(rt: &Runtime<App>) -> Vec<(String, f32)> {
+    let mut rows: Vec<(String, f32)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("menu-item-"))
+        })
+        .filter_map(|e| Some((e.label?, e.rect[1])))
+        .collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    rows
+}
+
+fn spoken(rt: &Runtime<App>) -> Vec<String> {
+    menu(rt).into_iter().map(|(words, _)| words).collect()
+}
+
+/// How often `link` was asked to open a session.
+fn opened(link: &Ledger) -> usize {
+    link.asked()
+        .into_iter()
+        .filter(|asked| asked.method == "session.open")
+        .count()
+}
+
+#[test]
+fn a_paired_computer_is_ready_only_while_its_own_link_offers_every_operation() {
+    let mut rig = window();
+    let a = offering(&NEEDS);
+    pair_ledgers(&mut rig, &[("fa", Some(A), Some(&a))]);
+    rig.until("Studio ready", |rig| ready(rig, A));
+    assert!(!ready(&rig, HERE), "ready by another computer's catalog");
+
+    for op in NEEDS {
+        a.offer(&without(op));
+        rig.until("Studio let go", |rig| !ready(rig, A));
+        rig.settle();
+        assert!(!ready(&rig, A), "ready without {}", op.name());
+        a.offer(&NEEDS);
+        rig.until("Studio ready again", |rig| ready(rig, A));
+    }
+
+    // The link is replaced by one that hasn't said what it offers. What the
+    // old one offered says nothing of it.
+    let next = ledger_computer(&[]);
+    pair_ledgers(&mut rig, &[("fa", Some(A), Some(&next))]);
+    rig.until("Studio let go", |rig| !ready(rig, A));
+    a.offer(&NEEDS);
+    rig.settle();
+    assert!(!ready(&rig, A), "ready by the link before");
+    let last = offering(&NEEDS);
+    pair_ledgers(&mut rig, &[("fa", Some(A), Some(&last))]);
+    rig.until("Studio ready over its new link", |rig| ready(rig, A));
+
+    // The pairing ends.
+    pair_ledgers(&mut rig, &[]);
+    rig.until("Studio gone", |rig| !ready(rig, A));
+}
+
+#[test]
+fn a_session_opens_over_its_own_computers_link_and_no_other() {
+    let mut rig = window();
+    let (a, b) = (offering(&NEEDS), offering(&NEEDS));
+    // Neither answers an open for as long as these are held.
+    let _held = [&a, &b].map(|link| link.pause_reply("session.open"));
+    pair_ledgers(
+        &mut rig,
+        &[("fa", Some(A), Some(&a)), ("fb", Some(B), Some(&b))],
+    );
+    rig.until("both ready", |rig| {
+        ready(rig, A) && ready(rig, B) && rig.rail(1).is_some_and(|rail| rail.ready)
+    });
+    let id = open(&mut rig);
+    let mut desk = Desk {
+        rig,
+        a: Recorder::new(),
+        id,
+    };
+    desk.choose(COMPUTER, WORKSHOP);
+    desk.until_read();
+    desk.choose(PROJECT, ONE_ROOT);
+    desk.types("Hello");
+    desk.send();
+    desk.rig.until("the open", |_| opened(&b) + opened(&a) == 1);
+    desk.rig.settle();
+    assert_eq!((opened(&a), opened(&b)), (0, 1));
+
+    // The answer is lost with the link. The new one carries no second open.
+    let again = offering(&NEEDS);
+    pair_ledgers(
+        &mut desk.rig,
+        &[("fa", Some(A), Some(&a)), ("fb", Some(B), Some(&again))],
+    );
+    desk.until_says(&unanswered_words(WORKSHOP));
+    desk.rig.settle();
+    assert_eq!((opened(&a), opened(&b), opened(&again)), (0, 1, 0));
+}
+
+/// The desk of the tests below: Studio ready, Workshop without a link, C's
+/// computer lacking the open and D's not yet heard from.
+fn four() -> (Desk, Arc<Ledger>) {
+    let mut rig = window();
+    rig.rt.update(|s, _| {
+        let inventory = s.data.computers.inventory.as_mut().unwrap();
+        for (fingerprint, name) in [("fc", "Attic"), ("fd", "Yard")] {
+            let mut device = inventory.devices[0].clone();
+            device.fingerprint = fingerprint.into();
+            device.name = Some(name.into());
+            inventory.devices.push(device);
+        }
+    });
+    let asked = ledger_computer(&[]);
+    let (a, c) = (offering(&NEEDS), offering(&without(Op::CoreSessionOpen)));
+    pair_ledgers(
+        &mut rig,
+        &[
+            ("fa", Some(A), Some(&a)),
+            ("fb", Some(B), None),
+            ("fc", Some(C), Some(&c)),
+            ("fd", Some(D), Some(&asked)),
+        ],
+    );
+    rig.until("Studio ready", |rig| {
+        ready(rig, A) && rig.rail(1).is_some_and(|rail| rail.ready)
+    });
+    rig.settle();
+    let id = open(&mut rig);
+    let desk = Desk {
+        rig,
+        a: Recorder::new(),
+        id,
+    };
+    (desk, asked)
+}
+
+fn rows() -> [String; 5] {
+    [
+        format!("Desk \u{b7} This computer, {CHECKING}"),
+        format!("Attic, {NEEDS_UPDATE}"),
+        STUDIO.to_owned(),
+        format!("{WORKSHOP}, {NOT_CONNECTED}"),
+        format!("Yard, {CHECKING}"),
+    ]
+}
+
+#[test]
+fn the_list_names_every_paired_computer_and_a_press_picks_only_a_ready_one() {
+    let (mut desk, _) = four();
+    desk.clicks(COMPUTER);
+    settle(&mut desk.rig.rt, 2);
+    assert_eq!(spoken(&desk.rig.rt), rows());
+    for at in [0, 1, 3, 4] {
+        desk.clicks(&format!("menu-item-{at}"));
+        settle(&mut desk.rig.rt, 2);
+        assert_eq!(spoken(&desk.rig.rt), rows(), "row {at} closed the list");
+        assert_eq!(desk.form().picks().owner, None, "row {at} was picked");
+    }
+    desk.clicks("menu-item-2");
+    settle(&mut desk.rig.rt, 2);
+    assert!(spoken(&desk.rig.rt).is_empty());
+    assert_eq!(desk.form().picks().owner, Some(key(A)));
+}
+
+#[test]
+fn the_arrows_reach_every_computer_and_return_picks_only_a_ready_one() {
+    let (mut desk, _) = four();
+    focus(&mut desk.rig.rt, COMPUTER);
+    let rt = &mut desk.rig.rt;
+    press(rt, Key::Enter);
+    // The keyboard starts where Return does something.
+    assert_eq!(focused(rt).as_deref(), Some("menu-item-2"));
+    press(rt, Key::Up);
+    press(rt, Key::Up);
+    for at in 0..5 {
+        assert_eq!(focused(rt), Some(format!("menu-item-{at}")));
+        if at != 2 {
+            press(rt, Key::Enter);
+            assert_eq!(spoken(rt), rows(), "row {at} closed the list");
+        }
+        press(rt, Key::Down);
+    }
+    assert_eq!(desk.form().picks().owner, None);
+    for _ in 0..2 {
+        press(&mut desk.rig.rt, Key::Down);
+    }
+    press(&mut desk.rig.rt, Key::Enter);
+    assert_eq!(desk.form().picks().owner, Some(key(A)));
+}
+
+/// The answer changes a row of the open list in its place, and the keyboard
+/// stays on it.
+#[test]
+fn a_computer_that_answers_becomes_ready_where_it_stands() {
+    let (mut desk, asked) = four();
+    focus(&mut desk.rig.rt, COMPUTER);
+    press(&mut desk.rig.rt, Key::Enter);
+    press(&mut desk.rig.rt, Key::Down);
+    press(&mut desk.rig.rt, Key::Down);
+    assert_eq!(focused(&desk.rig.rt).as_deref(), Some("menu-item-4"));
+    let before = menu(&desk.rig.rt);
+    // This stand-in link can't begin to say what it offers once it is in use.
+    // The last computer is given a new link that says so from the start.
+    drop(asked);
+    let now = offering(&NEEDS);
+    desk.rig.rt.update({
+        let link = now.link();
+        move |s, _| {
+            let mut links: Vec<(
+                String,
+                Option<Arc<dyn alfonso_core::wire::conn::PairedLink>>,
+            )> = Vec::new();
+            for fingerprint in ["fa", "fb", "fc"] {
+                let held = match s.data.links.link_for(fingerprint) {
+                    alfonso_core::wire::bindings::LinkAnswer::Ready(link) => Some(link),
+                    _ => None,
+                };
+                links.push((fingerprint.to_owned(), held));
+            }
+            links.push(("fd".to_owned(), Some(link)));
+            s.data.links.stand_in_entries(
+                &[
+                    ("fa", Some(A)),
+                    ("fb", Some(B)),
+                    ("fc", Some(C)),
+                    ("fd", Some(D)),
+                ],
+                links,
+            );
+        }
+    });
+    desk.rig.until("Yard ready", |rig| {
+        spoken(&rig.rt).last().map(String::as_str) == Some("Yard")
+    });
+    settle(&mut desk.rig.rt, 2);
+    let places =
+        |rows: Vec<(String, f32)>| -> Vec<f32> { rows.into_iter().map(|(_, at)| at).collect() };
+    assert_eq!(places(menu(&desk.rig.rt)), places(before));
+    assert_eq!(focused(&desk.rig.rt).as_deref(), Some("menu-item-4"));
+    press(&mut desk.rig.rt, Key::Enter);
+    assert_eq!(desk.form().picks().owner, Some(key(D)));
+}
+
+/// A form whose computer stops offering the open says that it needs an
+/// update, not that it is away, and keeps what is written.
+#[test]
+fn a_picked_computer_that_loses_an_operation_says_that_it_needs_an_update() {
+    let mut rig = window();
+    let a = offering(&NEEDS);
+    pair_ledgers(&mut rig, &[("fa", Some(A), Some(&a))]);
+    rig.until("Studio ready", |rig| {
+        ready(rig, A) && rig.rail(1).is_some_and(|rail| rail.ready)
+    });
+    let id = open(&mut rig);
+    let mut desk = Desk {
+        rig,
+        a: Recorder::new(),
+        id,
+    };
+    desk.choose(COMPUTER, STUDIO);
+    desk.until_read();
+    desk.types("Hello");
+    a.offer(&without(Op::CoreSessionOpen));
+    desk.until_says(&too_old_words(STUDIO));
+    assert!(!desk.sends());
+    assert_eq!(desk.box_words(), "Hello");
+}

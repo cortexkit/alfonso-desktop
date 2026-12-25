@@ -1,0 +1,372 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+cd "$fixture"
+mkdir 'build output'
+source='build output'
+# Release builds are made under this umask, and an archive must carry its
+# programs as mode 0755, so the fixtures are made under it too.
+umask 022
+# In a GitHub job this variable would make the packing scripts take the run
+# for a tag build.
+unset GITHUB_EVENT_NAME
+
+# Three of the four ELF fixtures require different glibc symbols. The embedded fake
+# requirement must not count: the floor comes from imports, not arbitrary text.
+cc -shared -fPIC -x c -o "$source/alfonso-desktop" - <<'C'
+#include <unistd.h>
+const char *not_a_requirement = "GLIBC_99.99";
+pid_t app(void) { return getpid(); }
+C
+cc -shared -fPIC -x c -o "$source/alfonso-desktop-page-view" - <<'C'
+#define _GNU_SOURCE
+#include <sys/mman.h>
+int page_view(void) { return memfd_create("test", 0); }
+C
+cc -shared -fPIC -x c -o "$source/alfonso-desktop-pdf" - <<'C'
+#include <sys/random.h>
+ssize_t pdf_reader(void *buffer, size_t length) { return getrandom(buffer, length, 0); }
+C
+cp "$source/alfonso-desktop" "$source/alfonso-desktop-bus"
+linux_programs=(alfonso-desktop alfonso-desktop-bus alfonso-desktop-page-view alfonso-desktop-pdf)
+notices=THIRD-PARTY-NOTICES.md
+printf 'License texts fixture: caf\303\251\n' > "$source/$notices"
+ck_notices="ck-$notices"
+
+check_archive() {
+    local archive=$1
+    shift
+    (cd dist && shasum -c "$archive.sha256")
+    diff -u <(printf '%s\n' "$@" | sort) <(unzip -Z1 "dist/$archive" | sort)
+    # The checksum file must use two spaces and the archive basename.
+    diff -u <(cd dist && sha256sum "$archive") "dist/$archive.sha256"
+}
+
+for arch in x64 arm64; do
+    archive="alfonso-desktop-linux-$arch.zip"
+    bash "$scripts/package-unix-archives.sh" linux "$arch" "$source" dist
+    check_archive "$archive" "${linux_programs[@]}" "$notices" alfonso.png
+    # Every program sits at the archive's root as mode 0755, and the license
+    # texts and the app's picture beside them as mode 0644.
+    diff -u <(printf -- '%s\n' "${linux_programs[@]/#/-rwxr-xr-x }" "-rw-r--r-- $notices" '-rw-r--r-- alfonso.png' | sort) \
+        <(unzip -Z "dist/$archive" | awk '$1 ~ /^-/ { print $1, $NF }' | sort)
+    unzip -oq "dist/$archive" -d linux-check
+    cmp "linux-check/$notices" "$source/$notices"
+    cmp linux-check/alfonso.png "$scripts/../../assets/icon/linux/alfonso-512.png"
+    for binary in "${linux_programs[@]}"; do
+        [[ -x "linux-check/$binary" ]]
+        cmp "linux-check/$binary" "$source/$binary"
+    done
+done
+
+# Alfonso Setup's `ck` is taken through script/first-install, which checks the
+# release index's signature before it names an archive. Here the index, the
+# archive and the check of the signature are stand-ins, so nothing goes out.
+mkdir mock
+# make_ck TEXT [FORM]: the archives hold the program alone, or in another FORM,
+# its license texts or something that must be refused beside it.
+make_ck() {
+    python3 - "$1" "${2:-alone}" <<'PY'
+import hashlib
+import json
+import pathlib
+import stat
+import sys
+import zipfile
+
+texts = 'THIRD-PARTY-NOTICES.md'
+link = zipfile.ZipInfo(texts)
+link.create_system = 3
+link.external_attr = (stat.S_IFLNK | 0o777) << 16
+beside = {
+    'alone': [],
+    'with texts': [(texts, 'ck license texts: caf\u00e9\n'.encode())],
+    'another file': [('README.md', b'read me')],
+    'three files': [(texts, b'texts'), ('README.md', b'read me')],
+    'empty texts': [(texts, b'')],
+    'linked texts': [(link, b'/etc/passwd')],
+    'large texts': [(texts, bytes(8 * 1024**2 + 1))],
+}[sys.argv[2]]
+manifest = {}
+for target in ['darwin-arm64', 'linux-x64', 'linux-arm64', 'windows-x64', 'windows-arm64']:
+    name = 'ck.exe' if target.startswith('windows-') else 'ck'
+    binary = f'{sys.argv[1]} for {target}\n'.encode()
+    path = pathlib.Path('mock', target + '.zip')
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(name, binary)
+        for member, contents in beside:
+            archive.writestr(member, contents)
+    data = path.read_bytes()
+    manifest[target] = {
+        'url': f'https://example.invalid/{target}.zip', 'bytes': len(data), 'reports': '1.2.3',
+        'sha256': hashlib.sha256(data).hexdigest(), 'executable_sha256': hashlib.sha256(binary).hexdigest(),
+    }
+pathlib.Path('mock', 'manifest.json').write_text(json.dumps(manifest))
+PY
+}
+make_ck 'signed ck'
+export MOCK="$fixture/mock"
+cat > mock/curl <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+out= headers= url=${!#}
+while [[ $# -gt 1 ]]; do
+    case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; esac
+    shift
+done
+case "$url" in
+    https://cortexkit.io/releases/v1/index.json) echo '{}' > "$out"; echo 'HTTP/2 200' > "$headers" ;;
+    https://example.invalid/*) cp "$MOCK/${url##*/}" "$out" ;;
+    *) echo "unexpected download: $url" >&2; exit 97 ;;
+esac
+BASH
+cat > mock/cargo <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == run && " $* " == *'/script/first-install/Cargo.toml '* && -s "${!#}/index.json" && -s "${!#}/index.headers" ]] || exit 97
+if [[ -e "$MOCK/refused" ]]; then
+    echo 'Error: "release index refused: SignatureInvalid"' >&2
+    exit 1
+fi
+cat "$MOCK/manifest.json"
+BASH
+chmod +x mock/curl mock/cargo
+take_ck() { PATH="$fixture/mock:$PATH" python3 "$scripts/../first-install/take-ck.py" "$@"; }
+
+refuse_ck() {
+    local reason=$1
+    if take_ck linux-x64 refused/ck 2> error; then
+        echo "Took a ck although: $reason" >&2
+        exit 1
+    fi
+    grep -Fq "$reason" error
+    [[ ! -e refused/ck && ! -e "refused/$ck_notices" ]]
+}
+# A ck taken before, and its license texts, must not stay behind when a later
+# one is refused.
+make_ck 'signed ck' 'with texts'
+take_ck linux-x64 refused/ck
+[[ -s "refused/$ck_notices" ]]
+touch mock/refused
+refuse_ck 'release index refused'
+rm mock/refused
+cp mock/linux-x64.zip aside.zip
+printf 'x' >> mock/linux-x64.zip
+refuse_ck 'linux-x64: archive mismatch'
+mv aside.zip mock/linux-x64.zip
+python3 -c 'import json; p = "mock/manifest.json"; m = json.load(open(p)); m["linux-x64"]["executable_sha256"] = "0" * 64; json.dump(m, open(p, "w"))'
+refuse_ck 'linux-x64: executable mismatch'
+for form in 'another file' 'three files'; do
+    make_ck 'signed ck' "$form"
+    refuse_ck 'linux-x64: unexpected entries'
+done
+for form in 'empty texts' 'large texts'; do
+    make_ck 'signed ck' "$form"
+    refuse_ck "linux-x64: unexpected size of $notices"
+done
+make_ck 'signed ck' 'linked texts'
+refuse_ck "linux-x64: $notices is not a file"
+echo 'Passed: ck taken only from the signed index and checked whole, alone or with its license texts'
+
+sha256() { sha256sum "$1" | cut -d ' ' -f 1; }
+make_ck 'signed ck' 'with texts'
+for arch in x64 arm64; do
+    archive="alfonso-setup-linux-$arch.zip"
+    ck="setup ck/linux-$arch/ck"
+    take_ck "linux-$arch" "$ck"
+    verified=$(sha256 "$ck")
+    # A tag build packs a ck whose license texts came with it.
+    GITHUB_EVENT_NAME=push bash "$scripts/package-unix-archives.sh" linux "$arch" "$source" dist "$ck"
+    # The setup program and its ck, the license texts of each, and nothing else.
+    check_archive "$archive" alfonso-setup ck "$notices" "$ck_notices"
+    diff -u <(printf -- '%s\n' '-rwxr-xr-x alfonso-setup' '-rwxr-xr-x ck' "-rw-r--r-- $notices" "-rw-r--r-- $ck_notices" | sort) \
+        <(unzip -Z "dist/$archive" | awk '$1 ~ /^-/ { print $1, $NF }' | sort)
+    unzip -oq "dist/$archive" -d linux-setup-check
+    cmp linux-setup-check/alfonso-setup "$source/alfonso-desktop"
+    [[ "$(sha256 linux-setup-check/ck)" == "$verified" ]]
+    [[ "$(cat linux-setup-check/ck)" == "signed ck for linux-$arch" ]]
+    cmp "linux-setup-check/$notices" "$source/$notices"
+    printf 'ck license texts: caf\303\251\n' | cmp - "linux-setup-check/$ck_notices"
+    # Packing Alfonso Setup leaves the regular archive beside it alone.
+    diff -u <(printf '%s\n' "${linux_programs[@]}" "$notices" alfonso.png | sort) <(unzip -Z1 "dist/alfonso-desktop-linux-$arch.zip" | sort)
+done
+if bash "$scripts/package-unix-archives.sh" linux x64 "$source" incomplete 'missing ck' 2> error; then
+    echo 'Packaged Alfonso Setup without its ck' >&2
+    exit 1
+fi
+grep -Fq 'Missing release executable: missing ck' error
+[[ ! -e incomplete ]]
+
+# A ck without license texts, taken where one with them was, leaves none behind.
+# A tag build stops at it; any other build says so in one line and goes on.
+make_ck 'signed ck'
+ck='setup ck/linux-x64/ck'
+[[ -s "setup ck/linux-x64/$ck_notices" ]]
+take_ck linux-x64 "$ck"
+[[ ! -e "setup ck/linux-x64/$ck_notices" ]]
+if GITHUB_EVENT_NAME=push bash "$scripts/package-unix-archives.sh" linux x64 "$source" incomplete "$ck" 2> error; then
+    echo 'A tag build packaged Alfonso Setup without the license texts of its ck' >&2
+    exit 1
+fi
+grep -Fxq "A tag build of Alfonso Setup needs the license texts of its ck: setup ck/linux-x64/$ck_notices" error
+[[ ! -e incomplete ]]
+GITHUB_EVENT_NAME=workflow_dispatch bash "$scripts/package-unix-archives.sh" linux x64 "$source" dist "$ck" 2> error
+diff -u <(echo "Alfonso Setup is packed without the license texts of its ck: setup ck/linux-x64/$ck_notices") error
+check_archive alfonso-setup-linux-x64.zip alfonso-setup ck "$notices"
+echo 'Passed: both Alfonso Setup archives for Linux, ck unchanged, missing ck, ck with and without license texts'
+
+[[ $(bash "$scripts/check-glibc.sh" "$source" 2> floor) == 2.27 ]]
+grep -Fxq 'alfonso-desktop-pdf: highest required GLIBC_2.25' floor
+
+# The PDF reader's requirement counts toward the floor: here only the reader
+# needs GLIBC_2.27, and the floor falls when it doesn't.
+mkdir 'reader floor'
+cp "$source/alfonso-desktop" 'reader floor/alfonso-desktop'
+cp "$source/alfonso-desktop" 'reader floor/alfonso-desktop-bus'
+cp "$source/alfonso-desktop" 'reader floor/alfonso-desktop-page-view'
+cp "$source/alfonso-desktop-page-view" 'reader floor/alfonso-desktop-pdf'
+[[ $(bash "$scripts/check-glibc.sh" 'reader floor' 2> /dev/null) == 2.27 ]]
+cp "$source/alfonso-desktop" 'reader floor/alfonso-desktop-pdf'
+[[ $(bash "$scripts/check-glibc.sh" 'reader floor' 2> /dev/null) != 2.27 ]]
+
+# A need above the newest version the programs may need stops the release. The
+# function is newer than that version, so an older host can't make the fixture.
+host_glibc=$(getconf GNU_LIBC_VERSION | awk '{ print $2 }')
+if [[ $(printf '%s\n' "$host_glibc" 2.39 | sort -V | head -n 1) == 2.39 ]]; then
+    printf 'int pidfd_getpid(int); int newer(void) { return pidfd_getpid(0); }\n' \
+        | cc -shared -fPIC -x c -o 'reader floor/alfonso-desktop-pdf' -
+    if bash "$scripts/check-glibc.sh" 'reader floor' > /dev/null 2> error; then
+        echo 'Let a program through that needs a newer glibc than the app is offered on' >&2
+        exit 1
+    fi
+    grep -Fxq 'GLIBC_2.39 is newer than GLIBC_2.34, the newest the programs may need' error
+fi
+
+mv "$source/alfonso-desktop-pdf" reader-aside
+if bash "$scripts/package-unix-archives.sh" linux arm64 "$source" incomplete 2> error; then
+    echo 'Packaged a Linux archive without its PDF reader' >&2
+    exit 1
+fi
+grep -Fq 'Missing release executable: build output/alfonso-desktop-pdf' error
+[[ ! -e incomplete ]]
+if bash "$scripts/check-glibc.sh" "$source" 2> error; then
+    echo 'Measured the glibc floor without the PDF reader' >&2
+    exit 1
+fi
+grep -Fq 'alfonso-desktop-pdf: cannot read ELF version requirements: build output/alfonso-desktop-pdf' error
+mv reader-aside "$source/alfonso-desktop-pdf"
+
+# Without this program nobody could pick a file or a folder in the app.
+mv "$source/alfonso-desktop-bus" bus-aside
+if bash "$scripts/package-unix-archives.sh" linux arm64 "$source" incomplete 2> error; then
+    echo 'Packaged a Linux archive without the program that reaches the desktop bus' >&2
+    exit 1
+fi
+grep -Fq 'Missing release executable: build output/alfonso-desktop-bus' error
+[[ ! -e incomplete ]]
+mv bus-aside "$source/alfonso-desktop-bus"
+
+# An archive never goes out without the license texts, or with an empty file.
+mv "$source/$notices" notices-aside
+for state in missing empty; do
+    if [[ "$state" == empty ]]; then : > "$source/$notices"; fi
+    # The regular archive, then Alfonso Setup's.
+    for ck in '' 'setup ck/linux-arm64/ck'; do
+        if bash "$scripts/package-unix-archives.sh" linux arm64 "$source" incomplete ${ck:+"$ck"} 2> error; then
+            echo "Packaged a Linux archive whose license texts are $state" >&2
+            exit 1
+        fi
+        grep -Fq "Missing license texts: build output/$notices" error
+        [[ ! -e incomplete ]]
+    done
+done
+mv notices-aside "$source/$notices"
+
+rm "$source/alfonso-desktop-page-view"
+if bash "$scripts/package-unix-archives.sh" linux arm64 "$source" incomplete 2> error; then
+    echo 'Packaged a Linux archive without its page viewer' >&2
+    exit 1
+fi
+grep -Fq 'Missing release executable: build output/alfonso-desktop-page-view' error
+[[ ! -e incomplete ]]
+echo 'Passed: both Linux archive tuples, layout, executable mode, digests, glibc floor, missing viewer, missing PDF reader, missing bus helper, missing license texts'
+
+if ! command -v pwsh >/dev/null; then
+    echo 'Skipped: Windows packaging tests require PowerShell'
+    exit 0
+fi
+printf 'fake PE app\n' > "$source/alfonso-desktop.exe"
+printf 'fake PE PDF reader\n' > "$source/alfonso-desktop-pdf.exe"
+printf 'fake PE launcher\n' > "$source/alfonso-launcher.exe"
+for arch in x64 arm64; do
+    archive="alfonso-desktop-windows-$arch.zip"
+    pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" -SourceDirectory "$source" -DistDirectory dist -Arch "$arch"
+    check_archive "$archive" Alfonso.exe alfonso-desktop-pdf.exe alfonso-launcher.exe "$notices" Alfonso.ico
+    unzip -oq "dist/$archive" -d windows-check
+    cmp windows-check/Alfonso.exe "$source/alfonso-desktop.exe"
+    cmp windows-check/alfonso-desktop-pdf.exe "$source/alfonso-desktop-pdf.exe"
+    cmp windows-check/alfonso-launcher.exe "$source/alfonso-launcher.exe"
+    cmp "windows-check/$notices" "$source/$notices"
+    cmp windows-check/Alfonso.ico "$scripts/../../assets/icon/Alfonso.ico"
+done
+make_ck 'signed ck' 'with texts'
+for arch in x64 arm64; do
+    archive="alfonso-setup-windows-$arch.zip"
+    ck="setup ck/windows-$arch/ck.exe"
+    take_ck "windows-$arch" "$ck"
+    verified=$(sha256 "$ck")
+    GITHUB_EVENT_NAME=push pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" \
+        -SourceDirectory "$source" -DistDirectory dist -Arch "$arch" -SetupCk "$ck"
+    check_archive "$archive" 'Alfonso Setup.exe' ck.exe "$notices" "$ck_notices"
+    unzip -oq "dist/$archive" -d windows-setup-check
+    cmp 'windows-setup-check/Alfonso Setup.exe' "$source/alfonso-desktop.exe"
+    [[ "$(sha256 windows-setup-check/ck.exe)" == "$verified" ]]
+    cmp "windows-setup-check/$notices" "$source/$notices"
+    printf 'ck license texts: caf\303\251\n' | cmp - "windows-setup-check/$ck_notices"
+done
+if pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" -SourceDirectory "$source" \
+    -DistDirectory incomplete-windows -Arch x64 -SetupCk missing-ck.exe > error 2>&1; then
+    echo 'Packaged Alfonso Setup for Windows without its ck' >&2
+    exit 1
+fi
+grep -Fq 'Missing release binary: missing-ck.exe' error
+[[ ! -e incomplete-windows ]]
+make_ck 'signed ck'
+ck='setup ck/windows-x64/ck.exe'
+take_ck windows-x64 "$ck"
+if GITHUB_EVENT_NAME=push pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" -SourceDirectory "$source" \
+    -DistDirectory incomplete-windows -Arch x64 -SetupCk "$ck" > error 2>&1; then
+    echo 'A tag build packaged Alfonso Setup for Windows without the license texts of its ck' >&2
+    exit 1
+fi
+grep -Fq 'A tag build of Alfonso Setup needs the license texts of its ck' error
+[[ ! -e incomplete-windows ]]
+GITHUB_EVENT_NAME=workflow_dispatch pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" \
+    -SourceDirectory "$source" -DistDirectory dist -Arch x64 -SetupCk "$ck" > output
+[[ "$(wc -l < output)" -eq 1 ]]
+grep -Fq 'Alfonso Setup is packed without the license texts of its ck: ' output
+check_archive alfonso-setup-windows-x64.zip 'Alfonso Setup.exe' ck.exe "$notices"
+echo 'Passed: both Alfonso Setup archives for Windows, ck unchanged, missing ck, ck with and without license texts'
+mv "$source/$notices" notices-aside
+for ck in '' 'setup ck/windows-arm64/ck.exe'; do
+    if pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" -SourceDirectory "$source" \
+        -DistDirectory incomplete-windows -Arch arm64 ${ck:+-SetupCk "$ck"} > error 2>&1; then
+        echo 'Packaged a Windows archive without its license texts' >&2
+        exit 1
+    fi
+    grep -Eq 'Missing license texts: build output[/\\]THIRD-PARTY-NOTICES\.md' error
+    [[ ! -e incomplete-windows ]]
+done
+mv notices-aside "$source/$notices"
+rm "$source/alfonso-desktop-pdf.exe"
+if pwsh -NoProfile -File "$scripts/package-windows-archives.ps1" -SourceDirectory "$source" \
+    -DistDirectory incomplete-windows -Arch arm64 > error 2>&1; then
+    echo 'Packaged a Windows archive without its PDF reader' >&2
+    exit 1
+fi
+grep -Eq 'Missing release binary: build output[/\\]alfonso-desktop-pdf\.exe' error
+[[ ! -e incomplete-windows ]]
+echo 'Passed: both Windows archive tuples, filenames, unchanged bytes, digests, missing PDF reader, missing license texts'

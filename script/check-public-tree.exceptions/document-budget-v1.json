@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/document-budget-v1/openai-gpt-5.4-mini.json",
+    "category": "host",
+    "sha256": "6f1f2b5241dbdddfb01b484d0cef3ba7e3ea0138df93369115938423e925527f",
+    "reason": "Model Catalog's recorded replies: the public pages its models and prices were read from."
+  },
+  {
+    "path": "fixtures/document-budget-v1/openai-gpt-6.2-sol.json",
+    "category": "host",
+    "sha256": "94fe7b90cecfd47ac81fa1c23a0f24a096b8ab8a381aac666355ba2ea8ec16a1",
+    "reason": "Model Catalog's recorded replies: the public pages its models and prices were read from."
+  }
+]

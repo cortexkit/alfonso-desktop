@@ -1,0 +1,4 @@
+[
+  {"t": 0.4, "type": "secondary-click", "key": "ask-bubble-1"},
+  {"t": 0.8, "type": "mark", "name": "end"}
+]

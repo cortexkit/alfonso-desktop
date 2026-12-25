@@ -1,0 +1,4 @@
+[
+  {"t": 0.4, "type": "secondary-click", "key": "room-number-5"},
+  {"t": 0.8, "type": "mark", "name": "end"}
+]

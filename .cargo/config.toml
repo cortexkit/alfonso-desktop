@@ -1,0 +1,13 @@
+# The Windows programs must start without the Visual C++ Redistributable, and
+# Windows gives a program's first thread, which lays out and draws the window,
+# 1 MiB of stack unless the program asks for more. macOS and Linux give 8.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/STACK:8388608"]
+
+# A test draws the window on a thread of its own, which Rust gives 2 MiB. An
+# unoptimized build needs more than that for the deepest pages.
+[env]
+RUST_MIN_STACK = "8388608"

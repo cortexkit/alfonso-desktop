@@ -1,0 +1,338 @@
+//! Draw core's pending device requests and the record of answers from here.
+
+use std::collections::HashMap;
+
+use alfonso_core::panes::device_approvals::{
+    self as rules, Actions, CardView, Key as Shortcut, OwnRequest, View,
+};
+use alfonso_core::wire::device_approvals::{Answer, Card, Decision};
+use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row};
+
+use super::flows::caption;
+use super::room_list::{END, scroll, step_key, words};
+use super::{Drawn, GUTTER, note, notice, room};
+use crate::dialog::one_holder::By;
+use crate::palette::Palette;
+use crate::state::{App, InWindow};
+use crate::ui::action::{self, Size, Weight};
+use crate::ui::scale::{CONTROL_REGULAR, S2, S4, S6, S8, S10, S12};
+use crate::ui::{REGULAR, SEMIBOLD};
+use crate::views::Component;
+
+#[cfg(test)]
+pub(crate) mod calls;
+mod code_entry;
+pub(crate) mod dialog;
+
+/// This app's own request while it waits to join the account.
+pub(crate) fn own_request(s: &App) -> Option<OwnRequest> {
+    crate::panes::computers::desktop::own_request(s)
+}
+
+/// Each approvals pane holds its own position in the shared list. Each
+/// window keeps its own, in its `PaneViews`.
+#[derive(Default)]
+pub struct State {
+    cursor: HashMap<u64, Option<usize>>,
+}
+
+/// Draws the account's pending requests, not of any one Alfonso.
+pub fn pane(s: &InWindow, pane: u64) -> Option<Drawn> {
+    let [_, h] = room(pane)?;
+    let own = own_request(s);
+    let shown = match rules::view(
+        &s.data.device_approvals,
+        // The card the arrows reached shows its ring only while the pane
+        // holds the keyboard.
+        super::ringed(
+            s,
+            pane,
+            s.window()
+                .panes
+                .device_approvals
+                .cursor
+                .get(&pane)
+                .copied()
+                .flatten(),
+        ),
+        s.model.now,
+        s.zone(),
+        own.as_ref(),
+    ) {
+        View::Reading => return Some(notice(s, pane, Component::DeviceApprovals, rules::READING)),
+        View::Failed(reason) => return Some(notice(s, pane, Component::DeviceApprovals, &reason)),
+        View::List(list) => list,
+    };
+    let p = &s.palette;
+    let key = format!("device-approvals-{pane}");
+    // What stands under the cards: the answers that ended here, and a note
+    // when the latest read failed. Kept in one column whose height an empty
+    // list's look leaves room for.
+    let below = format!("device-approvals-below-{pane}");
+    let mut tail = col().key(below.clone()).w_full().min_w(0.).gap(S8);
+    let has_tail = shown.ended.is_some() || shown.stale.is_some();
+    if let Some(ended) = shown.ended {
+        tail = tail
+            .child(el().pt(S8).child(caption(ended.heading, p)))
+            .children(
+                ended
+                    .lines
+                    .into_iter()
+                    .map(|line| words(line, 12., REGULAR, p.ink_2).wrap_anywhere()),
+            );
+    }
+    let tail = tail.children(shown.stale.map(|line| note(line, p)));
+    // An empty list's look fills the scrolling viewport inside the list's
+    // gutters and its padding at the end, above whatever stands under it.
+    let under = rune::memo::layout_size(&below).map_or(0., |[_, h]| h + 8.);
+    let room = super::empty_room(
+        pane,
+        &key,
+        [2. * GUTTER, END + if has_tail { under } else { 0. }],
+    );
+    let content = col()
+        .w_full()
+        .min_w(0.)
+        .px(GUTTER)
+        .pb(END)
+        .gap(S8)
+        .children(shown.empty.map(|empty| {
+            super::empty(p, &crate::icons::SHIELD_CHECK, &empty, room, |short| {
+                note(short, p)
+            })
+        }))
+        .children(shown.cards.into_iter().map(|item| {
+            let target = rules::picked(&s.data.device_approvals, Some(item.index));
+            card(item, target, pane, p)
+        }))
+        .children(has_tail.then_some(tail));
+    Some(Drawn {
+        body: scroll(key, h).child(content),
+        count: Some(shown.count),
+        bare: false,
+        trailing: None,
+        recessed: true,
+        column: None,
+    })
+}
+
+fn card(item: CardView, target: Option<&Card>, pane: u64, p: &Palette) -> El {
+    let index = item.index;
+    let own = item.own;
+    let actions = match item.actions {
+        Actions::Sending(line) => note(line, p),
+        Actions::CheckAgain { reason, label } => col()
+            .gap(S6)
+            .child(words(reason, 12., REGULAR, p.warn).wrap_anywhere())
+            .child(
+                row().child(
+                    button(format!("device-check-{pane}-{index}"), label, false, p)
+                        .on_press(check_again),
+                ),
+            ),
+        Actions::Decide(controls) => {
+            row()
+                .w_full()
+                .min_w(0.)
+                .gap(S8)
+                .flex_wrap()
+                .children(controls.into_iter().map(|control| {
+                    let primary = control.decision == Decision::Approve;
+                    let suffix = if primary { "approve" } else { "cancel" };
+                    // A press acts on the device on this card, not whatever a new
+                    // read has since put at this position.
+                    let target = target.cloned();
+                    let key = format!("device-{suffix}-{pane}-{index}");
+                    let control_key = key.clone();
+                    button(key, control.label, primary, p).on_press(
+                        move |s: &mut App, tx: &mut Tx| {
+                            let Some(card) = &target else {
+                                return;
+                            };
+                            if own && primary {
+                                approve_own(s, card, &control_key, tx);
+                            } else {
+                                tx.instant();
+                                dialog::open(s, By::Press(tx), card.clone(), control.decision);
+                            }
+                        },
+                    )
+                }))
+        }
+    };
+    col()
+        .key(format!("device-{pane}-{index}"))
+        .w_full()
+        .min_w(0.)
+        .gap(S4)
+        .px(S12)
+        .py(S10)
+        .radius(12.)
+        .fill(p.sheet)
+        .border(1., if item.reached { p.picked_rule } else { p.rule })
+        .border_layout()
+        .child(words(item.title, 12., REGULAR, p.ink_2).wrap())
+        .child(words(item.name, 14., SEMIBOLD, p.ink).min_w(0.).truncate())
+        .child(words(item.facts, 11.5, REGULAR, p.ink_3).wrap())
+        .children(
+            (item.code.is_some() || item.instructions.is_some()).then(|| {
+                col()
+                    .min_w(0.)
+                    .gap(S2)
+                    .py(S4)
+                    .children(
+                        item.code
+                            .map(|code| words(code, 20., SEMIBOLD, p.ink).wrap()),
+                    )
+                    .children(
+                        item.instructions
+                            .map(|line| words(line, 11.5, REGULAR, p.ink_3).wrap_anywhere()),
+                    )
+            }),
+        )
+        .children(
+            item.deadline
+                .map(|line| words(line, 12., REGULAR, p.ink_2).wrap()),
+        )
+        .children(
+            item.reach
+                .map(|line| words(line, 12., REGULAR, p.ink_2).wrap()),
+        )
+        .children(
+            item.hold
+                .map(|line| words(line, 11.5, REGULAR, p.ink_3).wrap()),
+        )
+        .children(
+            item.replacement
+                .map(|line| words(line, 12., REGULAR, p.warn).wrap()),
+        )
+        .children(item.refusal.map(|line| {
+            let ink = p.write_failure(&line);
+            words(line, 12., REGULAR, ink).wrap_anywhere()
+        }))
+        .child(col().w_full().min_w(0.).pt(S4).child(actions))
+}
+
+/// A card's command. It takes no keyboard focus: the pane's own keys move
+/// between the cards and answer the one reached.
+fn button(key: String, label: &'static str, primary: bool, p: &Palette) -> El {
+    let weight = if primary {
+        Weight::Primary
+    } else {
+        Weight::Plain
+    };
+    action::draw(
+        p,
+        label,
+        weight,
+        Size::Compact,
+        None,
+        crate::ui::scale::ACTION_MAX_WIDTH,
+    )
+    .0
+    .key(key)
+    .cursor(Cursor::Pointer)
+}
+
+/// Approves this app's own request from its card in one press, filling in
+/// the code the app holds. The press passes the input gate like any answer;
+/// Callosum then asks for this computer's own check before it sends.
+fn approve_own(s: &mut App, card: &Card, control: &str, tx: &mut Tx) {
+    // The request may have ended since the card was drawn. Only a card still
+    // known for certain to be this app's own is approved without a code.
+    let own = own_request(s);
+    if !rules::own(card, own.as_ref()) || !rules::answerable(card, &s.data.device_approvals) {
+        return;
+    }
+    let Ok(code) = rules::dialog::code(card, Decision::Approve, "", own.as_ref(), false) else {
+        return;
+    };
+    if !s.allows(
+        control,
+        &rules::dialog::operation(card, Decision::Approve),
+        tx,
+    ) {
+        return;
+    }
+    tx.instant();
+    if s.answer_device(card.clone(), Decision::Approve, code)
+        .is_none()
+    {
+        s.data
+            .device_approvals
+            .answered(card.clone(), Answer::Refused(rules::dialog::NO_LINK.into()));
+    }
+}
+
+pub(super) fn button_face(label: &str, primary: bool, p: &Palette) -> El {
+    let face = row()
+        .h(CONTROL_REGULAR)
+        .px(S12)
+        .radius(8.)
+        .center_y()
+        .child(
+            words(
+                label,
+                12.5,
+                SEMIBOLD,
+                if primary { p.main_ink } else { p.ink },
+            )
+            .nowrap(),
+        );
+    if primary {
+        face.fill(p.main_fill)
+    } else {
+        face.border(1., p.control_rule).border_layout()
+    }
+}
+
+fn check_again(s: &mut App) {
+    let held = &mut s.data.device_approvals;
+    held.want_recheck();
+    held.ask_now();
+    s.wake_for_poll();
+}
+
+/// Handles a key while Device approvals holds the keyboard.
+pub fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Mods::default() {
+        return false;
+    }
+    if let Some(by) = step_key(&ev.key) {
+        let own = &mut s.windows.get_mut(tx.window_key()).panes.device_approvals;
+        let cursor = own.cursor.entry(pane).or_default();
+        *cursor = rules::step(&s.data.device_approvals, *cursor, by);
+        return true;
+    }
+    let Key::Text(letter) = &ev.key else {
+        return false;
+    };
+    match rules::key(letter) {
+        Some(Shortcut::Decide(decision)) => {
+            let cursor = s
+                .windows
+                .get(tx.window_key())
+                .panes
+                .device_approvals
+                .cursor
+                .get(&pane)
+                .copied()
+                .flatten();
+            if !tx.key_repeat()
+                && let Some(card) = rules::picked(&s.data.device_approvals, cursor).cloned()
+            {
+                tx.instant();
+                dialog::open(s, By::Press(tx), card, decision);
+            }
+            true
+        }
+        Some(Shortcut::CheckAgain) => {
+            check_again(s);
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

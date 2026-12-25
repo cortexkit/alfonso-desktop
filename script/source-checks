@@ -1,0 +1,81 @@
+#!/bin/bash
+# The checks that only read the source, in seconds: colours come from the
+# palette, sizes from the scale, avatars are drawn at the sizes they are
+# rendered at, the wall clock is read only where it is listed, the approval
+# key signs only for the listed jobs, every recorded sample a test names
+# is there, and HTTPS clients use the app's certificate check.
+#
+#   script/source-checks
+#
+# All but the last are ordinary tests of the app (src/palette/fence.rs,
+# src/ui/scale/fence.rs, src/creatures/size_fence.rs, src/wall_clock_sites.rs)
+# and of the approval key (crates/approval-key/tests/sign_entry_inventory.rs),
+# and still run with the rest of the suite. Those files use only the standard
+# library and the list of avatar sizes, so here they are compiled on their
+# own, without the app: a change that breaks one is caught before a build that
+# takes many minutes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cat >"$work/checks.rs" <<RS
+#![allow(dead_code)]
+mod palette {
+    #[path = "$PWD/src/palette/fence.rs"]
+    pub mod fence;
+}
+#[path = "$PWD/src/ui/scale/fence.rs"]
+mod scale_fence;
+#[path = "$PWD/src/wall_clock_sites.rs"]
+mod wall_clock_sites;
+mod creatures {
+    $(sed -n '/^pub(crate) const POINT_SIZES/,/;$/p' src/creatures.rs)
+    #[path = "$PWD/src/creatures/size_fence.rs"]
+    mod size_fence;
+}
+RS
+CARGO_MANIFEST_DIR="$PWD" rustc --edition 2024 --test -o "$work/checks" "$work/checks.rs"
+"$work/checks"
+CARGO_MANIFEST_DIR="$PWD/crates/approval-key" rustc --edition 2024 --test \
+    -o "$work/signing" crates/approval-key/tests/sign_entry_inventory.rs
+"$work/signing"
+
+# A join can rename a folder of samples under a test that still names the old
+# one, which otherwise shows only when the tests are compiled. Names put
+# together by a macro aren't seen here.
+missing=0
+while IFS= read -r name; do
+    if [[ ! -e "fixtures/$name" ]]; then
+        echo "a test names fixtures/$name, which isn't there" >&2
+        missing=1
+    fi
+done < <(cat $(git ls-files -- '*.rs') | tr -d '\n' |
+    grep -oE 'fixture(_bytes)?!\([[:space:]]*"[^"]+"' | sed -E 's/.*"([^"]+)"/\1/' | sort -u)
+[[ "$missing" == 0 ]] || exit 1
+
+# The cortexkit-fed-client library still enables reqwest's built-in roots through
+# Cargo feature unification. Keep Alfonso's own clients behind the two TLS
+# helpers, which always supply the certificate check explicitly.
+if git grep -nE --untracked -- '(^|[^[:alnum:]_])(Client[[:space:]]*::[[:space:]]*(new|builder|default)|ClientBuilder|reqwest[[:space:]]*::[[:space:]]*get)([^[:alnum:]_]|$)' \
+    '*.rs' ':!src/tls.rs' ':!crates/fed/src/tls.rs'; then
+    echo "build Alfonso's HTTPS clients through crate::tls::internet_http" >&2
+    exit 1
+else
+    [[ "$?" == 1 ]] || exit 1
+fi
+
+# With `test-support` a page that waits for approval counts as switched on, so
+# the app as people get it must not have it, by whatever way a feature turns
+# another one on.
+shipped=$(cargo tree --locked --offline -p alfonso-desktop -e features,no-dev --target all \
+    -f '{p} {f}' --prefix none 2>/dev/null || true)
+if [[ -z "$shipped" ]]; then
+    shipped=$(cargo tree --locked -p alfonso-desktop -e features,no-dev --target all \
+        -f '{p} {f}' --prefix none)
+fi
+if found=$(grep -E '^alfonso-.*test-support' <<<"$shipped" | sort -u); then
+    echo "a shipped build turns test-support on:" >&2
+    echo "$found" >&2
+    exit 1
+fi

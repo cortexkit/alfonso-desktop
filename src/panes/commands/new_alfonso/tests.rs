@@ -1,0 +1,808 @@
+//! New Alfonso driven through a window with the recorded replies of
+//! Entorhinal's and Prefrontal's samples: the steps, Esc and Backspace
+//! going back, and the one press on Hire that makes the workspace or the
+//! project first and then hires, in that order, and nothing more.
+
+use std::{cell::RefCell, rc::Rc};
+
+use alfonso_core::gate::Gate;
+use alfonso_core::panes::new_alfonso::{self as rules, KIND, Space, Spot, Step};
+use alfonso_core::wire::Op;
+use rune::{Key, KeyEvent, Mods, Runtime};
+use serde_json::{Value, json};
+use subc_client_rs::CallError;
+
+use super::scenes::{identities, registry};
+use crate::dialog::Dialog;
+use crate::dialog::hire::{self, scenes::sample};
+use crate::screen_tests::{click, rect_of, settle, window_of};
+use crate::state::{App, FIRST};
+
+pub(crate) type Calls = Rc<RefCell<Vec<(Op, Value)>>>;
+
+const CREATE: &str = include_str!("../../../../fixtures/projects-place-v1/create-workspace.json");
+const WRITES: &str = include_str!("../../../../fixtures/projects-place-v1/project-writes.json");
+const EXPLICIT_ID: &str =
+    include_str!("../../../../fixtures/projects-place-v1/rootless-explicit-id.json");
+const SHARING: &str = include_str!("../../../../fixtures/projects-place-v1/rootless-sharing.json");
+const CONFIGURATION: &str =
+    include_str!("../../../../fixtures/agent-configuration-v1.5/samples.json");
+
+/// What Entorhinal's samples answered in `case`.
+fn entorhinal(case: &str) -> Result<Vec<u8>, CallError> {
+    let reply = [CREATE, WRITES, EXPLICIT_ID, SHARING]
+        .into_iter()
+        .flat_map(|file| serde_json::from_str::<Vec<Value>>(file).unwrap())
+        .find(|record| record["case"] == case)
+        .unwrap_or_else(|| panic!("no sample {case}"))["reply"]
+        .clone();
+    if reply.get("result").is_some() {
+        Ok(serde_json::to_vec(&reply).unwrap())
+    } else {
+        Err(CallError::Module(serde_json::from_value(reply).unwrap()))
+    }
+}
+
+/// The samples' answers: Entorhinal's registers and assignments with the
+/// cases in `registers` and `assigns`, one per call in turn, and
+/// Prefrontal's hire with the case `hired`.
+pub(crate) struct Answers {
+    pub(crate) registers: &'static [&'static str],
+    pub(crate) assigns: &'static [&'static str],
+    pub(crate) hired: &'static str,
+}
+
+pub(crate) fn reply(
+    calls: &Calls,
+    answers: &Answers,
+    op: Op,
+    params: Value,
+) -> Result<Vec<u8>, CallError> {
+    let mut seen = calls.borrow_mut();
+    let count = seen.iter().filter(|(sent, _)| *sent == op).count();
+    seen.push((op, params.clone()));
+    let nth = |cases: &[&str]| cases[count.min(cases.len() - 1)].to_owned();
+    let reply = match op {
+        Op::CoreAgentPersonaChoices => sample("persona-choices-before-hire")["reply"].clone(),
+        Op::RoutingHeadChoices => json!({"result": {
+            "catalog_version": "1",
+            "runner_module": params["runner_module"],
+            "models": [{"provider": "anthropic", "model": "claude-opus-4-7",
+                "service_tiers": ["standard"]}],
+        }}),
+        Op::CoreAgentConfiguration => {
+            let samples: Value = serde_json::from_str(CONFIGURATION).unwrap();
+            samples["persona_defaults"]["reply"].clone()
+        }
+        Op::ProjectRegister => return entorhinal(&nth(answers.registers)),
+        Op::ProjectAssignWorkspace => return entorhinal(&nth(answers.assigns)),
+        Op::CoreAgentHire => sample(answers.hired)["reply"].clone(),
+        other => panic!("unexpected call: {}", other.name()),
+    };
+    Ok(reply.to_string().into_bytes())
+}
+
+/// A settled window over the sample's Focus page, its registry and fleet
+/// the pictures', answering with `answers`.
+fn window(answers: Answers) -> (Runtime<App>, Calls) {
+    let mut rt = window_of((1728., 1080.));
+    let calls = Calls::default();
+    let sent = calls.clone();
+    rt.update(move |s, _| {
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        s.data.projects.registry = Some(registry("Beehives"));
+        let agents = identities(s, "Juniper");
+        s.data.fleet.replace(agents);
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            reply(&sent, &answers, op, params)
+        }));
+    });
+    settle(&mut rt, 3);
+    crate::gate::take_authorized();
+    (rt, calls)
+}
+
+fn made_and_hired() -> Answers {
+    Answers {
+        registers: &["register-first-project"],
+        assigns: &["create-workspace-with-first-project"],
+        hired: "hire-project-head",
+    }
+}
+
+/// The writes sent so far, in order: what makes a place, and hires.
+pub(crate) fn writes(calls: &Calls) -> Vec<Op> {
+    calls
+        .borrow()
+        .iter()
+        .map(|(op, _)| *op)
+        .filter(|op| {
+            matches!(
+                op,
+                Op::ProjectRegister | Op::ProjectAssignWorkspace | Op::CoreAgentHire
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn sent(calls: &Calls, op: Op) -> Vec<Value> {
+    calls
+        .borrow()
+        .iter()
+        .filter(|(sent, _)| *sent == op)
+        .map(|(_, params)| params.clone())
+        .collect()
+}
+
+fn key(rt: &mut Runtime<App>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    settle(rt, 3);
+}
+
+fn type_text(rt: &mut Runtime<App>, words: &str) {
+    key(rt, Key::Text(words.into()));
+}
+
+/// Frames until `ready` holds, at most a few seconds of them.
+fn until(rt: &mut Runtime<App>, what: &str, ready: impl Fn(&App) -> bool) {
+    for _ in 0..120 {
+        if ready(&rt.state) {
+            return;
+        }
+        rt.frame(0.05);
+    }
+    panic!("never reached: {what}");
+}
+
+/// The command list open in the window, when it is.
+fn list(s: &App) -> Option<&super::Opened> {
+    match s.windows.first().dialog.as_ref() {
+        Some(Dialog::Commands(list)) => Some(list),
+        _ => None,
+    }
+}
+
+/// The hire form open in the window, when it is.
+fn form(s: &App) -> Option<&hire::Opened> {
+    match s.windows.first().dialog.as_ref() {
+        Some(Dialog::Hire(form)) => Some(form),
+        _ => None,
+    }
+}
+
+/// Where the steps stand, in the list or in the form.
+fn step(s: &App) -> Option<Step> {
+    list(s)
+        .and_then(|list| list.flow.as_deref())
+        .or_else(|| form(s).and_then(|form| form.steps()))
+        .map(|flow| flow.rules.step().clone())
+}
+
+fn typed(s: &App) -> Option<String> {
+    list(s).map(|list| list.edit.text.clone())
+}
+
+/// ⌘K, a search for "New Alfonso", and Return: the workspace step.
+fn start(rt: &mut Runtime<App>) {
+    rt.update(|s, _| crate::panes::commands::open(s, FIRST));
+    settle(rt, 3);
+    type_text(rt, "New Fonso");
+    key(rt, Key::Enter);
+    assert_eq!(step(&rt.state), Some(Step::Workspace));
+    assert_eq!(typed(&rt.state).as_deref(), Some(""));
+}
+
+/// The folder picker's answer, `folder`, and the frames until the form
+/// for the project it makes shows.
+fn pick_folder(rt: &mut Runtime<App>, folder: &str) {
+    rt.resolve_file_dialog(Some(std::path::PathBuf::from(folder)))
+        .unwrap();
+    until(rt, "the form for the new project", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+}
+
+/// "New project from a folder\u{2026}" at the project step, found by typing and
+/// picked by Return, which opens the folder picker.
+fn from_folder(rt: &mut Runtime<App>) {
+    type_text(rt, "from a folder");
+    key(rt, Key::Enter);
+}
+
+fn press_hire(rt: &mut Runtime<App>) {
+    let hire = rect_of(rt, hire::HIRE).expect("the form's Hire");
+    click(rt, hire);
+    settle(rt, 4);
+}
+
+#[test]
+fn hire_shows_wizard_personas_in_its_first_frame_and_on_return() {
+    let (mut rt, calls) = window(made_and_hired());
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "web");
+    // Nothing requested by Hire can supply the answer for its first frame.
+    rt.update(|s, _| s.data.agent_dialogs.calls = None);
+    for _ in 0..2 {
+        rt.key(KeyEvent::from(Key::Enter));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while rect_of(&rt, hire::PURPOSE).is_none() {
+            assert!(std::time::Instant::now() < deadline, "Hire did not open");
+            rt.frame(0.);
+        }
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(
+                "Your engineering partner: plans, delegates and reviews work in your projects. Built in."
+            )),
+            "the first Hire frame did not show the persona answer"
+        );
+        key(&mut rt, Key::Escape);
+    }
+    assert_eq!(sent(&calls, Op::CoreAgentPersonaChoices).len(), 1);
+}
+
+#[test]
+fn the_command_list_offers_new_alfonso_beside_new_page_and_new_window() {
+    let (mut rt, _) = window(made_and_hired());
+    rt.update(|s, _| crate::panes::commands::open(s, FIRST));
+    settle(&mut rt, 3);
+    type_text(&mut rt, "new");
+    let list = list(&rt.state).expect("the command list");
+    let create: Vec<&str> = list
+        .lines
+        .iter()
+        .skip_while(|line| {
+            !matches!(&line.content, super::super::Content::Heading(title) if title == "CREATE")
+        })
+        .skip(1)
+        .map_while(|line| match &line.content {
+            super::super::Content::Option { row, .. } => Some(row.label.as_str()),
+            super::super::Content::Heading(_) => None,
+        })
+        .collect();
+    assert_eq!(create[0], rules::START);
+    assert!(create.contains(&"New page\u{2026}"), "{create:?}");
+    assert!(
+        !crate::windows::opens_windows() || create.contains(&"New window"),
+        "{create:?}"
+    );
+}
+
+#[test]
+fn an_unassigned_project_hires_by_project_id_without_any_place_write() {
+    let (mut rt, calls) = window(made_and_hired());
+    rt.update(|s, _| {
+        s.data.projects.registry.as_mut().unwrap().projects.as_mut().unwrap().push(
+            serde_json::from_value(json!({"projectId":"pj-field-notes", "name":"Field Notes", "roots":["/fixture/notes"]})).unwrap()
+        );
+    });
+    start(&mut rt);
+    type_text(&mut rt, "no workspace");
+    key(&mut rt, Key::Enter);
+    assert_eq!(step(&rt.state), Some(Step::Project(Space::Unassigned)));
+    key(&mut rt, Key::Escape);
+    assert_eq!(step(&rt.state), Some(Step::Workspace));
+    assert_eq!(typed(&rt.state).as_deref(), Some("no workspace"));
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "field notes");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "the unassigned project's hire form", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+    let flow = form(&rt.state).and_then(|form| form.steps()).unwrap();
+    assert_eq!(
+        flow.rules.crumbs(),
+        [rules::CRUMB, "No workspace", "Field Notes"]
+    );
+    type_text(&mut rt, "Organizes field notes.");
+    press_hire(&mut rt);
+    assert_eq!(writes(&calls), [Op::CoreAgentHire]);
+    let hired = &sent(&calls, Op::CoreAgentHire)[0];
+    assert_eq!(hired["placement"]["project_id"], "pj-field-notes");
+    assert!(hired["placement"].get("workspace_id").is_none());
+}
+
+#[test]
+fn a_new_workspace_and_its_first_project_are_made_then_the_hire_under_one_press() {
+    let (mut rt, calls) = window(made_and_hired());
+    start(&mut rt);
+    // A name no workspace has gives the row that makes it, which goes on
+    // to its first project: here from a folder, by the picker its row opens.
+    type_text(&mut rt, "Garden");
+    key(&mut rt, Key::Enter);
+    from_folder(&mut rt);
+    pick_folder(&mut rt, "/fixture/planting");
+    let flow = form(&rt.state).and_then(|form| form.steps()).unwrap();
+    assert_eq!(
+        flow.rules.crumbs(),
+        [rules::CRUMB, "Garden (new)", "planting (new)"],
+        "the crumbs name what the press on Hire makes"
+    );
+    type_text(&mut rt, "Plans the beds.");
+    assert!(writes(&calls).is_empty(), "nothing is made before Hire");
+
+    press_hire(&mut rt);
+    assert_eq!(
+        writes(&calls),
+        [
+            Op::ProjectRegister,
+            Op::ProjectAssignWorkspace,
+            Op::CoreAgentHire
+        ],
+        "the project, then the workspace made with it, then the hire"
+    );
+    let register = &sent(&calls, Op::ProjectRegister)[0];
+    assert_eq!(register["projectId"], "pj-planting");
+    assert_eq!(register["roots"], json!(["/fixture/planting"]));
+    let assign = &sent(&calls, Op::ProjectAssignWorkspace)[0];
+    assert_eq!(assign["workspaceId"], "wk-garden");
+    assert_eq!(assign["workspaceName"], "Garden");
+    let hired = &sent(&calls, Op::CoreAgentHire)[0];
+    assert_eq!(hired["placement"]["project_id"], "pj-planting");
+    // The new project's folder, as the same press registers it.
+    assert_eq!(hired["start_folder"], register["roots"][0]);
+    // One press, one operation, naming every write in its order.
+    let passed = crate::gate::take_authorized();
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    assert_eq!(passed[0].kind, KIND);
+    let choice = &passed[0].choice;
+    let at = |method: &str| {
+        choice
+            .find(method)
+            .unwrap_or_else(|| panic!("{method} is named"))
+    };
+    assert!(at("\"method\":\"register\"") < at("\"method\":\"assign_workspace\""));
+    assert!(at("\"method\":\"assign_workspace\"") < at("\"purpose\":\"Plans the beds.\""));
+
+    // The box closes on the new Alfonso's page.
+    until(&mut rt, "the new Fonso's page", |s| {
+        s.windows.first().dialog.is_none() && *s.windows.first().focus == "agent_00000002"
+    });
+    // Nothing goes again by itself.
+    settle(&mut rt, 20);
+    assert_eq!(writes(&calls).len(), 3);
+}
+
+#[test]
+fn a_project_from_a_folder_in_a_listed_workspace_is_made_then_the_hire() {
+    let (mut rt, calls) = window(Answers {
+        registers: &["register-in-workspace"],
+        assigns: &[],
+        hired: "hire-project-head",
+    });
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        step(&rt.state),
+        Some(Step::Project(Space::Listed {
+            id: "beehives".into(),
+            name: "Beehives".into()
+        }))
+    );
+    type_text(&mut rt, "folder");
+    key(&mut rt, Key::Enter);
+    pick_folder(&mut rt, "/fixture/atlas");
+    type_text(&mut rt, "Keeps the maps.");
+    press_hire(&mut rt);
+    assert_eq!(writes(&calls), [Op::ProjectRegister, Op::CoreAgentHire]);
+    let register = &sent(&calls, Op::ProjectRegister)[0];
+    assert_eq!(register["projectId"], "pj-atlas");
+    assert_eq!(register["workspaceId"], "beehives");
+    let hired = &sent(&calls, Op::CoreAgentHire)[0];
+    assert_eq!(hired["start_folder"], "/fixture/atlas");
+    until(&mut rt, "the new Fonso's page", |s| {
+        s.windows.first().dialog.is_none() && *s.windows.first().focus == "agent_00000002"
+    });
+}
+
+/// A listed project with a head hires one more under it, starting in the
+/// project's first folder, which the hire names.
+#[test]
+fn a_hire_into_a_listed_project_names_its_first_folder() {
+    let (mut rt, calls) = window(made_and_hired());
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "beehives-shop");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "the form for beehives-shop", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+    let first = match crate::dialog::hire::project_place(&rt.state, "beehives-shop")
+        .expect("a listed project")
+        .folders
+    {
+        alfonso_core::panes::hire::Folders::Listed(folders) => folders[0].clone(),
+        other => panic!("beehives-shop's folders: {other:?}"),
+    };
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(first.as_str())),
+        "the form shows where its chat starts"
+    );
+    type_text(&mut rt, "Keeps the API.");
+    press_hire(&mut rt);
+    assert_eq!(writes(&calls), [Op::CoreAgentHire]);
+    let hired = &sent(&calls, Op::CoreAgentHire)[0];
+    assert_eq!(
+        hired["placement"],
+        json!({"hire": true, "project_id": "beehives-shop"})
+    );
+    assert_eq!(hired["start_folder"], json!(first));
+}
+
+/// A new workspace's project step lists both ways to make its first project
+/// and opens no picker by itself; a name typed there goes on to the form
+/// for a project with no folder of that name.
+#[test]
+fn a_new_workspaces_first_project_can_have_no_folder_and_no_picker_opens() {
+    let (mut rt, calls) = window(made_and_hired());
+    start(&mut rt);
+    type_text(&mut rt, "Home");
+    key(&mut rt, Key::Enter);
+    assert!(
+        rt.resolve_file_dialog(Some(std::path::PathBuf::from("/fixture/home")))
+            .is_err(),
+        "a new workspace opened the folder picker by itself"
+    );
+    let rows: Vec<String> = list(&rt.state)
+        .unwrap()
+        .lines
+        .iter()
+        .filter_map(|line| match &line.content {
+            super::super::Content::Option { row, .. } => Some(row.label.clone()),
+            super::super::Content::Heading(_) => None,
+        })
+        .collect();
+    assert_eq!(rows, [rules::FROM_FOLDER, rules::NO_FOLDER]);
+    type_text(&mut rt, "Personal");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "the form for the new project", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+    assert_eq!(
+        step(&rt.state),
+        Some(Step::Hire(
+            Space::New {
+                name: "Home".into()
+            },
+            Spot::NewProject {
+                name: "Personal".into(),
+                folder: None
+            }
+        ))
+    );
+    assert!(writes(&calls).is_empty(), "nothing is made before Hire");
+}
+
+/// A name typed at a listed workspace's project step makes a project with
+/// no folder: one press registers it with no roots, under the id the hire
+/// then names, byte for byte as Entorhinal's sample of it, and hires.
+#[test]
+fn a_project_with_no_folder_is_made_then_the_hire() {
+    let (mut rt, calls) = window(Answers {
+        registers: &["create-rootless-with-explicit-id"],
+        assigns: &[],
+        hired: "hire-rootless-project-head",
+    });
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "Hiring plan");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "the form for the new project", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("A private folder")),
+        "the form names no folder of the project's"
+    );
+    type_text(&mut rt, "Keeps the hiring plan.");
+    press_hire(&mut rt);
+    assert_eq!(writes(&calls), [Op::ProjectRegister, Op::CoreAgentHire]);
+    let register = &sent(&calls, Op::ProjectRegister)[0];
+    assert_eq!(register["projectId"], "pj-hiring-plan");
+    assert_eq!(register["roots"], json!([]));
+    assert_eq!(register["workspaceId"], "beehives");
+    let hired = &sent(&calls, Op::CoreAgentHire)[0];
+    assert_eq!(hired["placement"]["project_id"], "pj-hiring-plan");
+    assert_eq!(hired.get("start_folder"), None, "no folder to start in");
+    let passed = crate::gate::take_authorized();
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    assert_eq!(passed[0].kind, KIND);
+}
+
+/// A refusal of a project with no folder says what it is about in the
+/// form's sentence, and nothing is hired.
+#[test]
+fn a_refused_project_with_no_folder_hires_nobody_and_says_why() {
+    let (mut rt, calls) = window(Answers {
+        registers: &["peer-does-not-advertise-rootless"],
+        assigns: &[],
+        hired: "hire-rootless-project-head",
+    });
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "Personal");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "the form for the new project", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+    type_text(&mut rt, "Keeps my calendar.");
+    press_hire(&mut rt);
+    until(&mut rt, "the form back with why", |s| {
+        form(s).is_some_and(|form| form.on_form() && form.refused().is_some())
+    });
+    assert_eq!(
+        form(&rt.state).and_then(|form| form.refused()),
+        Some(
+            "Personal wasn't added. One of your computers runs an older CortexKit that \
+             doesn\u{2019}t know projects without a folder. Update CortexKit there, then add \
+             the project. No Fonso was hired."
+        )
+    );
+    assert_eq!(writes(&calls), [Op::ProjectRegister]);
+}
+
+#[test]
+fn a_write_that_fails_in_the_middle_hires_nobody_and_says_what_was_made() {
+    let (mut rt, calls) = window(Answers {
+        registers: &["register-first-project"],
+        assigns: &["assign-name-taken", "create-workspace-with-first-project"],
+        hired: "hire-project-head",
+    });
+    start(&mut rt);
+    type_text(&mut rt, "Garden");
+    key(&mut rt, Key::Enter);
+    from_folder(&mut rt);
+    pick_folder(&mut rt, "/fixture/planting");
+    type_text(&mut rt, "Plans the beds.");
+    press_hire(&mut rt);
+    assert_eq!(
+        writes(&calls),
+        [Op::ProjectRegister, Op::ProjectAssignWorkspace],
+        "a failed write sends no hire"
+    );
+    until(&mut rt, "the form back with why", |s| {
+        form(s).is_some_and(|form| form.on_form())
+    });
+    assert_eq!(
+        form(&rt.state).and_then(|form| form.refused()),
+        Some(
+            "planting was added, but workspace Garden wasn't created. A Fonso's name is \
+             already in use in that workspace. No Fonso was hired."
+        )
+    );
+    crate::gate::take_authorized();
+    // The next press makes only what is left, under the same key, then
+    // hires.
+    press_hire(&mut rt);
+    assert_eq!(
+        writes(&calls),
+        [
+            Op::ProjectRegister,
+            Op::ProjectAssignWorkspace,
+            Op::ProjectAssignWorkspace,
+            Op::CoreAgentHire
+        ]
+    );
+    let assigns = sent(&calls, Op::ProjectAssignWorkspace);
+    assert_eq!(assigns[0], assigns[1], "the same write, under its key");
+    let passed = crate::gate::take_authorized();
+    assert_eq!(passed.len(), 1);
+    assert!(!passed[0].choice.contains("\"method\":\"register\""));
+    until(&mut rt, "the new Fonso's page", |s| {
+        s.windows.first().dialog.is_none() && *s.windows.first().focus == "agent_00000002"
+    });
+}
+
+#[test]
+fn esc_in_the_form_goes_back_to_the_projects_and_keeps_what_was_typed() {
+    let (mut rt, calls) = window(made_and_hired());
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "web");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "beehives-web's form", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+    assert_eq!(
+        step(&rt.state),
+        Some(Step::Hire(
+            Space::Listed {
+                id: "beehives".into(),
+                name: "Beehives".into()
+            },
+            Spot::Project {
+                id: "beehives-web".into(),
+                name: "beehives-web".into()
+            }
+        ))
+    );
+    type_text(&mut rt, "Keeps the site up.");
+
+    // Esc in the form: back to Beehives' projects, as they were searched.
+    key(&mut rt, Key::Escape);
+    assert!(
+        matches!(step(&rt.state), Some(Step::Project(_))),
+        "Esc goes back to the projects, not out of the box"
+    );
+    assert_eq!(typed(&rt.state).as_deref(), Some("web"));
+    // Esc empties the search first, then goes back a step.
+    key(&mut rt, Key::Escape);
+    assert_eq!(typed(&rt.state).as_deref(), Some(""));
+    assert!(matches!(step(&rt.state), Some(Step::Project(_))));
+    key(&mut rt, Key::Escape);
+    assert_eq!(step(&rt.state), Some(Step::Workspace));
+    assert_eq!(typed(&rt.state).as_deref(), Some("Beehives"));
+
+    // Forward again to the same project: the form is as it was left.
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "web");
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        form(&rt.state).map(|form| form.purpose_text()),
+        Some("Keeps the site up.")
+    );
+
+    // Back to the workspaces, where Backspace in the empty search goes back
+    // too: to the command list, as it was searched.
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Backspace);
+    assert_eq!(step(&rt.state), Some(Step::Workspace));
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Backspace);
+    assert!(list(&rt.state).is_some_and(|list| list.flow.is_none()));
+    assert_eq!(typed(&rt.state).as_deref(), Some("New Fonso"));
+    // At the command list Esc empties the search, then closes.
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.windows.first().dialog.is_none());
+    assert!(writes(&calls).is_empty(), "going back makes nothing");
+}
+
+/// The New menu's Alfonso… opens the workspace step with nothing typed
+/// over a window with no command list open, and the step is the command
+/// list's own: its workspaces, Esc back to an empty command list. The
+/// window's rail list stays as the person set it.
+#[test]
+fn the_workspace_step_opens_with_nothing_typed_with_no_command_list_open() {
+    let (mut rt, calls) = window(made_and_hired());
+    let chosen = alfonso_core::panes::rail::RailList {
+        sort: alfonso_core::panes::rail::Sort::Name,
+        choices: vec![alfonso_core::panes::rail::Choice::Workspace(
+            "beehives".into(),
+        )],
+    };
+    rt.update(|s, _| *s.windows.first_mut().rail_list = chosen.clone());
+    assert!(rt.state.windows.first().dialog.is_none());
+    rt.update(|s, tx| super::begin(s, "", tx));
+    settle(&mut rt, 3);
+    assert_eq!(step(&rt.state), Some(Step::Workspace));
+    assert_eq!(typed(&rt.state).as_deref(), Some(""));
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    assert!(
+        matches!(step(&rt.state), Some(Step::Project(Space::Listed { id, .. })) if id == "beehives")
+    );
+    key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    assert_eq!(step(&rt.state), Some(Step::Workspace));
+    assert_eq!(typed(&rt.state).as_deref(), Some(""));
+    key(&mut rt, Key::Escape);
+    assert!(list(&rt.state).is_some_and(|list| list.flow.is_none()));
+    assert_eq!(typed(&rt.state).as_deref(), Some(""));
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.windows.first().dialog.is_none());
+    assert_eq!(*rt.state.windows.first().rail_list, chosen);
+    assert!(writes(&calls).is_empty());
+}
+
+#[test]
+fn a_window_drawn_for_a_picture_opens_no_picker_and_makes_nothing() {
+    let (mut rt, calls) = window(made_and_hired());
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    start(&mut rt);
+    type_text(&mut rt, "Garden");
+    key(&mut rt, Key::Enter);
+    from_folder(&mut rt);
+    assert!(
+        rt.resolve_file_dialog(Some(std::path::PathBuf::from("/fixture/planting")))
+            .is_err(),
+        "no picker opened"
+    );
+    // A form whose reads answered, in a window that then only looks: its
+    // Hire passes nothing.
+    let (mut rt, calls_b) = window(made_and_hired());
+    start(&mut rt);
+    type_text(&mut rt, "Beehives");
+    key(&mut rt, Key::Enter);
+    type_text(&mut rt, "web");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "beehives-web's form", |s| {
+        form(s).is_some_and(|form| form.ready())
+    });
+    type_text(&mut rt, "Keeps the site up.");
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    press_hire(&mut rt);
+    assert!(writes(&calls).is_empty() && writes(&calls_b).is_empty());
+}
+
+/// The step's content as drawn: how opaque it is, and how far it stands
+/// from where layout puts it.
+fn step_drawn(rt: &Runtime<App>) -> (f32, f32) {
+    let changes = step_changes(&rt.state);
+    let element = rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element.key.as_deref() == Some(&format!("new-alfonso-step-{changes}"))
+                && !element.exiting
+        })
+        .expect("the step is drawn");
+    (element.opacity, element.rect[0] - element.target[0])
+}
+
+fn step_changes(s: &App) -> u64 {
+    list(s)
+        .and_then(|list| list.flow.as_deref())
+        .or_else(|| form(s).and_then(|form| form.steps()))
+        .map(|flow| flow.rules.changes())
+        .expect("the steps")
+}
+
+#[test]
+fn each_step_slides_in_and_lands_at_once_under_reduced_motion() {
+    let (mut rt, _) = window(made_and_hired());
+    rt.update(|s, _| crate::panes::commands::open(s, FIRST));
+    settle(&mut rt, 3);
+    type_text(&mut rt, "New Fonso");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(1. / 60.);
+    let (opacity, offset) = step_drawn(&rt);
+    assert!(
+        opacity < 1. && offset > 0.,
+        "the step comes in from the right, fading in: {opacity} {offset}"
+    );
+    settle(&mut rt, 30);
+    assert_eq!(step_drawn(&rt), (1., 0.), "and lands");
+    // Going back comes in from the left.
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.frame(1. / 60.);
+    // The command list it went back to comes in from the left.
+    let back = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("new-alfonso-step-list") && !element.exiting)
+        .expect("the command list is drawn");
+    assert!(back.rect[0] < back.target[0], "{:?}", back.rect);
+
+    let (mut rt, _) = window(made_and_hired());
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| crate::panes::commands::open(s, FIRST));
+    settle(&mut rt, 3);
+    type_text(&mut rt, "New Fonso");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(step_drawn(&rt), (1., 0.), "with less motion, at once");
+}

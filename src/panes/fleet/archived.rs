@@ -1,0 +1,665 @@
+//! Quiet, selectable archive cards in the Fleet place.
+
+use std::{cell::Cell, rc::Rc};
+
+use alfonso_core::panes::archive::{self as rules, ComputerFiles};
+use alfonso_core::wire::archive::{self as wire, LockReason};
+use rune::{
+    Cursor, El, FileDialogOptions, Key, KeyEvent, Mods, Phase, PhysicalInput, Tx, col, row, text,
+};
+
+use crate::dialog::{Weight, foot_action};
+use crate::source::{archive, archive_fleet as source};
+use crate::state::{App, InWindow, Which};
+use crate::ui::scale::{S6, S8, S10, S12, TEXT};
+use crate::ui::{REGULAR, SEMIBOLD, accent, avatar};
+
+const HERE: &str = "local";
+
+pub(super) struct DeleteVisibility {
+    file: String,
+    visible: Rc<Cell<bool>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Card {
+    id: String,
+    agent: Option<String>,
+    name: Option<String>,
+    subtitle: String,
+    here: bool,
+}
+
+pub(crate) fn date(s: &App, created_at: i64, long: bool) -> String {
+    s.zone().at(created_at).map_or_else(
+        || "—".into(),
+        |date| {
+            date.format(if long { "%-d %B %Y" } else { "%-d %B" })
+                .to_string()
+        },
+    )
+}
+
+/// The archive cards the window's Fleet shows. With a filter on the rail,
+/// a card shows only while its Alfonso is in the fleet and the filter
+/// admits it: a file nothing ties to a listed Alfonso shows with every
+/// workspace alone.
+pub(super) fn cards(s: &App, which: impl Which) -> Vec<Card> {
+    let list = &s.windows.get(which).rail_list;
+    let computers = [ComputerFiles {
+        computer: HERE,
+        listing: s.data.archive_fleet.listing.as_ref(),
+    }];
+    let rows = rules::archived_group(
+        s.model
+            .agents
+            .iter()
+            .filter_map(|agent| agent.place.as_ref()),
+        &computers,
+        false,
+    );
+    rows.into_iter()
+        .filter_map(|item| {
+            let agent = item.location.and_then(|place| s.agent(&place.agent_id));
+            if !list.is_all() && !agent.is_some_and(|agent| list.admits(agent)) {
+                return None;
+            }
+            let file = item.file_here(HERE);
+            let label = file
+                .filter(|file| !file.locked)
+                .and_then(|file| file.label.as_ref());
+            let source = if let Some(place) = item.location {
+                place.archived_on_name.as_deref()
+            } else {
+                label.map(|label| label.computer_name.as_str())
+            };
+            let when = file.map(|file| date(s, file.created_at, false));
+            Some(Card {
+                id: item.archive_id.into(),
+                agent: agent.map(|agent| agent.id.clone()),
+                name: agent
+                    .map(|agent| agent.name.clone())
+                    .or_else(|| label.map(|label| label.name.clone())),
+                subtitle: rules::archive_age(when.as_deref(), source),
+                here: file.is_some(),
+            })
+        })
+        .collect()
+}
+
+fn card_key(pane: u64, file: &str) -> String {
+    format!("fleet-{pane}-archive-{file}")
+}
+
+fn row_key(pane: u64, file: &str) -> String {
+    format!("{pane}-archive-row-{file}")
+}
+pub(crate) fn delete_key(pane: u64, file: &str) -> String {
+    format!("fleet-{pane}-delete-{file}")
+}
+
+fn picked(s: &App, which: impl Which, pane: u64, file: &str) -> bool {
+    s.windows
+        .get(which)
+        .panes
+        .fleet
+        .archived
+        .get(&pane)
+        .is_some_and(|held| held == file)
+}
+
+fn select(s: &mut App, pane: u64, file: &str, tx: &mut Tx) {
+    if !picked(s, tx.window_key(), pane, file) {
+        let own = &mut s.windows.get_mut(tx.window_key()).panes.fleet;
+        own.archived.insert(pane, file.into());
+        tx.instant();
+    }
+}
+
+/// Picks archived recording `file` in pane `pane` of the one window a
+/// scene opens.
+pub(crate) fn pick_recording(s: &mut App, pane: u64, file: &str) {
+    let own = &mut s.windows.scene_mut().panes.fleet;
+    own.archived.insert(pane, file.into());
+}
+
+pub(super) fn key(s: &mut App, pane: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(focus) = tx.focused() else {
+        return false;
+    };
+    let prefix = format!("fleet-{pane}-archive-");
+    let file = focus.strip_prefix(&prefix);
+    let from_pane = focus == crate::holder::pane_key(pane);
+    if !(file.is_some() || from_pane && ev.key == Key::End) {
+        return false;
+    }
+    let by = match &ev.key {
+        Key::Up | Key::Left => -1,
+        Key::Down | Key::Right => 1,
+        Key::Text(letter) if letter == "k" || letter == "h" => -1,
+        Key::Text(letter) if letter == "j" || letter == "l" => 1,
+        Key::Home => isize::MIN,
+        Key::End => isize::MAX,
+        _ => return false,
+    };
+    let cards = cards(s, tx.window_key());
+    if cards.is_empty() {
+        return false;
+    }
+    let at = file
+        .and_then(|file| cards.iter().position(|row| row.id == file))
+        .unwrap_or(0);
+    let next = at.saturating_add_signed(by).min(cards.len() - 1);
+    let key = card_key(pane, &cards[next].id);
+    let columns = s
+        .windows
+        .get(tx.window_key())
+        .panes
+        .fleet
+        .archived_columns
+        .borrow()
+        .get(&pane)
+        .copied()
+        .unwrap_or(1);
+    select(s, pane, &cards[next].id, tx);
+    tx.scroll_into_view(row_key(pane, &cards[next / columns * columns].id));
+    crate::ui::focus_when_shown(tx, key);
+    true
+}
+
+/// The room the heading and the line about files that couldn't be read take
+/// under the fleet's cards, where no archive card stands with them.
+pub(super) const UNREAD_HEIGHT: f32 = super::rules::GRID_PAD + 16. + S8 + UNREAD_LINE;
+const UNREAD_LINE: f32 = 28.;
+
+/// The heading over the archive cards, with how many there are.
+fn heading(s: &InWindow, count: usize) -> El {
+    row()
+        .gap(S8)
+        .center_y()
+        .child(super::line(rules::ARCHIVED, 12., SEMIBOLD, s.palette.ink_2))
+        .children(
+            (count > 0).then(|| super::line(count.to_string(), 12., REGULAR, s.palette.ink_3)),
+        )
+}
+
+/// Says that the archive files here couldn't be read, with Try again.
+fn unread_line(s: &InWindow, pane: u64) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .h(UNREAD_LINE)
+        .gap(S8)
+        .center_y()
+        .child(
+            text(rules::ARCHIVE_UNREAD)
+                .font(TEXT)
+                .color(s.palette.ink_3)
+                .role("status")
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            crate::ui::action::compact(s, rules::TRY_AGAIN, None, true, |s, _| {
+                source::try_list_again(s);
+            })
+            .key(format!("fleet-{pane}-archive-again")),
+        )
+}
+
+pub(super) fn group(
+    s: &InWindow,
+    pane: u64,
+    w: f32,
+    cards: Vec<Card>,
+    follows: bool,
+    unread: bool,
+) -> Option<El> {
+    let window = s.id();
+    if cards.is_empty() {
+        return unread.then(|| {
+            col()
+                .w_full()
+                .pt(if follows { super::rules::GRID_PAD } else { 0. })
+                .gap(S8)
+                .child(heading(s, 0))
+                .child(unread_line(s, pane))
+        });
+    }
+    let columns = if w >= 680. { 2 } else { 1 };
+    let own = &s.window().panes.fleet;
+    if own.archived_columns.borrow().get(&pane) != Some(&columns) {
+        own.archived_columns.borrow_mut().insert(pane, columns);
+    }
+    let pad = super::rules::GRID_PAD;
+    let gap = super::rules::GRID_GAP;
+    let cw = ((w - pad * 2. - gap * (columns - 1) as f32) / columns as f32).max(0.);
+    let ch = if cards
+        .iter()
+        .any(|card| card.here && picked(s, window, pane, &card.id))
+    {
+        if cw >= 320. { 224. } else { 284. }
+    } else {
+        112.
+    };
+    let count = cards.len();
+    let order = Rc::new(cards);
+    let keys = order.clone();
+    Some(
+        col()
+            .w_full()
+            .pt(if follows { pad } else { 0. })
+            .gap(S8)
+            .child(heading(s, count))
+            .children(unread.then(|| unread_line(s, pane)))
+            .child(
+                col()
+                    .key(format!("fleet-{pane}-archive-rows"))
+                    .role("list")
+                    .label(rules::ARCHIVED)
+                    .w_full()
+                    .growth(rune::GrowthSpec::default())
+                    .virtual_rows(
+                        count.div_ceil(columns),
+                        ch + gap,
+                        move |_: &App, r| row_key(pane, &keys[r * columns].id).into(),
+                        move |s: &App, r| {
+                            // Rune builds the rows in sight later, handing each the app.
+                            let s = &InWindow::new(s, window);
+                            let start = r * columns;
+                            row().role("listitem").w_full().gap(gap).pb(gap).children(
+                                order[start..(start + columns).min(count)]
+                                    .iter()
+                                    .map(|card| draw(s, pane, card, cw, ch)),
+                            )
+                        },
+                    )
+                    .virtual_overscan(0., 0.),
+            ),
+    )
+}
+
+fn draw(s: &InWindow, pane: u64, card: &Card, w: f32, h: f32) -> El {
+    let p = &s.palette;
+    let id = &card.id;
+    let reached = picked(s, s.id(), pane, id);
+    let name = card.name.as_deref().unwrap_or(rules::FILE);
+    let mut tile = col()
+        .size(w, h)
+        .min_w(0.)
+        .shrink()
+        .padding(S12)
+        .gap(S6)
+        .radius(12.)
+        .fill(p.sheet)
+        .border(
+            1.,
+            if reached {
+                accent(None, p).color()
+            } else {
+                p.rule
+            },
+        )
+        .border_layout();
+    let header = row()
+        .key(card_key(pane, id))
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .center_y()
+        .w_full()
+        .min_w(0.)
+        .shrink()
+        .gap(S10)
+        .cursor(Cursor::Pointer)
+        .children(
+            card.agent
+                .as_deref()
+                .and_then(|id| s.agent(id))
+                .map(|agent| avatar(s, agent, 30.).a11y_hidden()),
+        )
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .child(super::line(name, 14., SEMIBOLD, p.ink).truncate())
+                .child(super::line(&card.subtitle, 12., REGULAR, p.ink_3).truncate()),
+        )
+        .on_press({
+            let id = id.clone();
+            move |s: &mut App, tx: &mut Tx| select(s, pane, &id, tx)
+        });
+    tile = tile.child(header);
+    let file = card.here.then(|| source::local_file(s, id)).flatten();
+    let location = match (file, s.data.this_computer.as_deref()) {
+        (Some(file), _) if card.name.is_none() && file.locked => {
+            Some(rules::locked_row_words(file.reason.unwrap_or(LockReason::Password)).to_owned())
+        }
+        (Some(_), Some(computer)) => Some(rules::file_location(computer)),
+        (Some(_), None) => None,
+        (None, _) if s.data.archive_fleet.listing.is_some() => {
+            Some(rules::BRING_BACK_WHERE_FILE_IS.into())
+        }
+        _ => None,
+    };
+    if let Some(location) = location {
+        tile = tile.child(words(s, location, p.ink_2));
+    }
+    if let Some(file) = file.filter(|_| reached) {
+        tile = tile.child(actions(s, pane, id, card.agent.as_deref(), w));
+        if rules::delete_hold(file).is_some() {
+            let warning = if file.locked || card.name.is_none() {
+                rules::DELETE_UNNAMED_WARNING.into()
+            } else {
+                rules::delete_warning(name)
+            };
+            tile = tile.child(words(s, warning, p.ink_2));
+        }
+        tile = tile.child(delete_button(s, pane, file));
+        if let Some(source::Write::Failed(error)) = s.data.archive_fleet.deletes.get(id) {
+            let line = match error {
+                wire::Error::Refused(r) if r.code == "archive_in_use" => rules::FILE_IN_USE,
+                _ => rules::REFUSED,
+            };
+            tile = tile.child(words(s, line, p.danger).role("status"));
+        } else if let Some(copy) = s.data.archive_fleet.copies.get(id) {
+            let line = match copy {
+                archive::Copy::Idle => None,
+                archive::Copy::Saving { percent, .. } => Some(rules::saving_copy(*percent)),
+                archive::Copy::Saved(path) => {
+                    Some(rules::copy_saved_to(&path.display().to_string()))
+                }
+                archive::Copy::Failed(_) => Some(rules::COPY_FAILED.into()),
+                archive::Copy::PickerFailed(words) => Some((*words).into()),
+            };
+            if let Some(line) = line {
+                let ink = if matches!(copy, archive::Copy::PickerFailed(_)) {
+                    p.danger
+                } else {
+                    p.ink_2
+                };
+                tile = tile.child(words(s, line, ink).role("status"));
+            }
+        }
+    }
+    tile
+}
+
+fn words(_s: &App, line: impl AsRef<str>, ink: rune::Color) -> El {
+    text(line.as_ref())
+        .font(rune::TextStyle::new(12., REGULAR).lh(12. * crate::panes::LINE_HEIGHT))
+        .color(ink)
+        .min_w(0.)
+        .max_lines(2)
+}
+
+fn actions(s: &App, pane: u64, file: &str, agent: Option<&str>, width: f32) -> El {
+    let bring_key = format!("fleet-{pane}-bring-{file}");
+    let save_key = format!("fleet-{pane}-save-{file}");
+    let id = file.to_owned();
+    let bring = foot_action(s, "fleet-archive-bring", rules::BRING_BACK, Weight::Primary)
+        .into_control()
+        .key(bring_key)
+        .focusable(true)
+        .min_w(0.)
+        .shrink()
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if picked(s, tx.window_key(), pane, &id) {
+                crate::dialog::restore::open_card(s, &id, tx);
+            }
+        });
+    let id = file.to_owned();
+    let saving = matches!(
+        s.data.archive_fleet.copies.get(file),
+        Some(archive::Copy::Saving { .. })
+    );
+    let save_label = if saving {
+        rules::CANCEL
+    } else {
+        rules::SAVE_COPY
+    };
+    let save = foot_action(s, "fleet-archive-save", save_label, Weight::Plain)
+        .into_control()
+        .key(save_key)
+        .focusable(true)
+        .min_w(0.)
+        .shrink()
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if saving && picked(s, tx.window_key(), pane, &id) {
+                archive::cancel_card_copy(s, &id);
+                tx.instant();
+            } else if !saving {
+                choose_copy(s, pane, &id, tx);
+            }
+        });
+    let retire = agent.map(|agent| {
+        let agent = agent.to_owned();
+        let file = file.to_owned();
+        foot_action(s, "fleet-archive-retire", rules::RETIRE, Weight::Plain)
+            .into_control()
+            .key(format!("fleet-{pane}-retire-{file}"))
+            .focusable(true)
+            .min_w(0.)
+            .shrink()
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if picked(s, tx.window_key(), pane, &file)
+                    && source::local_file(s, &file).is_some()
+                    && s.agent(&agent)
+                        .and_then(|agent| agent.place.as_ref())
+                        .is_some_and(|place| {
+                            place.is_archived() && place.archive_id.as_deref() == Some(&file)
+                        })
+                {
+                    crate::dialog::details::open_agent_retirement(s, &agent, tx);
+                }
+            })
+    });
+    if width >= 320. {
+        row().center_y()
+    } else {
+        col()
+    }
+    .w_full()
+    .min_w(0.)
+    .gap(S6)
+    .children([bring, save])
+    .children(retire)
+}
+
+fn choose_copy(s: &mut App, pane: u64, file: &str, tx: &mut Tx) {
+    if !picked(s, tx.window_key(), pane, file)
+        || source::local_file(s, file).is_none()
+        || matches!(
+            s.data.archive_fleet.copies.get(file),
+            Some(archive::Copy::Saving { .. })
+        )
+        || !s.allows("fleet-archive-save", &wire::save_copy_operation(file), tx)
+    {
+        return;
+    }
+    let view = s.view_of(tx.window_key()).id.clone();
+    let file = file.to_owned();
+    if matches!(
+        s.data.archive_fleet.copies.get(&file),
+        Some(archive::Copy::PickerFailed(_))
+    ) {
+        s.data.archive_fleet.copies.remove(&file);
+    }
+    tx.save_file(
+        FileDialogOptions {
+            title: rules::SAVE_COPY.into(),
+            ..Default::default()
+        },
+        move |s: &mut App, answer, tx| {
+            use crate::ui::file_dialog::{Kind, answer as picked_file};
+            let answer = picked_file(answer, Kind::Save, "archived Fonsos: save window");
+            if s.view_of(tx.window_key()).id == view
+                && picked(s, tx.window_key(), pane, &file)
+                && s.shown_panes(tx.window_key())
+                    .contains(&(pane, crate::views::Component::Fleet))
+            {
+                match answer {
+                    Ok(Some(path)) => archive::copy_from_card(s, file, path, tx),
+                    Ok(None) => {}
+                    Err(words) => {
+                        s.data
+                            .archive_fleet
+                            .copies
+                            .insert(file, archive::Copy::PickerFailed(words));
+                    }
+                }
+            }
+        },
+    );
+}
+
+pub(crate) fn delete_hold(
+    s: &App,
+    which: impl Which,
+    pane: u64,
+    file: &str,
+) -> Option<std::time::Duration> {
+    if !s
+        .windows
+        .get(which)
+        .panes
+        .fleet
+        .delete_visible
+        .borrow()
+        .get(&pane)
+        .is_some_and(|seen| seen.file == file && seen.visible.get())
+    {
+        return None;
+    }
+    rules::delete_hold(deletable(s, which, pane, file)?)
+}
+
+fn deletable<'a>(s: &'a App, which: impl Which, pane: u64, file: &str) -> Option<&'a wire::File> {
+    if !picked(s, which, pane, file)
+        || matches!(
+            s.data.archive_fleet.deletes.get(file),
+            Some(source::Write::Sending)
+        )
+        || matches!(
+            s.data.archive_fleet.copies.get(file),
+            Some(archive::Copy::Saving { .. })
+        )
+    {
+        return None;
+    }
+    source::local_file(s, file)
+}
+
+fn held_input(key: &Key) -> Option<&'static str> {
+    match key {
+        Key::Enter => Some("Enter"),
+        Key::Text(letter) if letter == " " => Some("Space"),
+        _ => None,
+    }
+}
+
+fn delete_button(s: &InWindow, pane: u64, file: &wire::File) -> El {
+    let window = s.id();
+    use alfonso_core::gate::Press;
+    let key = delete_key(pane, &file.archive_id);
+    let id = file.archive_id.clone();
+    let enabled = deletable(s, window, pane, &id).is_some();
+    let button = foot_action(
+        s,
+        "fleet-archive-delete",
+        rules::DELETE_FILE,
+        Weight::PlainDanger,
+    )
+    .into_control()
+    .key(&key)
+    .min_w(0.)
+    .shrink()
+    .focusable(enabled)
+    .disabled(!enabled);
+    if rules::delete_hold(file).is_none() {
+        return button.on_press(move |s: &mut App, tx: &mut Tx| {
+            if deletable(s, tx.window_key(), pane, &id)
+                .is_some_and(|file| rules::delete_hold(file).is_none())
+                && s.allows(&key, &wire::delete_operation(&id), tx)
+            {
+                source::delete(s, id.clone());
+                tx.instant();
+            }
+        });
+    }
+    let progress =
+        s.windows.get(window).holds.progress(&key).or_else(|| {
+            (s.data.archive_fleet.delete_preview.as_ref() == Some(&id)).then_some(0.55)
+        });
+    let visible = {
+        let mut drawn = s.window().panes.fleet.delete_visible.borrow_mut();
+        let seen = drawn.entry(pane).or_insert_with(|| DeleteVisibility {
+            file: id.clone(),
+            visible: Rc::new(Cell::new(false)),
+        });
+        if seen.file != id {
+            *seen = DeleteVisibility {
+                file: id.clone(),
+                visible: Rc::new(Cell::new(false)),
+            };
+        }
+        Rc::clone(&seen.visible)
+    };
+    let drag_id = id.clone();
+    button
+        .clip_rounded(6.)
+        .on_visible_any(move |on, tx| {
+            if visible.get() != on {
+                visible.set(on);
+            }
+            tx.live_only();
+        })
+        .children(progress.map(|progress| {
+            row()
+                .absolute(0., 0.)
+                .w_full()
+                .h_full()
+                .a11y_hidden()
+                .children([
+                    rune::el()
+                        .grow(progress.max(0.001))
+                        .h_full()
+                        .fill(s.palette.danger.alpha(0.22)),
+                    rune::el().grow((1. - progress).max(0.001)).h_full(),
+                ])
+        }))
+        .on_drag(move |s: &mut App, drag, tx| match drag.phase {
+            Phase::Down => s.begin_archive_delete(
+                pane,
+                &drag_id,
+                None,
+                Press::of_pointer(false, drag.clicks as usize),
+                tx,
+            ),
+            Phase::Up => {
+                s.release_archive_delete(None, tx);
+            }
+            Phase::Move => {}
+        })
+        .on_key(move |s: &mut App, ev, tx| {
+            let Some(input) = held_input(&ev.key) else {
+                return false;
+            };
+            if ev.mods == Mods::default() && !tx.key_repeat() {
+                let press = s.key_press(tx);
+                s.begin_archive_delete(pane, &id, Some(input.to_owned()), press, tx);
+            }
+            true
+        })
+        .on_key_up(move |s: &mut App, ev, tx| {
+            held_input(&ev.key).is_some_and(|key| s.release_archive_delete(Some(key), tx))
+        })
+        .on_physical_input(move |s: &mut App, input, tx| {
+            if matches!(input, PhysicalInput::FocusLost) {
+                s.reset_focus_lost(tx);
+            }
+            false
+        })
+}

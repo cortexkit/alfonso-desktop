@@ -1,0 +1,874 @@
+//! A change someone made in a module's settings file outside this app, as
+//! Settings shows it: the note on the module's page with its Review…, the
+//! line under each setting the change touches, and the review dialog with
+//! Undo the changes and Approve. The words and what each press authorizes
+//! are core's (`alfonso_core::panes::settings::file_change`); the reads and
+//! writes are the source's (`source::settings_waiting`).
+
+use std::collections::BTreeSet;
+
+use alfonso_core::panes::computer_check;
+use alfonso_core::panes::settings::file_change::{self as rules, Act, Group, Reason, ReviewView};
+use alfonso_core::panes::settings::{Page, module_row, module_title, words as settings_words};
+use rune::{Color, Cursor, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, row, text};
+
+use super::{fields, line};
+use crate::dialog::{
+    BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Hint, Weight, foot_action, frame_text,
+    head_tile, line_width,
+};
+use crate::icons;
+use crate::palette::Palette;
+use crate::shown::Shown;
+use crate::source::settings_waiting;
+use crate::state::{App, InWindow, Which};
+use crate::ui::scale::{self, RADIUS_CARD, S2, S4, S6, S8, S10, S12, S16};
+use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon};
+
+/// The dialog's Approve button.
+pub(crate) const APPROVE: &str = "settings-change-approve";
+/// The dialog's Undo the changes button.
+pub(crate) const UNDO: &str = "settings-change-undo";
+/// The dialog's Review again button.
+pub(crate) const REVIEW_AGAIN: &str = "settings-change-review-again";
+/// The note's Review… button on a module's page.
+pub(crate) const REVIEW: &str = "settings-change-review";
+/// The line in the foot while Approve waits for the computer's check.
+pub(crate) const WAITING: &str = "settings-change-waiting";
+/// The line over a list that grew while it was open.
+pub(crate) const CAME_IN: &str = "settings-change-came-in";
+/// The dialog's width.
+const WIDTH: f32 = 640.;
+/// What the head keeps beside its title: the mark, the close button and the
+/// room around them.
+const BESIDE_TITLE: f32 = 110.;
+/// The creature beside the title, as large as the mark it stands in for.
+const CREATURE: f32 = 32.;
+/// The room at each side of the body.
+const GUTTER: f32 = 18.;
+
+/// Approve's keys: Command and Return on macOS, Control and Enter elsewhere.
+const APPROVE_KEYS: &[&str] = if cfg!(target_os = "macos") {
+    &["\u{2318}", "Return"]
+} else {
+    &["Ctrl", "Enter"]
+};
+
+/// Opens the review over the window, on the change as it was last read.
+pub(crate) fn open(s: &mut App, tx: &mut Tx) {
+    show(s, None, tx);
+}
+
+/// [`open`], from the button `opener`, which has the keyboard again once the
+/// review closes.
+pub(crate) fn open_from(s: &mut App, opener: String, tx: &mut Tx) {
+    show(s, Some(opener), tx);
+}
+
+/// The button window `which`'s review was opened from.
+pub(crate) fn opener(s: &App, which: impl Which) -> Option<String> {
+    s.windows.get(which).panes.settings.change_opener.clone()
+}
+
+fn show(s: &mut App, opener: Option<String>, tx: &mut Tx) {
+    if s.windows.get(tx.window_key()).dialog.is_some() {
+        return;
+    }
+    let own = &mut s.windows.get_mut(tx.window_key()).panes.settings;
+    own.change_opener = opener;
+    own.whole_reasons.clear();
+    Shown::apply(&mut s.data.settings_waiting, |inbox| {
+        inbox.waiting.open_review();
+        true
+    });
+    s.open_dialog(tx.window_key(), Dialog::SettingsChange);
+    crate::ui::focus(tx, crate::dialog::SURFACE);
+    tx.instant();
+    s.wake_for_poll();
+}
+
+/// Opens Settings on the first module the waiting change touches, with the
+/// review over it, as the title bar's Approvals list's row does.
+pub(crate) fn open_in_settings(s: &mut App, tx: &mut Tx) {
+    let Some(module) = s
+        .data
+        .settings_waiting
+        .waiting
+        .modules_in_order()
+        .into_iter()
+        .next()
+    else {
+        return;
+    };
+    super::open(s, Page::Module(module), tx);
+    open(s, tx);
+}
+
+/// The dialog was closed: by Esc, its close button or a press outside.
+/// A write already sent goes on.
+pub(crate) fn leave(s: &mut App) {
+    Shown::apply(&mut s.data.settings_waiting, |inbox| {
+        inbox.waiting.close_review()
+    });
+}
+
+fn press(act: Act, control: &'static str) -> impl Fn(&mut App, &mut Tx) + Clone + 'static {
+    move |s: &mut App, tx: &mut Tx| settings_waiting::press(s, act, control, tx)
+}
+
+fn review_again(s: &mut App, tx: &mut Tx) {
+    let mut changed = false;
+    Shown::apply(&mut s.data.settings_waiting, |inbox| {
+        changed = inbox.waiting.review_again();
+        changed
+    });
+    if changed {
+        settings_waiting::recheck(s);
+        crate::ui::focus(tx, crate::dialog::SURFACE);
+        tx.instant();
+    }
+}
+
+/// Command and Return (Control and Enter elsewhere) is Approve from
+/// anywhere in the dialog; Return is Review again while the review offers
+/// it.
+pub(crate) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !matches!(
+        s.windows.get(tx.window_key()).dialog.as_ref(),
+        Some(Dialog::SettingsChange)
+    ) || ev.key != Key::Enter
+        || ev.mods.alt
+        || ev.mods.shift
+    {
+        return false;
+    }
+    if ev.mods.cmd {
+        if !tx.key_repeat() {
+            settings_waiting::press(s, Act::Approve, APPROVE, tx);
+        }
+        return true;
+    }
+    // While the review offers only Review again, Return is that, wherever
+    // the keyboard is in the dialog: the button that had it may have gone
+    // with the refused write. The close button keeps its own Return.
+    if ev.mods == Mods::default()
+        && tx.focused() != Some(crate::dialog::CLOSE_BUTTON)
+        && view(s).is_some_and(|view| view.review_again)
+    {
+        if !tx.key_repeat() {
+            review_again(s, tx);
+        }
+        return true;
+    }
+    false
+}
+
+fn view(s: &App) -> Option<ReviewView> {
+    s.data
+        .settings_waiting
+        .waiting
+        .review(&s.data.settings, &s.data.module_names, &|project| {
+            super::project_name(s, project)
+        })
+}
+
+fn words(value: impl Into<String>, size: f32, ink: Color) -> El {
+    text(value.into())
+        .font(TextStyle::new(size, REGULAR).lh(size * crate::panes::LINE_HEIGHT))
+        .color(ink)
+        .min_w(0.)
+        .wrap_anywhere()
+}
+
+pub(crate) fn draw(s: &InWindow) -> Frame {
+    let p = &s.palette;
+    let view = view(s);
+    let title = view
+        .as_ref()
+        .map_or(rules::ROW_KIND, |view| view.title.as_str())
+        .to_owned();
+    let title_width = rune::text::measure(&title, &[], scale::TITLE, None).0;
+    let mut head = Head::new(s, title.as_str())
+        .wrap_title()
+        .title_on_two_lines(title_width > WIDTH - BESIDE_TITLE);
+    let creature = view
+        .as_ref()
+        .and_then(|view| s.model.agent(view.agent.as_deref()?));
+    head.tile = Some(match creature {
+        Some(agent) => crate::ui::avatar(s, agent, CREATURE).a11y_hidden(),
+        None => head_tile(
+            crate::icons::module_icon(Some("file-pen-line")),
+            p.ask_wash,
+            p.ask_ink,
+        ),
+    });
+    head.subtitle = view.as_ref().and_then(|view| view.about).map(str::to_owned);
+    head.fill = Some(p.raised);
+    let Some(view) = view else {
+        // The review just closed; the window's poll closes the dialog.
+        let mut foot = Foot::new([]);
+        foot.fill = Some(p.raised);
+        return frame(p, &title, head, el(), foot);
+    };
+    let body = col()
+        .key("settings-change-body")
+        .w_full()
+        .min_w(0.)
+        .px(GUTTER)
+        .pt(S16)
+        .pb(S16)
+        .gap(S16)
+        .children(
+            view.reasons
+                .iter()
+                .enumerate()
+                .map(|(at, reason)| self::reason(s, at, reason)),
+        )
+        .children(
+            view.came_in
+                .as_deref()
+                .map(|line| super::approval_review::marked(CAME_IN, line, p.ask_ink, p.ink)),
+        )
+        .children(
+            view.notice
+                .as_deref()
+                .map(|notice| words(notice, 12.5, p.ink_3).key("settings-change-notice")),
+        )
+        .children(view.groups.iter().map(|group| group_card(s, group)))
+        .children(view.untold.map(|why| words(why, 12., p.ink_3)))
+        .children(view.failures.iter().map(|why| failure(why, p)));
+    let foot = foot(s, &view);
+    frame(p, &title, head, body, foot)
+}
+
+/// Why a Fonso made its changes, cut after a few lines until the person asks
+/// for the whole of it.
+fn reason(s: &InWindow, at: usize, reason: &Reason) -> El {
+    let p = &s.palette;
+    let whole = s.window().panes.settings.whole_reasons.contains(&at);
+    let window = s.window().placed.map_or(WIDTH, |[_, _, width, _]| width);
+    let room = WIDTH.min(window - 2. * crate::dialog::MARGIN) - 2. * (GUTTER + S12);
+    let height = rune::text::measure_with(
+        &reason.words,
+        &[],
+        scale::BODY,
+        Some(room.max(1.)),
+        rune::text::RichLayoutOptions::new().wrap_anywhere(),
+    )
+    .1;
+    let line = scale::BODY.line_height;
+    let cut = !whole && height > (rules::REASON_LINES as f32 + 0.5) * line;
+    let said = text(reason.words.clone())
+        .font(scale::BODY)
+        .color(p.ink)
+        .min_w(0.)
+        .wrap_anywhere();
+    col()
+        .key(format!("settings-change-reason-{at}"))
+        .role("group")
+        .label(reason.heading.clone())
+        .w_full()
+        .min_w(0.)
+        .gap(S4)
+        .padding(S12)
+        .radius(RADIUS_CARD)
+        .fill(p.sheet_2)
+        .child(
+            text(reason.heading.clone())
+                .font(scale::ACTION_LABEL)
+                .color(p.ink_2)
+                .min_w(0.)
+                .wrap_anywhere(),
+        )
+        .child(if cut {
+            said.max_lines(rules::REASON_LINES)
+        } else {
+            said
+        })
+        .children(cut.then(|| {
+            fields::activate(
+                row()
+                    .self_start()
+                    .role("button")
+                    .label(rules::SHOW_ALL)
+                    .focusable(true)
+                    .tab_index(BODY_TAB)
+                    .cursor(Cursor::Pointer)
+                    .child(
+                        text(rules::SHOW_ALL)
+                            .font(scale::ACTION_LABEL)
+                            .color(p.ink)
+                            .selectable(false),
+                    ),
+                format!("settings-change-reason-{at}-all"),
+                move |s: &mut App, tx| {
+                    let window = tx.window_key();
+                    let own = &mut s.windows.get_mut(window).panes.settings;
+                    own.whole_reasons.insert(at);
+                    // The button goes with the press.
+                    crate::ui::focus(tx, crate::dialog::SURFACE);
+                },
+            )
+        }))
+}
+
+fn frame(p: &Palette, title: &str, head: Head, body: El, foot: Foot) -> Frame {
+    Frame {
+        width: WIDTH,
+        label: title.to_owned(),
+        ground: Ground::Flat(p.paper),
+        focus_surface: true,
+        scroll: true,
+        head,
+        body,
+        foot,
+    }
+}
+
+/// A line saying why a write did nothing, in the danger colour.
+fn failure(why: &str, p: &Palette) -> El {
+    row()
+        .key("settings-change-failed")
+        .w_full()
+        .min_w(0.)
+        .gap(S6)
+        .items_start()
+        .child(
+            row()
+                .pt(1.)
+                .child(icon(&icons::CIRCLE_ALERT, 14., p.danger).a11y_hidden()),
+        )
+        .child(words(why, 12.5, p.danger).label(why).grow(1.).shrink())
+}
+
+/// One module's changes: its mark, name and file over a card of rows. An
+/// approval card's settings plan draws its changes the same way.
+pub(crate) fn group_card(s: &App, group: &Group) -> El {
+    changes_card(s, group, false, None)
+}
+
+/// [`group_card`] on a card the person approves right there: every path
+/// shows whole, however long.
+pub(crate) fn plan_card(s: &App, group: &Group) -> El {
+    changes_card(s, group, true, None)
+}
+
+/// [`plan_card`] on a card that may say its changes in words: such a row
+/// shows the words, and `behind` them, once pressed, what the settings file
+/// holds, which is what the person approves.
+pub(crate) fn worded_card(s: &App, group: &Group, behind: Behind<'_>) -> El {
+    changes_card(s, group, true, Some(behind))
+}
+
+/// What a row in words shows when it is pressed.
+#[derive(Clone, Copy)]
+pub(crate) struct Behind<'a> {
+    /// The rows that show it, by their change's place in the plan.
+    pub(crate) open: &'a BTreeSet<usize>,
+    pub(crate) tab: i32,
+    /// Shows or hides it for the change at a place.
+    pub(crate) toggle: fn(&mut App, usize, &mut Tx),
+}
+
+/// The key of the row in words of the change at `at`.
+pub(crate) fn exact_key(at: usize) -> String {
+    format!("settings-change-exact-{at}")
+}
+
+/// A change's value before and after, `code` where one keeps the file's own
+/// spelling.
+fn old_and_new(p: &Palette, old: &str, new: &str, code: [bool; 2]) -> El {
+    // The values wrap rather than cut: the person approves exactly what the
+    // file holds, so all of it shows.
+    row()
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .items_start()
+        .child(
+            text(old.to_owned())
+                .font(if code[0] {
+                    scale::CODE
+                } else {
+                    TextStyle::new(12.5, REGULAR).lh(18.)
+                })
+                .color(p.ink_3)
+                .strike(0, old.len(), None)
+                .min_w(0.)
+                .shrink()
+                .wrap_anywhere(),
+        )
+        .child(
+            row()
+                .pt(S2)
+                .child(icon(&icons::ARROW_RIGHT, 13., p.ink_4).a11y_hidden()),
+        )
+        .child(
+            text(new.to_owned())
+                .font(if code[1] {
+                    scale::CODE
+                } else {
+                    TextStyle::new(12.5, MEDIUM).lh(18.)
+                })
+                .color(p.ink)
+                .min_w(0.)
+                .shrink()
+                .wrap_anywhere(),
+        )
+}
+
+/// A setting's place in the settings file.
+fn path_line(path: &str, ink: Color) -> El {
+    text(path.to_owned())
+        .font(TextStyle::new(11.5, REGULAR).lh(18.).mono())
+        .color(ink)
+        .min_w(0.)
+        .shrink()
+}
+
+/// The title of a change that shows its words, whose press shows what the
+/// settings file holds under them.
+fn worded_title(s: &App, title: &str, open: bool, at: usize, behind: Behind<'_>) -> El {
+    let p = &s.palette;
+    let toggle = behind.toggle;
+    let face = row()
+        .key(exact_key(at))
+        .w_full()
+        .min_w(0.)
+        .min_h(24.)
+        .gap(S8)
+        .center_y()
+        .role("button")
+        .label(format!("{}: {title}", settings_words::show_exact(1)))
+        .expanded(open)
+        .focusable(true)
+        .tab_index(behind.tab)
+        .cursor(Cursor::Pointer)
+        .child(
+            text(title.to_owned())
+                .font(scale::BODY)
+                .color(p.ink)
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .wrap_anywhere(),
+        )
+        .child(
+            icon(
+                if open {
+                    &icons::CHEVRON_UP
+                } else {
+                    &icons::CHEVRON_DOWN
+                },
+                14.,
+                p.ink_3,
+            )
+            .a11y_hidden(),
+        );
+    crate::ui::pressable(face, move |s: &mut App, tx: &mut Tx| toggle(s, at, tx))
+}
+
+fn changes_card(s: &App, group: &Group, whole: bool, behind: Option<Behind<'_>>) -> El {
+    let p = &s.palette;
+    // Changes in words are what the person came to read, so the module's name
+    // over them steps back.
+    let quiet = group.rows.iter().any(|change| change.worded.is_some());
+    let rows = group.rows.iter().enumerate().map(|(at, change)| {
+        let worded = change.worded.as_ref().zip(behind);
+        let held = old_and_new(p, &change.old, &change.new, change.code);
+        let (values, exact) = match worded {
+            Some((words, behind)) => (
+                old_and_new(p, &words.from, &words.to, [false; 2]),
+                behind.open.contains(&words.at).then(|| {
+                    col()
+                        .w_full()
+                        .min_w(0.)
+                        .pt(S4)
+                        .child(path_line(&change.path, p.ink_3).wrap_anywhere())
+                        .child(held)
+                }),
+            ),
+            None => (held, None),
+        };
+        // One setting can change for several projects, so the path alone
+        // doesn't name a row.
+        let item = col()
+            .key(format!(
+                "settings-change-row-{}-{at}-{}",
+                group.module_id, change.path
+            ))
+            .role("group")
+            .label(change.spoken.clone())
+            .w_full()
+            .min_w(0.)
+            .px(14.)
+            .py(S10)
+            .gap(S4)
+            .child(match worded {
+                Some((words, behind)) => {
+                    let open = behind.open.contains(&words.at);
+                    worded_title(s, &change.label, open, words.at, behind)
+                }
+                None => row()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(S8)
+                    .items_start()
+                    .children(change.title().map(|title| {
+                        text(title.to_owned())
+                            .font(scale::BODY)
+                            .color(p.ink)
+                            .min_w(0.)
+                            .shrink()
+                            .wrap_anywhere()
+                    }))
+                    .child({
+                        // A setting without a title goes by its path, which
+                        // then stands alone in the title's color.
+                        let ink = change.title().map_or(p.ink, |_| p.ink_3);
+                        let path = path_line(&change.path, ink);
+                        if whole {
+                            path.wrap_anywhere()
+                        } else {
+                            path.nowrap().truncate()
+                        }
+                    })
+                    .children(change.by.as_ref().map(|by| {
+                        row().grow(1.).min_w(0.).shrink().justify_end().child(
+                            frame_text(
+                                by.clone(),
+                                scale::TEXT.size,
+                                scale::BODY.line_height,
+                                REGULAR,
+                                p.ink_3,
+                            )
+                            .min_w(0.)
+                            .shrink()
+                            .truncate(),
+                        )
+                    })),
+            })
+            .child(values)
+            .children(change.loosens.then(|| {
+                row()
+                    .min_w(0.)
+                    .gap(S4)
+                    .center_y()
+                    .child(icon(&icons::TRIANGLE_ALERT, 13., p.ask_ink).a11y_hidden())
+                    .child(
+                        text(rules::LOOSENS)
+                            .font(scale::ACTION_LABEL)
+                            .color(p.ask_ink)
+                            .min_w(0.)
+                            .shrink()
+                            .wrap_anywhere(),
+                    )
+            }))
+            .children(change.tightens.then(|| {
+                text(rules::TIGHTENS)
+                    .font(scale::TEXT)
+                    .color(p.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .wrap_anywhere()
+            }))
+            .children(match (&change.place, &change.takes_effect) {
+                (Some(place), Some(when)) => {
+                    Some(fields::applies_note(&format!("{place} \u{b7} {when}"), p))
+                }
+                (None, Some(when)) => Some(fields::applies_note(when, p)),
+                (Some(place), None) => Some(
+                    text(place.clone())
+                        .font(scale::TEXT)
+                        .color(p.ink_3)
+                        .min_w(0.)
+                        .shrink()
+                        .wrap_anywhere(),
+                ),
+                (None, None) => None,
+            })
+            .children(exact);
+        if at == 0 {
+            item
+        } else {
+            item.border_sides([1., 0., 0., 0.], p.rule).border_layout()
+        }
+    });
+    col()
+        .key(format!("settings-change-module-{}", group.module_id))
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .child(
+            row()
+                .min_w(0.)
+                .shrink()
+                .gap(S8)
+                .center_y()
+                .child(
+                    icon(
+                        crate::icons::module_icon(group.icon.as_deref()),
+                        14.,
+                        if quiet { p.page_note } else { p.ink_2 },
+                    )
+                    .a11y_hidden(),
+                )
+                .child(
+                    if quiet {
+                        text(group.name.clone())
+                            .font(scale::PLAN_SAYS)
+                            .color(p.page_note)
+                            .nowrap()
+                    } else {
+                        frame_text(group.name.clone(), 13., 18., SEMIBOLD, p.ink)
+                    }
+                    .role("heading")
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+                )
+                .child(
+                    frame_text(group.files.clone(), 12., 16., REGULAR, p.ink_3)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .min_w(0.)
+                .fill(p.raised)
+                .radius(10.)
+                .border(1., p.rule)
+                .border_layout()
+                .children(rows),
+        )
+}
+
+/// The mark beside a foot's button whose press runs this computer's own
+/// check of the person. The button's spoken label says it
+/// ([`with_check`]), so the mark itself is silent.
+pub(super) fn verify_mark(p: &Palette) -> FootAction {
+    const GLYPH: f32 = 13.;
+    let words = computer_check::badge();
+    let glyph = computer_check::badge_has_fingerprint();
+    let width = rune::text::measure(words, &[], scale::TEXT, None).0.ceil()
+        + if glyph { GLYPH + S4 } else { 0. };
+    FootAction::fixed(
+        row()
+            .w(width)
+            .gap(S4)
+            .center_y()
+            .a11y_hidden()
+            .children(glyph.then(|| icon(crate::dialog::presence::fingerprint(), GLYPH, p.ink_3)))
+            .child(text(words).font(scale::TEXT).color(p.ink_3).nowrap()),
+        width,
+    )
+}
+
+/// The spoken label of the button `label` that [`verify_mark`] stands beside.
+pub(super) fn with_check(label: &str) -> String {
+    format!(
+        "{label}, {}",
+        computer_check::badge_spoken(computer_check::badge())
+    )
+}
+
+fn foot(s: &App, view: &ReviewView) -> Foot {
+    const RETURN: &[&str] = &["Return"];
+    let p = &s.palette;
+    let hints: Vec<Hint> = if view.review_again {
+        vec![(RETURN, rules::REVIEW_AGAIN)]
+    } else if view
+        .approve
+        .as_ref()
+        .is_some_and(|approve| approve.operation.is_some())
+    {
+        vec![(APPROVE_KEYS, rules::APPROVE)]
+    } else {
+        Vec::new()
+    };
+    let mut foot = Foot::new(hints);
+    foot.fill = Some(p.raised);
+    foot.under = view.told.clone();
+    if let Some(waiting) = view.waiting {
+        let width = (line_width(waiting, 12., 16., REGULAR) + 20.).min(240.);
+        foot.actions.push(FootAction::fixed(
+            row()
+                .key(WAITING)
+                .w(width)
+                .min_w(0.)
+                .gap(S6)
+                .center_y()
+                .label(waiting)
+                .child(icon(&icons::LOADER_CIRCLE, 14., p.ink_3).a11y_hidden())
+                .child(
+                    frame_text(waiting, 12., 16., REGULAR, p.ink_3)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                ),
+            width,
+        ));
+    }
+    if view.review_again {
+        foot.actions.push(
+            foot_action(s, REVIEW_AGAIN, rules::REVIEW_AGAIN, Weight::Primary).bind(|control| {
+                crate::ui::pressable(
+                    control.cursor(Cursor::Pointer).tab_index(BODY_TAB),
+                    review_again,
+                )
+            }),
+        );
+    }
+    if let Some(undo) = &view.undo {
+        let button = button(
+            s,
+            UNDO,
+            undo.label,
+            Weight::Plain,
+            undo.operation.is_some(),
+            press(Act::Undo, UNDO),
+        );
+        foot.actions.push(for_list(button, view));
+    }
+    if let Some(approve) = &view.approve {
+        let enabled = approve.operation.is_some();
+        let weight = if enabled {
+            Weight::Primary
+        } else {
+            Weight::Preparing
+        };
+        if enabled {
+            foot.actions.push(verify_mark(p));
+        }
+        let button = button(
+            s,
+            APPROVE,
+            approve.label,
+            weight,
+            enabled,
+            press(Act::Approve, APPROVE),
+        )
+        .bind(|control| control.label(with_check(approve.label)));
+        foot.actions.push(for_list(button, view));
+    }
+    foot
+}
+
+/// `button` for the list that shows now. When the list changes, a pointer
+/// that went down on the last list's button lets go over another button, so
+/// that press does nothing: only one begun on this list answers it.
+fn for_list(button: FootAction, view: &ReviewView) -> FootAction {
+    button.for_review(view.list, 0, None, None, true)
+}
+
+/// A foot button, which takes no press while it can't act.
+fn button(
+    s: &App,
+    key: &'static str,
+    label: &'static str,
+    weight: Weight,
+    enabled: bool,
+    action: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+) -> FootAction {
+    foot_action(s, key, label, weight).bind(|control| {
+        let control = control
+            .focusable(enabled)
+            .disabled(!enabled)
+            .tab_index(BODY_TAB)
+            .opacity(if enabled || weight != Weight::Plain {
+                1.
+            } else {
+                0.5
+            });
+        if enabled {
+            crate::ui::pressable(control.cursor(Cursor::Pointer), action)
+        } else {
+            control
+        }
+    })
+}
+
+/// The note over a module's page while a change to its settings file waits.
+pub(super) fn banner(s: &App, module: &str) -> Option<El> {
+    let state = &s.data.settings;
+    let name = module_row(state, module).map_or_else(
+        || module.to_owned(),
+        |row| module_title(row, &s.data.module_names),
+    );
+    let banner = s.data.settings_waiting.waiting.banner(module, &name)?;
+    let p = &s.palette;
+    Some(
+        row()
+            .key("settings-change-banner")
+            .role("group")
+            .label(banner.title)
+            .w_full()
+            .min_w(0.)
+            .gap(S10)
+            .padding(S12)
+            .items_start()
+            .radius(10.)
+            .fill(p.ask_wash)
+            .border(1., p.ask_rule)
+            .border_layout()
+            .child(
+                row().pt(1.).child(
+                    icon(
+                        crate::icons::module_icon(Some("triangle-alert")),
+                        15.,
+                        p.ask_ink,
+                    )
+                    .a11y_hidden(),
+                ),
+            )
+            .child(
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .shrink()
+                    .gap(S2)
+                    .child(
+                        line(banner.title, 13., MEDIUM, p.ink)
+                            .min_w(0.)
+                            .wrap_anywhere(),
+                    )
+                    .child(
+                        line(&banner.body, 12., REGULAR, p.ink_2)
+                            .min_w(0.)
+                            .wrap_anywhere(),
+                    ),
+            )
+            .child(fields::activate(
+                fields::button(banner.review, false, p).label(banner.review),
+                REVIEW,
+                |s: &mut App, tx| open_from(s, REVIEW.to_owned(), tx),
+            )),
+    )
+}
+
+/// The line under a setting the waiting change touches, saying what its
+/// file holds now.
+pub(super) fn mark(words: &str, p: &Palette) -> El {
+    row()
+        .min_w(0.)
+        .gap(S4)
+        .pt(S2)
+        .center_y()
+        .child(
+            icon(
+                crate::icons::module_icon(Some("file-pen-line")),
+                12.,
+                p.ask_ink,
+            )
+            .a11y_hidden(),
+        )
+        .child(
+            line(words, 12., REGULAR, p.ask_ink)
+                .min_w(0.)
+                .shrink()
+                .wrap_anywhere(),
+        )
+}

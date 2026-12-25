@@ -1,0 +1,592 @@
+//! Settings' Updates page and the title bar's Updates entry: what is known
+//! about updates to this computer's own software and to the packages the
+//! catalog lists, in the words the page shows, and the action each row
+//! offers.
+//!
+//! The facts arrive whole and are never changed here. Each of the page's
+//! two sections stands on its own facts: one that could not be read says
+//! so, and never reads as up to date, while the other still shows what it
+//! knows.
+
+use crate::app_update::Placement;
+use crate::clock::Zone;
+use crate::versions::newer;
+
+/// The page's title, its entry in the list of Settings pages, and the
+/// title bar's entry.
+pub const TITLE: &str = "Updates";
+/// The refresh button's tooltip and spoken label.
+pub const CHECK_AGAIN: &str = "Check again";
+/// What a section says while its facts can't be read.
+pub const UNAVAILABLE: &str = "Update information is unavailable.";
+/// What a section says during the first check, before any answer.
+pub const CHECKING: &str = "Checking for updates\u{2026}";
+/// The heading over the updates to this computer's own software.
+pub const THIS_COMPUTER: &str = "This computer";
+/// The heading over the updates to the packages the catalog lists.
+pub const CATALOG: &str = "Catalog";
+/// The line under the Catalog heading while it lists one update. With more,
+/// they can be reviewed together, which the button there says.
+pub const CATALOG_CAPTION: &str =
+    "Review each package separately. Your choices apply across your computers.";
+/// The title of a section that has nothing to update.
+pub const UP_TO_DATE: &str = "Up to date";
+/// The line under This computer's Up to date.
+pub const COMPUTER_CURRENT: &str = "Alfonso and the installed modules have no updates.";
+/// The line under Catalog's Up to date.
+pub const CATALOG_CURRENT: &str = "There are no updates for your installed packages.";
+/// The button beside each update to this computer's software.
+pub const RELEASE_NOTES: &str = "Release notes";
+/// The button under This computer's updates, which starts them all.
+pub const UPDATE_THIS_COMPUTER: &str = "Update this computer\u{2026}";
+/// Whether the live page offers [`UPDATE_THIS_COMPUTER`]. The press needs a
+/// `ck` that knows `ck upgrade --stream`, with `--plan`, `--follow` and
+/// `--last`, and the plan in `ck --json upgrade --dry-run`. An older one is
+/// told from its answer, and the dialog then says that this computer's
+/// CortexKit is too old for it and names the command for a terminal.
+pub const UPDATE_FROM_APP: bool = true;
+/// The button beside an update that waits for Alfonso to restart. It opens
+/// the question [`crate::app_update`] words.
+pub const RESTART: &str = "Restart Alfonso\u{2026}";
+/// The line under an update that waits for Alfonso to restart.
+pub const RESTART_LATER: &str = "Restart now or finish the update the next time you open Alfonso.";
+/// The line under a waiting version that a restart wouldn't put in place.
+pub const BY_HAND: &str = "It\u{2019}s placed when you update by hand.";
+/// The button beside each package update in the catalog.
+pub const REVIEW_UPDATE: &str = "Review update\u{2026}";
+/// The button at the end of the Catalog heading's line, which reviews every
+/// listed package in one review.
+pub const UPDATE_ALL: &str = "Update all\u{2026}";
+/// The line that ends the Catalog's card when its check couldn't reach
+/// every package, under the updates it could confirm.
+pub const UNCHECKED: &str = "Some packages couldn\u{2019}t be checked.";
+/// The heading over the software an update leaves as it is, while there is
+/// an update to install.
+pub const NOT_INCLUDED: &str = "Not included in this update";
+/// The heading over the software a check left as it is, while there is no
+/// update to install.
+pub const SKIPPED: &str = "Skipped";
+
+/// What the facts say about one of the page's sections.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Section<T> {
+    /// Nothing reliable is known: the facts couldn't be read, or what came
+    /// back was failed or stale.
+    Unavailable,
+    /// The first check is under way and nothing has answered yet.
+    Checking,
+    /// What a successful check found.
+    Known(T),
+    /// What a check that couldn't reach everything still confirmed. It
+    /// never shows as up to date, and never counts as a successful check
+    /// of the whole page. Only the Catalog section has such checks; This
+    /// computer shows one as unavailable.
+    Incomplete(T),
+}
+
+/// Everything the Updates page and the title bar's entry show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Updates {
+    /// When both sections were last checked successfully together, in
+    /// milliseconds since the epoch. None when that isn't known; the page
+    /// then says nothing about when it last checked.
+    pub checked_at: Option<i64>,
+    /// This computer's own software: Alfonso and its modules.
+    pub computer: Section<Computer>,
+    /// The catalog's packages that have an update, in the order to list
+    /// them. Empty when none has, or, for an incomplete check, when none
+    /// could be confirmed.
+    pub catalog: Section<Vec<PackageUpdate>>,
+}
+
+/// Alfonso's own id in the facts.
+pub const ALFONSO: &str = "alfonso-desktop";
+/// Alfonso's own name on the page.
+pub const ALFONSO_NAME: &str = "Alfonso";
+
+/// What a successful check found for this computer's own software. Each
+/// part may be there alongside the others; with all of them empty (the
+/// default), it is up to date.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Computer {
+    /// A new version of Alfonso that couldn't be put in place, while it is
+    /// still the version to install ([`Computer::with_placement`]).
+    pub failed: Option<Failed>,
+    /// The version in `restart` waits for something other than Alfonso
+    /// closing, so no restart is offered for it.
+    pub by_hand: bool,
+    /// An update that is installed and waits for Alfonso to restart.
+    pub restart: Option<Ready>,
+    /// Updates that can be installed, in the order to list them.
+    pub pending: Vec<Pending>,
+    /// Software the check leaves as it is, each with the reason, in the
+    /// order to list them. A program can be here and among the updates
+    /// too, when the update leaves some of its parts as they are.
+    pub skipped: Vec<Skipped>,
+}
+
+/// One update to this computer's software that can be installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    /// What the update is to, as the source of the facts names it; the
+    /// release notes action carries it back.
+    pub id: String,
+    /// Its name as the person reads it: "Alfonso", "Voice & Media".
+    pub name: String,
+    /// The check can name a release without a version to compare it to.
+    pub from: Option<String>,
+    /// The version the update installs.
+    pub to: String,
+    /// What finishing it takes.
+    pub finish: Finish,
+    /// The release the report links to, not a guess from the version.
+    pub notes: Option<Notes>,
+}
+
+pub const RUNNING: &str = "Updating this computer";
+
+/// The button beside the Updates page's one row while an update runs.
+pub const SHOW: &str = "Show";
+
+/// A link to one release in CortexKit's GitHub organization.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Notes(String);
+
+impl Notes {
+    /// Check the exact text before a browser can normalize it. In particular,
+    /// a dot segment would navigate away from the named release.
+    pub fn from_url(url: &str) -> Option<Self> {
+        let (repository, tag) = url
+            .strip_prefix("https://github.com/cortexkit/")?
+            .split_once("/releases/tag/")?;
+        let segment = |s: &str, plus: bool| {
+            !matches!(s, "" | "." | "..")
+                && s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'_' | b'.' | b'-')
+                        || (plus && b == b'+')
+                })
+        };
+        (segment(repository, false) && segment(tag, true)).then(|| Self(url.to_owned()))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What finishing an update to this computer's software takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// Alfonso itself restarts.
+    RestartAlfonso,
+    /// The module restarts on its own.
+    ModuleRestarts,
+    /// The background service restarts on its own.
+    ServiceRestarts,
+    /// The source of the facts doesn't say.
+    Unknown,
+}
+
+/// Software a check leaves as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    /// Its name as the person reads it.
+    pub name: String,
+    /// Why it is left as it is, as a sentence the person reads.
+    pub reason: String,
+}
+
+/// An update installed and waiting for Alfonso to restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ready {
+    /// Its name as the person reads it.
+    pub name: String,
+    /// The version that runs after the restart.
+    pub version: String,
+}
+
+/// A version of Alfonso whose installation failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub version: String,
+    /// Why, as a sentence the person reads.
+    pub message: String,
+}
+
+impl Computer {
+    /// Adds how the last installation of Alfonso's own version ended,
+    /// while `installed` is the version there now. A failure is said only
+    /// of the version still to install: not once that version runs, and
+    /// not once a later one waits or is listed in its place.
+    pub fn with_placement(mut self, placement: Placement, installed: Option<&str>) -> Self {
+        let (version, why) = match placement {
+            Placement::Failed { version, why, .. } => (version, why),
+            Placement::ByHand { version } => {
+                self.by_hand = self
+                    .restart
+                    .as_ref()
+                    .is_some_and(|ready| ready.version == version);
+                return self;
+            }
+            Placement::None => return self,
+        };
+        let over =
+            installed.is_some_and(|installed| installed == version || newer(installed, &version));
+        let replaced = self
+            .restart
+            .iter()
+            .map(|ready| &ready.version)
+            .chain(self.alfonso().map(|update| &update.to))
+            .any(|other| *other != version);
+        if !over && !replaced {
+            self.failed = Some(Failed {
+                version,
+                message: why.into(),
+            });
+        }
+        self
+    }
+
+    /// Alfonso's own update among those that can be installed.
+    fn alfonso(&self) -> Option<&Pending> {
+        self.pending.iter().find(|update| update.id == ALFONSO)
+    }
+
+    /// The rows on This computer's card. Alfonso has one at most: a failed
+    /// installation stands in place of the same version's other row, and
+    /// offers the restart while that version still waits.
+    fn rows(&self) -> Vec<Row> {
+        let restart = (RESTART, Action::RestartAlfonso);
+        let first = match (&self.failed, &self.restart) {
+            (Some(failed), ready) => Some(Row {
+                title: Some(format!(
+                    "{ALFONSO_NAME} {} couldn\u{2019}t be installed",
+                    failed.version
+                )),
+                detail: failed.message.clone(),
+                action: ready.is_some().then_some(restart),
+            }),
+            (None, Some(ready)) => Some(Row {
+                title: Some(format!("{} {} is ready", ready.name, ready.version)),
+                detail: if self.by_hand { BY_HAND } else { RESTART_LATER }.into(),
+                action: (!self.by_hand).then_some(restart),
+            }),
+            (None, None) => None,
+        };
+        let shown = self
+            .pending
+            .iter()
+            .filter(|update| self.failed.is_none() || update.id != ALFONSO);
+        first.into_iter().chain(shown.map(pending_row)).collect()
+    }
+}
+
+/// One catalog package that has an update.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PackageUpdate {
+    /// Its name as the person reads it: "CTO persona"; its exact name when
+    /// nothing gives it a title.
+    pub name: String,
+    /// The package's exact name: "@cortexkit/persona-cto".
+    pub package: String,
+    /// The version installed now.
+    pub from: String,
+    /// The version the update installs.
+    pub to: String,
+}
+
+/// What a press on the page asks for. Each names exactly what it acts on,
+/// so whoever carries it out never has to work that out again from what
+/// the page shows by then.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Check both sections again.
+    Check,
+    /// Show the release notes of one update to this computer's software.
+    ReleaseNotes {
+        id: String,
+        from: Option<String>,
+        to: String,
+        notes: Notes,
+    },
+    /// Install every update listed for this computer.
+    UpdateThisComputer,
+    /// Show the update of this computer that runs now. It starts nothing.
+    ShowUpdate,
+    /// Restart Alfonso to finish an installed update.
+    RestartAlfonso,
+    /// Review one catalog package's update.
+    ReviewUpdate {
+        package: String,
+        from: String,
+        to: String,
+    },
+    /// Review the updates of all these packages together, in this order.
+    UpdateAll(Vec<PackageUpdate>),
+}
+
+/// One row of a section's card.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Row {
+    /// The row's title. None for a line that stands without one: a
+    /// section that can only say it has nothing to show, or the line that
+    /// ends the Catalog's card after an incomplete check.
+    pub title: Option<String>,
+    /// The line under the title, or the row's one line.
+    pub detail: String,
+    /// The button at the row's end, with what it asks for.
+    pub action: Option<(&'static str, Action)>,
+}
+
+/// One section of the page as it draws it: its heading, the line under
+/// it, the rows on its card and the button under the card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub heading: &'static str,
+    /// The button at the end of the heading's line.
+    pub all: Option<(&'static str, Action)>,
+    pub caption: Option<&'static str>,
+    pub rows: Vec<Row>,
+    pub foot: Option<(&'static str, Action)>,
+}
+
+impl Updates {
+    /// Whether the title bar shows its Updates entry: only while the facts
+    /// say for certain that an update can be installed, waits for a restart
+    /// or couldn't be put in place. Unread, checking and up to date sections never show it,
+    /// and neither does software the check left as it is. A catalog update
+    /// that an incomplete check confirmed shows it like any other.
+    pub fn title_entry(&self) -> bool {
+        let computer = matches!(
+            &self.computer,
+            Section::Known(found) if found.restart.is_some()
+                || found.failed.is_some()
+                || !found.pending.is_empty()
+        );
+        let catalog = matches!(
+            &self.catalog,
+            Section::Known(packages) | Section::Incomplete(packages) if !packages.is_empty()
+        );
+        computer || catalog
+    }
+
+    /// The line under the page's title: when both sections were last
+    /// checked, in words that change with the clock. None while that time
+    /// isn't known.
+    pub fn checked_line(&self, now: i64, zone: Zone) -> Option<String> {
+        self.checked_at.map(|at| {
+            format!(
+                "Last checked {}",
+                crate::model::last_activity(now, at, zone)
+            )
+        })
+    }
+
+    /// The This computer section: Alfonso's own version first when it
+    /// waits for a restart or couldn't be put in place,
+    /// then the updates to install, and the button that installs them
+    /// while there are any. Its card has no rows when all the check found
+    /// is software it left as it is, which [`Updates::skipped`] lists.
+    pub fn computer(&self) -> Shown {
+        let (rows, foot) = match &self.computer {
+            Section::Unavailable | Section::Incomplete(_) => (vec![lone(UNAVAILABLE)], None),
+            Section::Checking => (vec![lone(CHECKING)], None),
+            Section::Known(found) if *found == Computer::default() => {
+                (vec![current(COMPUTER_CURRENT)], None)
+            }
+            Section::Known(found) => {
+                let foot = (!found.pending.is_empty())
+                    .then_some((UPDATE_THIS_COMPUTER, Action::UpdateThisComputer));
+                (found.rows(), foot)
+            }
+        };
+        Shown {
+            heading: THIS_COMPUTER,
+            all: None,
+            caption: None,
+            rows,
+            foot,
+        }
+    }
+
+    /// The live page's This computer: its button only where the app can
+    /// update (`updates`, [`UPDATE_FROM_APP`]).
+    pub fn computer_report(&self, updates: bool) -> Shown {
+        let mut report = self.computer();
+        if !updates {
+            report.foot = None;
+        }
+        report
+    }
+
+    /// The version that Restart Alfonso… restarts into, while the facts
+    /// offer it.
+    pub fn restarts_into(&self) -> Option<&str> {
+        match &self.computer {
+            Section::Known(found) if !found.by_hand => {
+                found.restart.as_ref().map(|ready| ready.version.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// The software the check left as it is, under This computer's
+    /// updates, each with its reason and nothing to press. None while there
+    /// is none, or while This computer's facts aren't known.
+    pub fn skipped(&self) -> Option<Shown> {
+        let Section::Known(found) = &self.computer else {
+            return None;
+        };
+        if found.skipped.is_empty() {
+            return None;
+        }
+        Some(Shown {
+            heading: if found.pending.is_empty() {
+                SKIPPED
+            } else {
+                NOT_INCLUDED
+            },
+            all: None,
+            caption: None,
+            rows: found
+                .skipped
+                .iter()
+                .map(|skipped| Row {
+                    title: Some(skipped.name.clone()),
+                    detail: skipped.reason.clone(),
+                    action: None,
+                })
+                .collect(),
+            foot: None,
+        })
+    }
+
+    /// The Catalog section. An incomplete check lists the updates it could
+    /// confirm, each with its button, and ends the card with a line saying
+    /// that some packages couldn't be checked, in place of Up to date.
+    pub fn catalog(&self) -> Shown {
+        let rows = match &self.catalog {
+            Section::Unavailable => vec![lone(UNAVAILABLE)],
+            Section::Checking => vec![lone(CHECKING)],
+            Section::Known(packages) if packages.is_empty() => vec![current(CATALOG_CURRENT)],
+            Section::Known(packages) => packages.iter().map(package_row).collect(),
+            Section::Incomplete(packages) => packages
+                .iter()
+                .map(package_row)
+                .chain([lone(UNCHECKED)])
+                .collect(),
+        };
+        let packages = match &self.catalog {
+            Section::Known(packages) | Section::Incomplete(packages) => packages.as_slice(),
+            Section::Unavailable | Section::Checking => &[],
+        };
+        Shown {
+            heading: CATALOG,
+            // One package is reviewed from its own row.
+            all: (packages.len() > 1).then(|| (UPDATE_ALL, Action::UpdateAll(packages.to_vec()))),
+            caption: (packages.len() == 1).then_some(CATALOG_CAPTION),
+            rows,
+            foot: None,
+        }
+    }
+}
+
+/// This computer's section while an update runs: one row that says how far
+/// it is, in place of the updates it installs.
+pub fn running(line: &str) -> Shown {
+    Shown {
+        heading: THIS_COMPUTER,
+        all: None,
+        caption: None,
+        rows: vec![Row {
+            title: Some(RUNNING.into()),
+            detail: line.into(),
+            action: Some((SHOW, Action::ShowUpdate)),
+        }],
+        foot: None,
+    }
+}
+
+/// A line with no title and nothing to press: a section's one line alone
+/// on its card, or the line that ends the Catalog's card after an
+/// incomplete check.
+fn lone(words: &str) -> Row {
+    Row {
+        title: None,
+        detail: words.into(),
+        action: None,
+    }
+}
+
+fn current(detail: &str) -> Row {
+    Row {
+        title: Some(UP_TO_DATE.into()),
+        detail: detail.into(),
+        action: None,
+    }
+}
+
+/// "0.1.0 → 0.1.1", the versions an update goes between.
+fn versions(from: &str, to: &str) -> String {
+    format!("{from} \u{2192} {to}")
+}
+
+/// An update's row: its versions and what finishing it takes, when that is
+/// known, and its release notes button while it has notes to show.
+fn pending_row(update: &Pending) -> Row {
+    let versions = update
+        .from
+        .as_deref()
+        .map_or_else(|| update.to.clone(), |from| versions(from, &update.to));
+    let finish = match update.finish {
+        Finish::RestartAlfonso => Some("Restart Alfonso to finish the update."),
+        Finish::ModuleRestarts => Some("This module will restart."),
+        Finish::ServiceRestarts => Some("The service will restart."),
+        Finish::Unknown => None,
+    };
+    Row {
+        title: Some(update.name.clone()),
+        detail: match finish {
+            Some(finish) => format!("{versions}  \u{b7}  {finish}"),
+            None => versions,
+        },
+        action: update.notes.as_ref().map(|notes| {
+            (
+                RELEASE_NOTES,
+                Action::ReleaseNotes {
+                    id: update.id.clone(),
+                    from: update.from.clone(),
+                    to: update.to.clone(),
+                    notes: notes.clone(),
+                },
+            )
+        }),
+    }
+}
+
+/// A package's row: its title over its versions and its exact name. A
+/// package without a title has that name as its title, and says it once.
+fn package_row(update: &PackageUpdate) -> Row {
+    let versions = versions(&update.from, &update.to);
+    Row {
+        title: Some(update.name.clone()),
+        detail: if update.name == update.package {
+            versions
+        } else {
+            format!("{versions}  \u{b7}  {}", update.package)
+        },
+        action: Some((
+            REVIEW_UPDATE,
+            Action::ReviewUpdate {
+                package: update.package.clone(),
+                from: update.from.clone(),
+                to: update.to.clone(),
+            },
+        )),
+    }
+}
+
+#[cfg(test)]
+#[path = "updates_tests.rs"]
+mod tests;

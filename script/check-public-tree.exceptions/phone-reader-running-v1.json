@@ -1,0 +1,38 @@
+[
+  {
+    "path": "fixtures/phone-reader-running-v1/02-watch-call-started.json",
+    "category": "execution-id",
+    "sha256": "de2966a572b0dd0550ada7b30e0645cdeeee9dd1825af01c91fcb9496da029a7",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v1/03-page-call-running.json",
+    "category": "execution-id",
+    "sha256": "b3e990f982d93117df0cfcedd63dab1bd9e1ed4b48c214f89382333eb98f947d",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v1/04-page-without-opt-in.json",
+    "category": "execution-id",
+    "sha256": "fd381c43687346c7308b25aec26b536300f9d40803b9654eda37a17b71be79b6",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v1/05-details-call-running.json",
+    "category": "execution-id",
+    "sha256": "3b0fcc17a0b5678acf3c0c4de544462d294b7adf53d1412c8e40bcf989181caa",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v1/06-watch-run-ended.json",
+    "category": "execution-id",
+    "sha256": "dc17f6169a7cefdc51368efc4dbdf56ab2441d757ef7034b3129eef4de3f7b25",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-running-v1/07-details-run-ended.json",
+    "category": "execution-id",
+    "sha256": "95c9f879d7d22b80a0a7242069880295ccd167f32b07dd7f21fe46861685ded1",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

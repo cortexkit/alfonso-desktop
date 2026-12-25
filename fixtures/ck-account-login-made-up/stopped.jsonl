@@ -1,0 +1,2 @@
+{"event":"link","url":"https://account.cortexkit.io/v1/machine/enroll?flow_id=example-flow&open_token=example-token","comparison_phrase":"copper lantern seven","sensitive":true}
+{"event":"waiting","for":"sign_in"}

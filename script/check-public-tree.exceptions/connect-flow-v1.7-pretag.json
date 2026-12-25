@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/connect-flow-v1.7/connect-describe.json",
+    "category": "host",
+    "sha256": "d03a0c3481bb5a576a41bf492c1f375b1214e8deef0071045ce58e21d2197c41",
+    "reason": "Public key pages of model providers in the vault's connect.describe recording"
+  }
+]

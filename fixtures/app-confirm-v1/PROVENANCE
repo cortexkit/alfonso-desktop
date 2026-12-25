@@ -1,0 +1,8 @@
+Producer: subconscious (https://github.com/cortexkit/subconscious)
+Tag: app-confirm-v1-v1.0
+Commit: b15cca153ead30b9f0fa49982cf1a78b3da3ca88
+Source: vectors/app-confirm-v1/
+SHA256 of tagged SHA256SUMS: 7086abeaa91a69ff65b15b79baa0d7fc18bb5f4b70d77c3f3aafd2163efdb886
+
+The README, manifest and all six JSON samples are unchanged from the tag.
+Each sample was checked against the tagged SHA256SUMS included here.

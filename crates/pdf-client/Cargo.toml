@@ -1,0 +1,40 @@
+[package]
+# Runs the app's PDF renderer, `alfonso-desktop-pdf`, as a child program for
+# each page count or page image a preview needs: at most two at once across
+# the app, each within five seconds, with every reply checked before the app
+# sees it. It knows nothing of the PDF library or of the window.
+name = "alfonso-pdf-client"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+# A constructor that names the renderer program and the time limit itself,
+# for tests that run a stand-in renderer or the real one from Cargo's build
+# folder. Enable it only from [dev-dependencies]; the app always finds the
+# renderer beside itself.
+test-support = []
+
+[dependencies]
+alfonso-own-files = { path = "../own-files" }
+alfonso-pdf-wire = { path = "../pdf-wire" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+subc-os.workspace = true
+
+[dev-dependencies]
+# This crate's own tests reach the test-support constructor the same way
+# other crates' tests do.
+alfonso-pdf-client = { path = ".", features = ["test-support"] }
+tempfile.workspace = true
+
+# A stand-in renderer the tests start in place of the real one. A script in
+# its folder says how it answers each request, so a test can make it slow,
+# wrong, silent or stuck.
+[[bin]]
+name = "alfonso-pdf-fake-renderer"
+path = "tests/fake/renderer.rs"
+required-features = ["test-support"]
+test = false
+doctest = false

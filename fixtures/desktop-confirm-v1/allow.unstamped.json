@@ -1,0 +1,17 @@
+{
+  "case": "allow.unstamped",
+  "reply": {
+    "code": "operator_carrier_required",
+    "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+  },
+  "reply_b64url": "eyJjb2RlIjoib3BlcmF0b3JfY2Fycmllcl9yZXF1aXJlZCIsIm1lc3NhZ2UiOiJUaGlzIG9wZXJhdGlvbiBuZWVkcyB0aGUgQWxmb25zbyBkZXNrdG9wIGFwcCBvbiBhIHJvdXRlIHRoZSBkYWVtb24gdHJ1c3RzLiJ9",
+  "reply_frame_type": "error",
+  "reply_sha256": "9ab833117ddc05c9f1a10f316f4d6ed5169383edaa2b5b14a5fafa95f56f41d9",
+  "request": {
+    "method": "secret.approve",
+    "params": {
+      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTEiLCJkdXJhdGlvbiI6ImhvdXIiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiMzdjYWE5YzA0OTdjNjk2MzM2ODI3ZjUxYWQ5NWIxN2MxYzBmYmZlMjEzOTdmMTc0MWRjNTc0MDhhOTJjZTdhYiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ"
+    }
+  },
+  "summary": null
+}

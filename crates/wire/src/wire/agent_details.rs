@@ -1,0 +1,371 @@
+//! The reads and changes made from one Alfonso's details dialog.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use subc_client_rs::{CallError, CallOptions, SubcConsumer};
+
+use super::{Op, decode, maybe_sent};
+use crate::gate::Operation;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    op: Op,
+    agent: String,
+    params: Value,
+}
+
+impl Request {
+    pub(super) fn new(op: Op, agent: &str, mut params: Value) -> Self {
+        params.sort_all_objects();
+        Self {
+            op,
+            agent: agent.into(),
+            params,
+        }
+    }
+
+    pub fn op(&self) -> Op {
+        self.op
+    }
+
+    /// The Alfonso the request is about.
+    pub fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    /// The request's params, as its body carries them.
+    pub fn params(&self) -> &Value {
+        &self.params
+    }
+
+    pub fn body(&self) -> Vec<u8> {
+        super::request(self.op, &self.params).2
+    }
+
+    /// Names the exact request whose press or completed hold may send it.
+    pub fn operation(&self) -> Operation {
+        Operation {
+            kind: self.op.name(),
+            target: self.agent.clone(),
+            choice: String::from_utf8(self.body()).expect("JSON is UTF-8"),
+        }
+    }
+
+    /// How long the request may take: longer for one that waits on the
+    /// person passing a computer's check.
+    pub fn options(&self) -> CallOptions {
+        if matches!(
+            self.op,
+            Op::AgentRename
+                | Op::AgentSetAvatar
+                | Op::AgentDispose
+                | Op::PluginAccessGrant
+                | Op::PluginAccessRevoke
+                | Op::CoreAgentSetSupervisor
+                | Op::AgentMove
+                | Op::AgentMoveAbort
+                | Op::AbilityAccessChoices
+                | Op::AbilityAccessGrant
+        ) {
+            // Reading an ability's choices can take as long as a check
+            // while this computer sets up the ability.
+            return super::confirmation_options();
+        }
+        super::call_options()
+    }
+
+    pub async fn call(&self, consumer: &SubcConsumer) -> Result<Vec<u8>, CallError> {
+        let (target, identity, body) = super::request(self.op, &self.params);
+        // A press permits one call. In particular a Prefrontal refusal does
+        // not let us resubmit a persona change without another press.
+        consumer.call(target, identity, body, self.options()).await
+    }
+}
+
+pub fn rename(agent: &str, name: &str, key: &str) -> Request {
+    Request::new(
+        Op::AgentRename,
+        agent,
+        json!({"agent_id": agent, "name": name, "request_key": key}),
+    )
+}
+
+pub fn set_avatar(agent: &str, kind: &str, version: u32, genome: &[u8], key: &str) -> Request {
+    set_avatar_hex(agent, kind, version, &hex::encode(genome), key)
+}
+
+fn set_avatar_hex(agent: &str, kind: &str, version: u32, genome: &str, key: &str) -> Request {
+    Request::new(
+        Op::AgentSetAvatar,
+        agent,
+        json!({"agentId": agent, "type": kind, "version": version, "genome": genome, "request_key": key}),
+    )
+}
+
+pub fn dispose(agent: &str, key: &str) -> Request {
+    Request::new(
+        Op::AgentDispose,
+        agent,
+        json!({"agent_id": agent, "request_key": key}),
+    )
+}
+
+pub fn persona_choices(agent: &str) -> Request {
+    Request::new(
+        Op::CoreAgentPersonaChoices,
+        agent,
+        json!({"agentId": agent}),
+    )
+}
+
+pub fn open_work(agent: &str) -> Request {
+    Request::new(Op::CoreAgentOpenWork, agent, json!({"agentId": agent}))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Apply {
+    Now,
+    NextRefresh,
+}
+
+impl Apply {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::NextRefresh => "next_refresh",
+        }
+    }
+}
+
+pub fn set_persona(agent: &str, persona: &str, apply: Apply) -> Request {
+    persona_request(agent, persona, Some(apply.wire()))
+}
+
+fn persona_request(agent: &str, persona: &str, apply: Option<&str>) -> Request {
+    let mut params = json!({"agent_id": agent, "persona": persona});
+    if let Some(apply) = apply {
+        params["apply"] = json!(apply);
+    }
+    Request::new(Op::CoreAgentSetPersona, agent, params)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Renamed {
+    pub agent: RenamedAgent,
+    pub generation: u64,
+    pub incarnation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RenamedAgent {
+    pub agent_id: String,
+    pub name: String,
+    pub name_version: u64,
+    pub agent_generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Avatar {
+    #[serde(rename = "type")]
+    pub wire: String,
+    pub version: u32,
+    #[serde(deserialize_with = "avatar_genome")]
+    pub genome: Arc<[u8]>,
+}
+
+fn avatar_genome<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Arc<[u8]>, D::Error> {
+    let hex = String::deserialize(input)?;
+    hex::decode(hex)
+        .map(Arc::from)
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct AvatarChanged {
+    pub avatar: Avatar,
+    pub generation: u64,
+    pub incarnation: String,
+    applied: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Disposed {
+    pub gone: Gone,
+    pub generation: u64,
+    pub incarnation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Gone {
+    pub at: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PersonaSource {
+    Builtin,
+    Catalog {
+        package: String,
+        version: String,
+    },
+    Local,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Persona {
+    pub id: String,
+    pub title: String,
+    pub source: PersonaSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PersonaChoice {
+    #[serde(flatten)]
+    pub persona: Persona,
+    pub description: String,
+    /// Before a hire there is no Alfonso whose persona this could be, and
+    /// Prefrontal's list then leaves the mark out: absent means not current.
+    #[serde(default)]
+    pub current: bool,
+    /// Older replies omit the default mark; an explicit false is distinct.
+    #[serde(default, rename = "default")]
+    pub is_default: Option<bool>,
+    pub selectable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PersonaChoices {
+    pub choices: Vec<PersonaChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct PersonaChanged {
+    pub agent_id: String,
+    /// `None` means the Alfonso runs its default persona again.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub persona: Option<String>,
+    pub plan_sent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkKind {
+    ModuleWork,
+    Campaign,
+    Consult,
+    Sidekick,
+    DeliveryReview,
+    WorkerQuestion,
+    Worker,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct WorkItem {
+    pub id: String,
+    pub kind: WorkKind,
+    pub state: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct OpenWork {
+    pub open_work: Vec<WorkItem>,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Refused(String),
+    /// No answer came, or one this app can't read: the change may have been
+    /// made.
+    Unanswered,
+    /// The request certainly never left this app.
+    Unsent,
+}
+
+impl Failure {
+    pub fn cannot_ask(&self) -> bool {
+        matches!(self, Self::Refused(code) if code == super::projects::PRESENCE_UNAVAILABLE)
+    }
+
+    /// Whether no service answered, so Try again sends the same request.
+    pub fn retries(&self) -> bool {
+        matches!(self, Self::Unanswered | Self::Unsent)
+    }
+
+    /// This failure of a press that repeats an earlier request. Where that
+    /// earlier press may have arrived (`uncertain`), a repeat that never left
+    /// proves nothing about it, so the change may still have been made.
+    pub fn after(self, uncertain: bool) -> Self {
+        match self {
+            Self::Unsent if uncertain => Self::Unanswered,
+            failure => failure,
+        }
+    }
+}
+
+pub fn rename_reply(result: Result<Vec<u8>, CallError>) -> Result<Renamed, Failure> {
+    reply(Op::AgentRename, result)
+}
+
+pub fn set_avatar_reply(result: Result<Vec<u8>, CallError>) -> Result<AvatarChanged, Failure> {
+    let changed: AvatarChanged = reply(Op::AgentSetAvatar, result)?;
+    if !changed.applied {
+        log_line!("agent.set_avatar reply did not confirm an applied avatar");
+        return Err(Failure::Unanswered);
+    }
+    Ok(changed)
+}
+
+pub fn dispose_reply(result: Result<Vec<u8>, CallError>) -> Result<Disposed, Failure> {
+    reply(Op::AgentDispose, result)
+}
+
+pub fn persona_choices_reply(
+    result: Result<Vec<u8>, CallError>,
+) -> Result<PersonaChoices, Failure> {
+    reply(Op::CoreAgentPersonaChoices, result)
+}
+
+pub fn set_persona_reply(result: Result<Vec<u8>, CallError>) -> Result<PersonaChanged, Failure> {
+    reply(Op::CoreAgentSetPersona, result)
+}
+
+pub fn open_work_reply(result: Result<Vec<u8>, CallError>) -> Result<OpenWork, Failure> {
+    reply(Op::CoreAgentOpenWork, result)
+}
+
+pub fn reply<T: DeserializeOwned>(
+    op: Op,
+    result: Result<Vec<u8>, CallError>,
+) -> Result<T, Failure> {
+    let bytes = match result {
+        Ok(bytes) => bytes,
+        Err(CallError::Module(refusal)) => {
+            log_line!("{}: {}: {}", op.name(), refusal.code, refusal.message);
+            return Err(Failure::Refused(refusal.code));
+        }
+        Err(error) => {
+            log_line!("{}: {error}", op.name());
+            return Err(if maybe_sent(&error) {
+                Failure::Unanswered
+            } else {
+                Failure::Unsent
+            });
+        }
+    };
+    decode(&bytes).map_err(|error| {
+        log_line!("{} reply: {error}", op.name());
+        Failure::Unanswered
+    })
+}
+
+#[cfg(test)]
+mod tests;

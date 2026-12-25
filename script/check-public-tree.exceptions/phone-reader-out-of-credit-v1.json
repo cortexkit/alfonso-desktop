@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/phone-reader-out-of-credit-v1/01-details-out-of-credit.json",
+    "category": "execution-id",
+    "sha256": "b682cd31124e938e736e4b261a69b1ca9c2dd532e68a77953fcdb108e3849b7c",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-out-of-credit-v1/02-newest-page-out-of-credit.json",
+    "category": "execution-id",
+    "sha256": "bf38538e625e99dd6e99014c4a162a2bea1c7ba1040492b9927d1c19e748722a",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-out-of-credit-v1/03-claim-out-of-credit.json",
+    "category": "execution-id",
+    "sha256": "fc2f709c6e33522ecf59a3b401c323e2c38eef1c77c126978e481ddf9074a082",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-out-of-credit-v1/04-details-permanent-no-code.json",
+    "category": "execution-id",
+    "sha256": "d402360960adb6c55428ba9d92560eca36c7b3a2a5bd39753f66637b6bb1b500",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

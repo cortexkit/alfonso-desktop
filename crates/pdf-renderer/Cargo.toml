@@ -1,0 +1,35 @@
+[package]
+# The program that reads PDF documents for the app: `alfonso-desktop-pdf`.
+# The app starts it for each page count or page image it needs and talks to
+# it over a pipe, so a document that crashes or exhausts the parser takes
+# down only this program. It is the only crate that depends on the PDF
+# library; the app depends on `alfonso-pdf-wire` alone.
+name = "alfonso-pdf-renderer"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "alfonso-desktop-pdf"
+path = "src/main.rs"
+
+[dependencies]
+alfonso-pdf-wire = { path = "../pdf-wire" }
+# The PDF parser and rasterizer, at the version tested on macOS, Windows and
+# Linux. Its default features embed the standard fonts, so a document that
+# names Helvetica without embedding it still draws its text.
+hayro = "=0.10.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Keeps the program startable on systems with an older glibc.
+alfonso-older-glibc = { path = "../older-glibc" }
+
+[dev-dependencies]
+# The PDF documents the pipe tests send, generated in code.
+alfonso-pdf-wire = { path = "../pdf-wire", features = ["test-support"] }
+# Generate a compressed page for the allocation-limit test.
+flate2 = "1"
+# The app's client, run against this renderer in one test as the app runs
+# it.
+alfonso-pdf-client = { path = "../pdf-client", features = ["test-support"] }

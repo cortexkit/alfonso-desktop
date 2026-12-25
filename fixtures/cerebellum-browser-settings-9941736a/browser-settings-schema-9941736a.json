@@ -1,0 +1,155 @@
+{
+  "properties": {
+    "browser_exit_observation_deadline_ms": {
+      "default": 5000,
+      "description": "Milliseconds to confirm the browser has exited after it is told to close, apart from the close time limit.",
+      "maximum": 5000,
+      "minimum": 1,
+      "title": "Browser exit check time limit",
+      "type": "integer",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "expert"
+    },
+    "browser_idle_timeout_ms": {
+      "default": 600000,
+      "description": "Milliseconds without agent activity before the agent browser closes.",
+      "maximum": 86400000,
+      "minimum": 1,
+      "title": "Close an unused browser after",
+      "type": "integer",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "advanced"
+    },
+    "executable_path": {
+      "default": "",
+      "description": "Legacy browser program path, retained for settings validation only.",
+      "title": "Browser program",
+      "type": "string",
+      "x-ck-apply": "module_restart",
+      "x-ck-hidden": true,
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "advanced"
+    },
+    "expected_identity": {
+      "default": "",
+      "description": "Legacy browser program identity, retained for settings validation only.",
+      "title": "Expected browser identity",
+      "type": "string",
+      "x-ck-apply": "module_restart",
+      "x-ck-hidden": true,
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "advanced"
+    },
+    "launch_handshake_deadline_ms": {
+      "default": 10000,
+      "description": "Milliseconds the browser may take to start, including the system's first check of its signature.",
+      "maximum": 30000,
+      "minimum": 1,
+      "title": "Browser start time limit",
+      "type": "integer",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "expert"
+    },
+    "mode": {
+      "default": "off",
+      "description": "Find and verify the stable version of Google Chrome when a Fonso needs a browser.",
+      "oneOf": [
+        {
+          "const": "automatic",
+          "title": "Automatic"
+        },
+        {
+          "const": "off",
+          "title": "Off"
+        }
+      ],
+      "title": "Fonso browser",
+      "type": "string",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "navigation_settle_deadline_ms": {
+      "default": 10000,
+      "description": "How long a page may take to finish loading, in milliseconds.",
+      "maximum": 30000,
+      "minimum": 501,
+      "title": "Page load time limit",
+      "type": "integer",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "expert"
+    },
+    "termination_grace_period_ms": {
+      "default": 5000,
+      "description": "How long the browser gets to close by itself, in milliseconds.",
+      "maximum": 5000,
+      "minimum": 1,
+      "title": "Browser close time limit",
+      "type": "integer",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "expert"
+    },
+    "website_approval": {
+      "default": "each_site",
+      "description": "Choose whether one approval covers public websites or each website asks separately.",
+      "enum": [
+        "all_sites",
+        "each_site"
+      ],
+      "title": "Website approval",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-bound": "raise_only",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-level": "simple",
+      "x-ck-ordering": [
+        "all_sites",
+        "each_site"
+      ],
+      "x-ck-safety": {
+        "balanced": {
+          "line": "Each new website asks you",
+          "value": "each_site"
+        },
+        "careful": {
+          "line": "Each new website asks you",
+          "value": "each_site"
+        },
+        "locked": {
+          "line": "Each new website asks you",
+          "value": "each_site"
+        },
+        "open": {
+          "line": "One approval covers every website",
+          "value": "all_sites"
+        }
+      }
+    }
+  },
+  "title": "Fonso browser",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "x-ck-level": "simple"
+}

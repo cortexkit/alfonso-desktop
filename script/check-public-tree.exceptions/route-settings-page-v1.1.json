@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/route-settings-page-v1.1/page.json",
+    "category": "account-id",
+    "sha256": "d42e73b72471ceb984d071ed00c218da8169c84e867e3b2ec8bc49cdc10f7a9f",
+    "reason": "Short account names invented for AI Model Routing's samples, none of them a real account"
+  },
+  {
+    "path": "fixtures/route-settings-page-v1.1/paid-choice.json",
+    "category": "account-id",
+    "sha256": "b33737831261b223c3e80c1e72906358b4c5fbbd544cc27e445334d2cdcfba51",
+    "reason": "Short account names invented for AI Model Routing's samples, none of them a real account"
+  }
+]

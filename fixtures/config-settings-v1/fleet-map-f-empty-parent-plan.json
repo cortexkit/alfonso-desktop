@@ -1,0 +1,638 @@
+{
+  "reply": {
+    "op": "config.plan",
+    "view": {
+      "base_revision": 0,
+      "digest": "sha256:976e80718380d58fcbd976b851316932200170adfe2227397b0330a0b8eee99d",
+      "plan": {
+        "active_generations": {},
+        "base_generation": 0,
+        "base_revision": 0,
+        "changeset": {
+          "affected_projects": [],
+          "apply_plan": {
+            "edit_plan": {
+              "unstamped": true,
+              "write_back": [
+                {
+                  "candidate_digest": "sha256:58b74803d3f84048d49c634a74fa6b7abedd6cc414a8a70963f935b4b7699a62",
+                  "expected": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "module_id": "demo",
+                  "path": "/home/example/cortexkit/demo.jsonc",
+                  "plan_time_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+                }
+              ]
+            },
+            "fleet_records": [
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/alfonso",
+                "record_digest": "7fc0a2ffd89854534fa4be125fa9077ed6db4e8ab57f701d83f85f4a767ec47f",
+                "record_id": "33333333333333333333333333333333"
+              },
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/alfonso_default",
+                "record_digest": "20d156e0cad0f4f8c428b3397b8f9f76014f30623bd42a10cc762810777a7b72",
+                "record_id": "22222222222222222222222222222222"
+              },
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/at_limit",
+                "record_digest": "65d0b190f12dcd98570a7ecbb63027decfa4bb720c06ffb40d0a9ad8aba461f0",
+                "record_id": "66666666666666666666666666666666"
+              },
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/media",
+                "record_digest": "f84ee3349ba3ecd0aba3f8584702288aadb457cb3ab0a6a40e21fb41b3af00b2",
+                "record_id": "88888888888888888888888888888888"
+              },
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/overall",
+                "record_digest": "2ef8fffd97b10b62eac0690eaed55e30524266d8eef97910bcaaab53ffef5eed",
+                "record_id": "11111111111111111111111111111111"
+              },
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/project",
+                "record_digest": "ab9e76fbf23c67016212c987f4f30c9aabad1cb9bd5b3ab78c08131729c8c1b6",
+                "record_id": "44444444444444444444444444444444"
+              },
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/sign_in",
+                "record_digest": "433ea46f9a5b3a84f3e8ab2c4498ebbdeb9859dc1028a433264aa260b118c9fd",
+                "record_id": "55555555555555555555555555555555"
+              },
+              {
+                "applies": true,
+                "fleet_id": "fleet-test",
+                "generation": 1,
+                "module_id": "demo",
+                "pointer": "/spend_limits/when_unreachable",
+                "record_digest": "927e97cc997390f99b00be2e14f0a498315cc26889368bc0a11e64371f7110ad",
+                "record_id": "77777777777777777777777777777777"
+              }
+            ],
+            "module_transitions": {
+              "demo": {
+                "deferred_live_fields": [],
+                "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+                "transition": "live",
+                "waits_for_daemon_restart": false,
+                "waits_for_next_start": false,
+                "whole_generation": true
+              }
+            },
+            "operation": "change",
+            "previous": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "demo": {
+                          "program": "/home/example/program",
+                          "registration_channel": true
+                        }
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "spend_limits": {
+                            "description": "Spend limits",
+                            "properties": {
+                              "alfonso": {
+                                "default": {},
+                                "description": "Limits by group",
+                                "patternProperties": {
+                                  "^[a-z0-9]+$": {
+                                    "description": "Limit",
+                                    "properties": {
+                                      "amount": {
+                                        "description": "Amount",
+                                        "type": "integer",
+                                        "x-ck-required": true
+                                      },
+                                      "period": {
+                                        "description": "Period",
+                                        "type": "string",
+                                        "x-ck-required": true
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "period"
+                                    ],
+                                    "type": "object",
+                                    "unevaluatedProperties": false
+                                  }
+                                },
+                                "type": "object",
+                                "unevaluatedProperties": false,
+                                "x-ck-fleet": true
+                              },
+                              "alfonso_default": {
+                                "default": 10,
+                                "description": "Default limit",
+                                "type": "integer",
+                                "x-ck-fleet": true
+                              },
+                              "at_limit": {
+                                "default": "refuse",
+                                "description": "At the limit",
+                                "type": "string",
+                                "x-ck-fleet": true
+                              },
+                              "media": {
+                                "description": "Media",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array",
+                                "x-ck-fleet": true,
+                                "x-ck-kind": "json",
+                                "x-ck-required": false
+                              },
+                              "overall": {
+                                "default": 50,
+                                "description": "Overall limit",
+                                "type": "integer",
+                                "x-ck-fleet": true
+                              },
+                              "project": {
+                                "default": {},
+                                "description": "Limits by project",
+                                "patternProperties": {
+                                  "^[a-z0-9]+$": {
+                                    "description": "Limit",
+                                    "properties": {
+                                      "amount": {
+                                        "description": "Amount",
+                                        "type": "integer",
+                                        "x-ck-required": true
+                                      },
+                                      "period": {
+                                        "description": "Period",
+                                        "type": "string",
+                                        "x-ck-required": true
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "period"
+                                    ],
+                                    "type": "object",
+                                    "unevaluatedProperties": false
+                                  }
+                                },
+                                "type": "object",
+                                "unevaluatedProperties": false,
+                                "x-ck-fleet": true
+                              },
+                              "sign_in": {
+                                "default": {},
+                                "description": "Limits by sign-in",
+                                "patternProperties": {
+                                  "^[a-z0-9]+$": {
+                                    "description": "Limit",
+                                    "properties": {
+                                      "amount": {
+                                        "description": "Amount",
+                                        "type": "integer",
+                                        "x-ck-required": true
+                                      },
+                                      "period": {
+                                        "description": "Period",
+                                        "type": "string",
+                                        "x-ck-required": true
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "period"
+                                    ],
+                                    "type": "object",
+                                    "unevaluatedProperties": false
+                                  }
+                                },
+                                "type": "object",
+                                "unevaluatedProperties": false,
+                                "x-ck-fleet": true
+                              },
+                              "when_unreachable": {
+                                "default": "continue",
+                                "description": "When unreachable",
+                                "type": "string",
+                                "x-ck-fleet": true
+                              }
+                            },
+                            "type": "object",
+                            "unevaluatedProperties": false
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/demo.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"demo\",\"path\":\"/home/example/cortexkit/demo.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {}
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"demo\",\"path\":\"/home/example/program\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/program",
+                      "raw": "sha256:868d6bd28d3a6fa8e5ab189904db15df65f49ea4369735a771678aad32ab23b4"
+                    }
+                  }
+                }
+              }
+            },
+            "review": null,
+            "reviewed_programs": {
+              "demo": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "rollback_to": null,
+            "snapshot": {
+              "\"Daemon\"": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "modules": {
+                        "demo": {
+                          "program": "/home/example/program",
+                          "registration_channel": true
+                        }
+                      },
+                      "version": 1
+                    }
+                  }
+                }
+              },
+              "{\"Declaration\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "op": "config.declare",
+                      "project_dirs": [],
+                      "schema": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "properties": {
+                          "spend_limits": {
+                            "description": "Spend limits",
+                            "properties": {
+                              "alfonso": {
+                                "default": {},
+                                "description": "Limits by group",
+                                "patternProperties": {
+                                  "^[a-z0-9]+$": {
+                                    "description": "Limit",
+                                    "properties": {
+                                      "amount": {
+                                        "description": "Amount",
+                                        "type": "integer",
+                                        "x-ck-required": true
+                                      },
+                                      "period": {
+                                        "description": "Period",
+                                        "type": "string",
+                                        "x-ck-required": true
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "period"
+                                    ],
+                                    "type": "object",
+                                    "unevaluatedProperties": false
+                                  }
+                                },
+                                "type": "object",
+                                "unevaluatedProperties": false,
+                                "x-ck-fleet": true
+                              },
+                              "alfonso_default": {
+                                "default": 10,
+                                "description": "Default limit",
+                                "type": "integer",
+                                "x-ck-fleet": true
+                              },
+                              "at_limit": {
+                                "default": "refuse",
+                                "description": "At the limit",
+                                "type": "string",
+                                "x-ck-fleet": true
+                              },
+                              "media": {
+                                "description": "Media",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array",
+                                "x-ck-fleet": true,
+                                "x-ck-kind": "json",
+                                "x-ck-required": false
+                              },
+                              "overall": {
+                                "default": 50,
+                                "description": "Overall limit",
+                                "type": "integer",
+                                "x-ck-fleet": true
+                              },
+                              "project": {
+                                "default": {},
+                                "description": "Limits by project",
+                                "patternProperties": {
+                                  "^[a-z0-9]+$": {
+                                    "description": "Limit",
+                                    "properties": {
+                                      "amount": {
+                                        "description": "Amount",
+                                        "type": "integer",
+                                        "x-ck-required": true
+                                      },
+                                      "period": {
+                                        "description": "Period",
+                                        "type": "string",
+                                        "x-ck-required": true
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "period"
+                                    ],
+                                    "type": "object",
+                                    "unevaluatedProperties": false
+                                  }
+                                },
+                                "type": "object",
+                                "unevaluatedProperties": false,
+                                "x-ck-fleet": true
+                              },
+                              "sign_in": {
+                                "default": {},
+                                "description": "Limits by sign-in",
+                                "patternProperties": {
+                                  "^[a-z0-9]+$": {
+                                    "description": "Limit",
+                                    "properties": {
+                                      "amount": {
+                                        "description": "Amount",
+                                        "type": "integer",
+                                        "x-ck-required": true
+                                      },
+                                      "period": {
+                                        "description": "Period",
+                                        "type": "string",
+                                        "x-ck-required": true
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "period"
+                                    ],
+                                    "type": "object",
+                                    "unevaluatedProperties": false
+                                  }
+                                },
+                                "type": "object",
+                                "unevaluatedProperties": false,
+                                "x-ck-fleet": true
+                              },
+                              "when_unreachable": {
+                                "default": "continue",
+                                "description": "When unreachable",
+                                "type": "string",
+                                "x-ck-fleet": true
+                              }
+                            },
+                            "type": "object",
+                            "unevaluatedProperties": false
+                          }
+                        },
+                        "type": "object",
+                        "unevaluatedProperties": false,
+                        "x-ck-apply": "live",
+                        "x-ck-layers": [
+                          "user"
+                        ]
+                      },
+                      "user_file": "/home/example/cortexkit/demo.jsonc"
+                    }
+                  }
+                }
+              },
+              "{\"Entry\":\"demo\"}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "program": "/home/example/program",
+                      "registration_channel": true
+                    }
+                  }
+                }
+              },
+              "{\"Layer\":{\"module\":\"demo\",\"path\":\"/home/example/cortexkit/demo.jsonc\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "spend_limits": {}
+                    }
+                  }
+                }
+              },
+              "{\"Program\":{\"module\":\"demo\",\"path\":\"/home/example/program\"}}": {
+                "kind": "value",
+                "value": {
+                  "state": {
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "state": "present"
+                  },
+                  "value": {
+                    "kind": "value",
+                    "value": {
+                      "file": {
+                        "device": "1",
+                        "inode": "1",
+                        "platform": "unix"
+                      },
+                      "length": 15,
+                      "path": "/home/example/program",
+                      "raw": "sha256:868d6bd28d3a6fa8e5ab189904db15df65f49ea4369735a771678aad32ab23b4"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "fields": [],
+          "launch_manifests": {},
+          "policy_changes": [
+            {
+              "kind": "layer_file",
+              "layer": "user",
+              "module_id": "demo",
+              "new": {
+                "bytes": 24,
+                "sha256": "58b74803d3f84048d49c634a74fa6b7abedd6cc414a8a70963f935b4b7699a62"
+              },
+              "old": {
+                "bytes": 2,
+                "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+              }
+            }
+          ]
+        },
+        "daemon_incarnation": "example-daemon",
+        "input_vector": {
+          "inputs": {
+            "module:\"demo\"": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            },
+            "subc.jsonc": {
+              "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "state": "present"
+            }
+          }
+        }
+      },
+      "unstamped": true
+    }
+  },
+  "request": {
+    "base_generations": {
+      "demo": 0
+    },
+    "edits": [
+      {
+        "layer": "user",
+        "module_id": "demo",
+        "path": "/spend_limits",
+        "set": {}
+      }
+    ],
+    "op": "config.plan"
+  },
+  "user_file_after_apply": "{\n  \"spend_limits\": {}\n}"
+}

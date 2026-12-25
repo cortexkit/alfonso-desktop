@@ -1,0 +1,15 @@
+{
+  "reply": {
+    "eventId": "local-ev:19:<local-room-id>:1:2",
+    "roomId": "<local-room-id>",
+    "state": "committed"
+  },
+  "request": {
+    "method": "rooms.post",
+    "params": {
+      "roomId": "<local-room-id>",
+      "sendId": "local-post",
+      "text": "From the phone"
+    }
+  }
+}

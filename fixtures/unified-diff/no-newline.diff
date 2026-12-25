@@ -1,0 +1,7 @@
+--- a/end.txt
++++ b/end.txt
+@@ -8 +9 @@
+-end old
+\ No newline at end of file
++end new
+\ No newline at end of file

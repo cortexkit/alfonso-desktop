@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/ck-setup-stream-live-v1/clean-mac-21-parts.jsonl",
+    "category": "home-path",
+    "sha256": "25deb56140780e1fd8e86418295a40e483be94df222fb18888615000e0b2bb70",
+    "reason": "The account on the empty test computer is called cortexkit; the folder names no person"
+  }
+]

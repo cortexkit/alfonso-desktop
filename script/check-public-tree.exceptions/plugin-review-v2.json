@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/plugin-review-v2/api-key.json",
+    "category": "host",
+    "sha256": "55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  },
+  {
+    "path": "fixtures/plugin-review-v2/slack-first-install.json",
+    "category": "host",
+    "sha256": "915fe57db8725746101234f95583627c71bade54d0cca172bdb41da0e4cdf681",
+    "reason": "Google's, Slack's and other public tool servers, named by the sample plugins."
+  }
+]

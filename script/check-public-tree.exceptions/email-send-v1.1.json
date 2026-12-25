@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/email-send-v1.1/calls.json",
+    "category": "account-id",
+    "sha256": "b7743290d611b0d00fbde6e1e0f32b6d97b3557748e7b1d63fe58ee2834b9a8d",
+    "reason": "Invented account names in Service Connections' samples."
+  }
+]

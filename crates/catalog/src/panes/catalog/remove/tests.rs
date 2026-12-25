@@ -1,0 +1,224 @@
+use serde_json::{Value, json};
+use subc_client_rs::CallError;
+
+use super::*;
+use crate::wire::projects::catalog_remove::{preview_reply, remove_reply};
+
+fn package(name: &str, kind: &str) -> Package {
+    let mut row = json!({
+        "name": name,
+        "kind": kind,
+        "latest_version": "1.0.0",
+        "summary": "A package.",
+        "first_party": true,
+        "published_at": "2026-12-07T09:00:00Z",
+    });
+    if kind == "memory-profile" {
+        row["memory"] = json!({"role": "project", "serves": ["@cortexkit/domain-software"]});
+    }
+    serde_json::from_value(row).unwrap()
+}
+
+/// The reply of the served removal sample `case` in `file`.
+fn served(file: &str, case: &str) -> Result<Vec<u8>, CallError> {
+    let all: Vec<Value> = serde_json::from_str(file).unwrap();
+    let record = all
+        .into_iter()
+        .find(|record| record["case"] == case)
+        .unwrap_or_else(|| panic!("no sample {case}"));
+    match &record["error"] {
+        Value::Null => Ok(record["reply_bytes"].as_str().unwrap().as_bytes().to_vec()),
+        error => Err(CallError::Module(
+            serde_json::from_value(error.clone()).unwrap(),
+        )),
+    }
+}
+
+fn fleet(case: &str) -> Result<Vec<u8>, CallError> {
+    served(fixture!("catalog-remove-v1/fleet.json"), case)
+}
+
+fn resets(case: &str) -> Result<Vec<u8>, CallError> {
+    served(fixture!("catalog-remove-v1/project-resets.json"), case)
+}
+
+/// Names a user as the scenes' fleet does: the sample Alfonso is Alma, and
+/// projects and kinds by their ids.
+fn name(user: &User) -> String {
+    match user.id.as_str() {
+        "agent_0000000000000042" => "Alma".into(),
+        "@cortexkit/domain-software" => "Software engineering projects".into(),
+        id => id.into(),
+    }
+}
+
+fn short(name: &str) -> String {
+    name.rsplit('/').next().unwrap_or(name).into()
+}
+
+/// A removal of `package` whose plan answered `answer`.
+fn planned(package: &str, answer: PlanAnswer) -> Removals {
+    let mut removals = Removals::default();
+    assert!(removals.previewing(package));
+    assert!(!removals.previewing(package), "one read at a time");
+    assert!(removals.planned(package, answer));
+    removals
+}
+
+/// A persona an Alfonso runs on goes in one press: Prefrontal moves the
+/// Alfonso to the standard persona when Entorhinal detaches the use.
+#[test]
+fn a_persona_in_use_is_removed_in_one_press() {
+    let name_of = "@example/fleet-persona";
+    let removals = planned(name_of, preview_reply(fleet("preview_detach")));
+    let shown = removal_box(
+        &package(name_of, "persona"),
+        removals.of(name_of).unwrap(),
+        name,
+        short,
+    );
+    assert_eq!(shown.title, "Remove fleet-persona?");
+    assert_eq!(shown.groups.len(), 1);
+    assert_eq!(shown.groups[0].label, "Runs on it");
+    assert_eq!(
+        shown.lines,
+        [(
+            Tone::Text,
+            "A Fonso always runs on a persona. Removing fleet-persona moves Alma to the standard Fonso persona, then uninstalls it from all your computers.".into()
+        )]
+    );
+    assert_eq!(shown.button, Some(("Move Alma and uninstall".into(), true)));
+    assert_eq!(shown.close, CANCEL);
+}
+
+/// A memory pack's projects are named in the words, with the default
+/// pack they go back to.
+#[test]
+fn a_memory_pack_names_its_projects_and_their_default() {
+    let name_of = "@cortexkit/memory-old";
+    let removals = planned(name_of, preview_reply(resets("preview_default_reset")));
+    let shown = removal_box(
+        &package(name_of, "memory-profile"),
+        removals.of(name_of).unwrap(),
+        name,
+        short,
+    );
+    assert!(shown.groups.is_empty());
+    assert_eq!(
+        shown.lines[0].1,
+        "Two projects use it: a-project and served-project. It can\u{2019}t be removed while they do."
+    );
+    assert!(
+        shown.lines[1]
+            .1
+            .starts_with("Removing it from both puts each project back on its kind\u{2019}s default pack (memory-swe)."),
+        "{}",
+        shown.lines[1].1
+    );
+    assert_eq!(
+        shown.button,
+        Some(("Remove from both and uninstall".into(), true))
+    );
+}
+
+/// A pack a kind of project uses as its default has no action, only why.
+#[test]
+fn a_kinds_default_pack_cannot_be_removed() {
+    let name_of = "@cortexkit/memory-old";
+    let removals = planned(name_of, preview_reply(resets("refusing_uses_only")));
+    let shown = removal_box(
+        &package(name_of, "memory-profile"),
+        removals.of(name_of).unwrap(),
+        name,
+        short,
+    );
+    assert_eq!(shown.title, "memory-old can\u{2019}t be removed");
+    assert_eq!(
+        shown.lines,
+        [(
+            Tone::Text,
+            "It\u{2019}s the default memory pack for Software engineering projects, so it can\u{2019}t be removed.".into()
+        )]
+    );
+    assert_eq!(shown.button, None);
+    assert_eq!(shown.close, CLOSE);
+}
+
+/// A plan changed since the person confirmed it is read again and shown
+/// with a notice; its confirmation is a new plan, under a new key, and a
+/// retry of one plan keeps its key.
+#[test]
+fn a_stale_plan_is_read_again_and_confirmed_under_a_new_key() {
+    let name_of = "@example/fleet-persona";
+    let mut removals = planned(name_of, preview_reply(fleet("preview")));
+    let first = removals.of(name_of).unwrap().plan().unwrap().digest.clone();
+    let key = removals.key(name_of, &first, || "k1".into());
+    assert_eq!(removals.key(name_of, &first, || "k2".into()), key);
+    removals.removing(name_of, &first, key.clone());
+    assert!(removals.out(name_of));
+    assert!(
+        !removals.previewing(name_of),
+        "nothing is read while it is out"
+    );
+    let answered = removals.answered(&key, remove_reply(fleet("stale_confirmation")));
+    assert_eq!(answered.preview.as_deref(), Some(name_of));
+    assert!(!removals.out(name_of));
+    removals.planned(name_of, preview_reply(fleet("preview_detach")));
+    let removing = removals.of(name_of).unwrap();
+    assert!(removing.stale);
+    let second = removing.plan().unwrap().digest.clone();
+    assert_ne!(second, first);
+    assert_eq!(removals.key(name_of, &second, || "k2".into()), "k2");
+    let removing = removals.of(name_of).unwrap();
+    let shown = removal_box(&package(name_of, "persona"), removing, name, short);
+    assert_eq!(shown.lines[0], (Tone::Notice, STALE.into()));
+}
+
+/// A removed package says so; a refused removal keeps its plan and words,
+/// to confirm again.
+#[test]
+fn a_removal_ends_removed_or_in_words() {
+    let name_of = "@example/fleet-persona";
+    let mut removals = planned(name_of, preview_reply(fleet("preview_detach")));
+    let digest = removals.of(name_of).unwrap().plan().unwrap().digest.clone();
+    removals.removing(name_of, &digest, "k1".into());
+    let busy = removal_box(
+        &package(name_of, "persona"),
+        removals.of(name_of).unwrap(),
+        name,
+        short,
+    );
+    assert_eq!(busy.button, Some((REMOVING.into(), false)));
+    removals.answered("k1", remove_reply(fleet("step_1_peer")));
+    let refused = removal_box(
+        &package(name_of, "persona"),
+        removals.of(name_of).unwrap(),
+        name,
+        short,
+    );
+    assert_eq!(refused.lines.last().unwrap().0, Tone::Notice);
+    assert_eq!(
+        refused.button,
+        Some(("Move Alma and uninstall".into(), true))
+    );
+    removals.removing(name_of, &digest, "k1".into());
+    let answered = removals.answered("k1", remove_reply(fleet("removed")));
+    assert_eq!(answered.finished.as_deref(), Some(name_of));
+    let removed = removal_box(
+        &package(name_of, "persona"),
+        removals.of(name_of).unwrap(),
+        name,
+        short,
+    );
+    assert_eq!(removed.title, "fleet-persona is removed");
+    assert_eq!(removed.button, None);
+}
+
+/// The press names the plan's digest, so it authorizes that plan only.
+#[test]
+fn the_gate_names_the_plan() {
+    let one = remove_operation("@a/b", "d1", "k1");
+    assert_eq!(one.kind, "catalog.remove_from_all");
+    assert_ne!(remove_operation("@a/b", "d2", "k1").choice, one.choice);
+    assert_ne!(remove_operation("@a/c", "d1", "k1").target, one.target);
+}

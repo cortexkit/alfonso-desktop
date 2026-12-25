@@ -1,0 +1,841 @@
+//! The review that Revoke… opens on a permission shared across computers:
+//! one grant the person approved for several of their computers at once.
+//! It names who holds the permission, what it covers and which computers
+//! lose it, starts on every computer, and offers this computer alone where
+//! the list allows it. Opening it, choosing a scope and its permission
+//! changing under it send nothing and ask nothing of the input gate. Only
+//! the red button's own press can send the removal, once, and only while
+//! everything the review showed still holds.
+//!
+//! One window at most holds a live review of a given module's permission
+//! ([`Held::Permission`]): opening it from another window brings that one
+//! forward, and the review never moves between windows, so its press is
+//! always the press of the window that drew it. Once anything it showed
+//! changes, the review says so and can only close; it then holds nothing,
+//! so another window may review the row that took its place.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use alfonso_core::model::Model;
+use alfonso_core::panes::permissions::{self as rules, Removals, Review, review_of};
+use alfonso_core::wire::permissions::{Grant, Identity, Permissions, RemovalScope};
+use rune::{Cursor, El, Key, KeyEvent, Mods, Tx, col, el, row, text};
+
+use super::one_holder::{By, Held};
+use super::{BODY_TAB, Dialog, Foot, FootAction, Frame, Ground, Head, Weight, foot_action};
+use crate::icons;
+use crate::panes::permissions::named_agent;
+use crate::shown::Shown;
+use crate::source::Data;
+use crate::source::screen_reader::{self, Target};
+use crate::state::{App, InWindow, WindowId};
+use crate::ui::icon;
+use crate::ui::scale::{META, PAGE, RADIUS_CARD, S2, S4, S6, S8, S12, S16, TEXT, TITLE};
+use crate::views::Component;
+
+/// Cancel, which closes the review and sends nothing.
+pub(crate) const CANCEL: &str = "permission-review-cancel";
+/// Close, the only button of a review whose permission changed.
+pub(crate) const CLOSE: &str = "permission-review-close";
+
+/// The review's width: room for Cancel, the note that this computer
+/// confirms, and the red button on one line.
+const WIDTH: f32 = 500.;
+/// The round mark beside each scope, filled while it is chosen.
+const MARK: f32 = 14.;
+/// The ring left showing inside a chosen scope's mark.
+const MARK_RING: f32 = 4.;
+
+/// Counts the reviews opened this session, so each opening has a number no
+/// other has had: a press drawn for one review never acts on another.
+static OPENINGS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn next_opening() -> u64 {
+    OPENINGS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The red button of the review numbered `serial`, as drawn for its scope
+/// change numbered `page`. A press begun before the scope changed, or on
+/// another review, lands on no element of this name.
+pub(crate) fn revoke_key(serial: u64, page: u64) -> String {
+    format!("permission-review-revoke-{serial}-{page}")
+}
+
+/// The choice of `scope` in the review.
+pub(crate) fn choice_key(scope: RemovalScope) -> String {
+    format!("permission-review-{}", scope.wire())
+}
+
+/// One review, in the window that opened it.
+pub struct Opened {
+    /// This opening's number among every review opened this session.
+    serial: u64,
+    /// The Permissions pane whose row opened the review. The review holds
+    /// only while that pane still shows on the page it was opened on.
+    pane: u64,
+    /// The page the window showed when the review opened.
+    view: String,
+    /// The permission reviewed.
+    identity: Identity,
+    /// What the review read when it opened, with the wider scope if offered.
+    initial: Review,
+    /// What it read for this computer alone, when offered as an alternative.
+    local: Option<Review>,
+    /// The scope chosen now.
+    scope: RemovalScope,
+    /// How many times the scope was changed, so a press drawn before a
+    /// change, even a change away and back, never acts after it.
+    page: u64,
+    /// The connection the review was opened on: a drop or a return since
+    /// changes what a press would go out on.
+    link: u64,
+    /// Something the review showed changed: it says so and can only close.
+    invalidated: bool,
+}
+
+impl Opened {
+    /// What the review holds while it can still send: the module's
+    /// permission by its provider id. A review whose permission changed
+    /// holds nothing, so the row that replaced it can be reviewed in any
+    /// window.
+    pub(super) fn held(&self) -> Option<Held> {
+        (!self.invalidated).then(|| Held::Permission {
+            module: self.identity.module.clone(),
+            id: self.identity.id.clone(),
+        })
+    }
+
+    /// The pane the keyboard goes back to when the review closes.
+    pub(super) fn pane(&self) -> u64 {
+        self.pane
+    }
+
+    /// The review for the scope chosen now.
+    fn review(&self) -> &Review {
+        match (self.scope, &self.local) {
+            (RemovalScope::ThisComputer, Some(local)) => local,
+            _ => &self.initial,
+        }
+    }
+}
+
+/// The listed row of `identity`, its initial review, and any alternative.
+/// None when a removal is no longer offered.
+fn reviews_now(s: &App, identity: &Identity) -> Option<(Grant, Review, Option<Review>)> {
+    let (held, removals) = (&s.data.permissions, &s.data.permission_removals);
+    reviews_in(
+        held,
+        removals,
+        &s.model,
+        s.fleet_model().now,
+        identity,
+        s.data.module_names.permissions_revoke_all(),
+    )
+    .map(|(grant, initial, local)| (grant.clone(), initial, local))
+}
+
+/// The row of `identity` on the page's list `held`, if it is there, also as
+/// a module that can't be reached was last read.
+fn listed<'a>(held: &'a Permissions, identity: &Identity) -> Option<&'a Grant> {
+    held.inventory
+        .as_ref()?
+        .shown()
+        .find(|grant| grant.identity().as_ref() == Some(identity))
+}
+
+/// [`reviews_now`] over the list `held` and the removals `removals`, the
+/// model's names and the time `now`, without copying the row.
+fn reviews_in<'a>(
+    held: &'a Permissions,
+    removals: &Removals,
+    model: &Model,
+    now: i64,
+    identity: &Identity,
+    revoke_all: bool,
+) -> Option<(&'a Grant, Review, Option<Review>)> {
+    let grant = listed(held, identity)?;
+    // A permission that ran out while reviewed has nothing left to remove.
+    if grant.expires_at.is_some_and(|at| at <= now) {
+        return None;
+    }
+    let review = |scope| {
+        review_of(held, removals, model, grant, scope, revoke_all)
+            .filter(|review| review.confirm.is_some())
+    };
+    let local = review(RemovalScope::ThisComputer);
+    match review(RemovalScope::AllComputers) {
+        Some(all) => Some((grant, all, local)),
+        None => Some((grant, local?, None)),
+    }
+}
+
+/// Whether everything `opened`, in the window `window`, showed still holds:
+/// the same connection, the pane that opened it on the same page, and the
+/// same permission reading the same for each scope, which covers its
+/// holder, what it is for and covers, the computers each scope names with
+/// their names, and which scopes are offered. Times and answers the review
+/// doesn't show change nothing here.
+fn holds(s: &App, window: WindowId, opened: &Opened) -> bool {
+    !opened.invalidated
+        && s.data.permission_reads.link() == opened.link
+        && s.view_of(window).id == opened.view
+        && s.shown_panes(window)
+            .contains(&(opened.pane, Component::Permissions))
+        && reviews_now(s, &opened.identity)
+            .is_some_and(|(_, initial, local)| initial == opened.initial && local == opened.local)
+}
+
+/// The review on top of the window `window`, if one is.
+fn top(s: &App, window: WindowId) -> Option<&Opened> {
+    match s.windows.get(window).dialog.as_ref()? {
+        Dialog::PermissionReview(opened) => Some(opened),
+        _ => None,
+    }
+}
+
+fn top_mut(s: &mut App, window: WindowId) -> Option<&mut Opened> {
+    match s.windows.get_mut(window).dialog.as_mut()? {
+        Dialog::PermissionReview(opened) => Some(opened),
+        _ => None,
+    }
+}
+
+/// Opens the review of the shared permission `identity` from its row in
+/// the pane `pane`, for the press or key `tx` handles. Another window
+/// holding a live review of that module's permission is brought forward
+/// instead, and nothing opens here; the review there stays where it is.
+/// Nothing opens on a key's repeat, under another dialog or menu, or for a
+/// row that offers no review now. Opening sends nothing and spends nothing
+/// at the gate.
+pub(crate) fn open(s: &mut App, pane: u64, identity: &Identity, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    let window = s.windows.id_of(tx.window_key());
+    let state = s.windows.get(window);
+    if state.dialog.is_some() || state.menu.is_some() {
+        return;
+    }
+    // A review elsewhere whose permission changed holds nothing, so settle
+    // every review first.
+    poll(s);
+    let Some((_, initial, local)) = reviews_now(s, identity) else {
+        return;
+    };
+    let held = Held::Permission {
+        module: identity.module.clone(),
+        id: identity.id.clone(),
+    };
+    if s.forward_to_holder(&held, tx) {
+        return;
+    }
+    let opened = Opened {
+        serial: next_opening(),
+        pane,
+        view: s.view_of(window).id.clone(),
+        identity: identity.clone(),
+        scope: initial.scope,
+        initial,
+        local,
+        page: 0,
+        link: s.data.permission_reads.link(),
+        invalidated: false,
+    };
+    // No other window holds it, so this opens here.
+    let landed = s.open_held(&held, By::Press(tx), |s| {
+        // A new review ends the sentence the row showed about its last send.
+        Shown::apply(&mut s.data.permission_removals, |removals| {
+            let said = removals.message(identity).is_some();
+            removals.reviewing(identity);
+            said
+        });
+        Some(Dialog::PermissionReview(Box::new(opened)))
+    });
+    if landed.is_some() {
+        tx.instant();
+    }
+}
+
+/// Marks every open review whose permission, or anything else it showed,
+/// changed. A draw only reads, so the poll runs this. A review left as it
+/// was is not written again. Returns whether any review changed.
+pub(crate) fn poll(s: &mut App) -> bool {
+    let mut changed = false;
+    for window in s.windows.ids() {
+        let state = s.windows.get(window);
+        let stale: Vec<Option<usize>> = state
+            .dialog
+            .iter()
+            .map(|dialog| (None, dialog))
+            .chain(
+                state
+                    .covered_dialogs
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (dialog, _))| (Some(at), dialog)),
+            )
+            .filter_map(|(at, dialog)| match dialog {
+                Dialog::PermissionReview(opened)
+                    if !opened.invalidated && !holds(s, window, opened) =>
+                {
+                    Some(at)
+                }
+                Dialog::PermissionNote(opened) if opened.stale(s, window) => Some(at),
+                _ => None,
+            })
+            .collect();
+        for at in stale {
+            let state = s.windows.get_mut(window);
+            let dialog = match at {
+                None => state.dialog.as_mut(),
+                Some(at) => state.covered_dialogs.get_mut(at).map(|(dialog, _)| dialog),
+            };
+            match dialog {
+                Some(Dialog::PermissionReview(opened)) => {
+                    opened.invalidated = true;
+                    changed = true;
+                }
+                Some(Dialog::PermissionNote(opened)) => {
+                    opened.invalidate();
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    changed
+}
+
+/// The local removal scene has no focused radio button. Use the same
+/// choice as a press, without giving the scene access to the review id.
+pub(crate) fn scene_choose_here(s: &mut App, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    if let Some(serial) = top(s, window).map(|opened| opened.serial) {
+        choose(s, serial, RemovalScope::ThisComputer, tx);
+    }
+}
+
+/// Chooses `scope` in the review numbered `serial` in the window `tx` runs
+/// in. It sends nothing; a press drawn before the change acts no more.
+fn choose(s: &mut App, serial: u64, scope: RemovalScope, tx: &mut Tx) {
+    let window = s.windows.id_of(tx.window_key());
+    let offered = top(s, window).is_some_and(|opened| {
+        opened.serial == serial
+            && !opened.invalidated
+            && opened.scope != scope
+            && (scope == opened.initial.scope
+                || opened
+                    .local
+                    .as_ref()
+                    .is_some_and(|local| local.scope == scope))
+    });
+    if !offered {
+        return;
+    }
+    if let Some(opened) = top_mut(s, window) {
+        opened.scope = scope;
+        opened.page += 1;
+        tx.instant();
+    }
+}
+
+/// The red button's press, drawn for the review numbered `serial` at its
+/// scope change numbered `page`. It goes on only when it is this review's
+/// own button in the window that holds it, no repeat of a key, nothing
+/// covers the review, and everything the review showed still holds; a
+/// press that finds anything changed sends nothing and leaves the review
+/// saying so. With no connection nothing is sent and the gate is not
+/// asked. The person's own pointer or keyboard sends the removal at once;
+/// any other press first asks the computer check, and the removal goes only
+/// once it is confirmed and the same review, at the same scope, still holds
+/// on top of that window. The review closes once the removal is sent.
+fn press(s: &mut App, serial: u64, page: u64, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    let window = s.windows.id_of(tx.window_key());
+    if s.windows.get(window).menu.is_some() {
+        return;
+    }
+    let Some(opened) = top(s, window).filter(|opened| opened.serial == serial) else {
+        return;
+    };
+    if opened.invalidated {
+        return;
+    }
+    if opened.page != page || !holds(s, window, opened) {
+        if let Some(opened) = top_mut(s, window) {
+            opened.invalidated = true;
+        }
+        tx.instant();
+        return;
+    }
+    let review = opened.review().clone();
+    if reviews_now(s, &opened.identity).is_none() || !s.permissions_link() {
+        return;
+    }
+    if review.operation().is_none() {
+        return;
+    }
+    let reviewed = Reviewed {
+        serial,
+        page,
+        identity: opened.identity.clone(),
+        initial: opened.initial.clone(),
+        local: opened.local.clone(),
+        link: opened.link,
+        review,
+    };
+    let summary = match reviewed.review.scope {
+        RemovalScope::ThisComputer => "Revoke the selected permission on this computer",
+        RemovalScope::AllComputers => "Revoke the selected permission on all computers",
+    };
+    // The run of clicks is counted for this review's button at this scope
+    // alone.
+    let press = s.press_kind(&revoke_key(serial, page), tx);
+    let arrival = reviewed.arrival(s);
+    let current = {
+        let reviewed = reviewed.clone();
+        move |s: &App, owner: WindowId| reviewed.current(s, owner)
+    };
+    let Reviewed {
+        identity, review, ..
+    } = reviewed;
+    screen_reader::perform(
+        s,
+        tx,
+        "permission-shared-revoke",
+        summary.into(),
+        press,
+        Target::new(current, arrival),
+        move |s, tx| {
+            let Some((grant, _, _)) = reviews_now(s, &identity) else {
+                return;
+            };
+            tx.instant();
+            if s.revoke_shared_permission(&grant, review.scope, review.frozen) {
+                super::close(s, tx);
+            }
+        },
+    );
+}
+
+/// What the red button's press acted on: the review numbered `serial` at
+/// its scope change numbered `page`, the two reviews it read when it
+/// opened, the connection it was opened on, and the review of the scope
+/// chosen.
+#[derive(Clone)]
+struct Reviewed {
+    serial: u64,
+    page: u64,
+    identity: Identity,
+    initial: Review,
+    local: Option<Review>,
+    link: u64,
+    review: Review,
+}
+
+impl Reviewed {
+    /// The removal the press names to the gate, while the same review, at
+    /// the same scope change and not marked changed, is on top of the
+    /// window `owner` with no menu over it, everything it showed still
+    /// holds, and a removal can go out. None once any of that changed.
+    fn current(&self, s: &App, owner: WindowId) -> Option<alfonso_core::gate::Operation> {
+        if s.windows.get(owner).menu.is_some() || !s.permissions_link() {
+            return None;
+        }
+        let opened = top(s, owner)?;
+        (opened.serial == self.serial
+            && opened.page == self.page
+            && !opened.invalidated
+            && opened.initial == self.initial
+            && opened.local == self.local
+            && *opened.review() == self.review
+            && holds(s, owner, opened))
+        .then(|| self.review.operation())
+        .flatten()
+    }
+
+    /// Whether what the review showed still reads the same just after one
+    /// change from the connection: the same connection, the row reading
+    /// the same for each scope, with the names of its computers as the
+    /// list gives them and its holder's name as the fleet's own list gives
+    /// it, which can change before the model is built again. A change to
+    /// none of those costs a comparison of version numbers.
+    fn arrival(&self, s: &App) -> impl FnMut(&Data, &Model) -> bool + 'static {
+        let versions = |data: &Data| {
+            (
+                Shown::version(&data.permissions),
+                Shown::version(&data.permission_removals),
+                Shown::version(&data.fleet),
+                Shown::version(&data.module_names),
+                data.permission_reads.link(),
+            )
+        };
+        let mut seen = versions(&s.data);
+        let holder = listed(&s.data.permissions, &self.identity)
+            .and_then(named_agent)
+            .map(|agent| {
+                (
+                    agent.to_owned(),
+                    s.data.fleet.name(agent).map(str::to_owned),
+                )
+            });
+        let reviewed = self.clone();
+        move |data: &Data, model: &Model| {
+            let now = versions(data);
+            if now == seen {
+                return true;
+            }
+            seen = now;
+            let (held, removals) = (&data.permissions, &data.permission_removals);
+            data.permission_reads.link() == reviewed.link
+                && reviews_in(
+                    held,
+                    removals,
+                    model,
+                    model.now,
+                    &reviewed.identity,
+                    data.module_names.permissions_revoke_all(),
+                )
+                .is_some_and(|(grant, initial, local)| {
+                    let named = named_agent(grant).map(|agent| (agent, data.fleet.name(agent)));
+                    initial == reviewed.initial
+                        && local == reviewed.local
+                        && named
+                            == holder
+                                .as_ref()
+                                .map(|(agent, name)| (agent.as_str(), name.as_deref()))
+                })
+        }
+    }
+}
+
+/// Space on a focused scope chooses it, as Return and a press do; Escape
+/// is left to the modal, which closes the review and sends nothing.
+pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Mods::default() || ev.key != Key::Text(" ".into()) {
+        return false;
+    }
+    let window = s.windows.id_of(tx.window_key());
+    let Some(serial) = top(s, window).map(|opened| opened.serial) else {
+        return false;
+    };
+    let focused = tx.focused().map(str::to_owned);
+    for scope in [RemovalScope::ThisComputer, RemovalScope::AllComputers] {
+        if focused.as_deref() == Some(choice_key(scope).as_str()) {
+            if !tx.key_repeat() {
+                choose(s, serial, scope, tx);
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Draws the review in the existing dialog frame: the header with Close,
+/// the title, who holds the permission and what it covers, the scopes, the
+/// warning while every computer is chosen, and the foot with Cancel, the
+/// note that this computer confirms it and the red button. A review whose
+/// permission changed says only that, with Close.
+pub(crate) fn draw(s: &InWindow, opened: &Opened) -> Frame {
+    let p = &s.palette;
+    let review = opened.review();
+    let (serial, page) = (opened.serial, opened.page);
+    draw_frame(
+        s,
+        review.title,
+        opened.invalidated,
+        Some(review.footer),
+        review.confirm.as_ref().map(|words| {
+            confirm_button(s, words, serial, page, move |s, tx| {
+                press(s, serial, page, tx)
+            })
+        }),
+        |body| {
+            body.child(
+                col()
+                    .w_full()
+                    .min_w(0.)
+                    .children(review.body.iter().map(|line| plain(line, p.ink_2))),
+            )
+            .children(
+                review
+                    .removal_note
+                    .as_deref()
+                    .map(|note| plain(note, p.ink_2)),
+            )
+            .children((!review.choices.is_empty()).then(|| choices(s, opened, review)))
+            .children(review.warning.map(|warning| {
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .items_start()
+                    .gap(S6)
+                    .child(
+                        el().pt(S2)
+                            .child(icon(&icons::CLOCK, MARK, p.warn))
+                            .a11y_hidden(),
+                    )
+                    .child(plain(warning, p.ink_2).grow(1.))
+            }))
+        },
+    )
+}
+
+/// A removal on only the computer that served an ordinary row has no scope picker.
+pub(crate) fn draw_note(
+    s: &InWindow,
+    opened: &crate::panes::permissions::removal_note::Opened,
+) -> Frame {
+    let serial = opened.serial();
+    let (title, action) = if opened.denial() {
+        ("Remove this ‘Don’t allow’ rule?", "Remove rule")
+    } else {
+        (rules::TITLE, "Revoke")
+    };
+    let confirm = confirm_button(s, action, serial, 0, move |s, tx| {
+        crate::panes::permissions::removal_note::confirm(s, serial, tx);
+    });
+    draw_frame(
+        s,
+        title,
+        opened.invalidated(),
+        None,
+        Some(confirm),
+        |body| {
+            body.children(
+                opened
+                    .paragraphs()
+                    .iter()
+                    .map(|line| plain(line, s.palette.ink_2)),
+            )
+        },
+    )
+}
+
+pub(crate) fn draw_frame(
+    s: &InWindow,
+    title: &str,
+    invalidated: bool,
+    footer_words: Option<&'static str>,
+    confirm: Option<FootAction>,
+    content: impl FnOnce(El) -> El,
+) -> Frame {
+    let p = &s.palette;
+    let head = Head::new(s, rules::HEADER).title_content(
+        row()
+            .min_w(0.)
+            .shrink()
+            .gap(S8)
+            .center_y()
+            .child(icon(&icons::SHIELD, MARK, p.ink_2).a11y_hidden())
+            .child(
+                text(rules::HEADER)
+                    .font(TITLE)
+                    .color(p.ink)
+                    .role("heading")
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            ),
+    );
+    let heading = text(title.to_owned())
+        .font(PAGE)
+        .color(p.ink)
+        .role("heading")
+        .min_w(0.)
+        .wrap();
+    let mut body = col()
+        .w_full()
+        .min_w(0.)
+        .padding(S16)
+        .gap(S12)
+        .child(heading);
+    let mut foot = Foot::new([]);
+    foot.cancel = true;
+    foot.hide_escape_hint();
+    if invalidated {
+        body = body.child(plain(rules::INVALIDATED, p.ink_2));
+        foot.actions.push(button(s, CLOSE, rules::CLOSE, |s, tx| {
+            super::close(s, tx);
+        }));
+    } else {
+        body = content(body);
+        foot.leading = Some(button(s, CANCEL, rules::CANCEL, |s, tx| {
+            super::close(s, tx);
+        }));
+        foot.actions
+            .extend(footer_words.map(|words| footer(s, words)));
+        foot.actions.extend(confirm);
+    }
+    Frame {
+        width: WIDTH,
+        label: title.to_owned(),
+        ground: Ground::Flat(p.sheet_2),
+        // The keyboard starts on the review itself, never on the red
+        // button, so a Return meant for something else sends nothing.
+        focus_surface: true,
+        scroll: true,
+        head,
+        body,
+        foot,
+    }
+}
+
+fn confirm_button(
+    s: &InWindow,
+    words: &str,
+    serial: u64,
+    page: u64,
+    act: impl Fn(&mut App, &mut Tx) + 'static,
+) -> FootAction {
+    foot_action(s, "permission-review-revoke", words, Weight::Danger).bind(|button| {
+        button
+            .key(revoke_key(serial, page))
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .tab_index(BODY_TAB)
+            .press_on_return()
+            .on_press(act)
+    })
+}
+
+/// Words that wrap anywhere, so a long name or address never runs out of
+/// the review.
+pub(super) fn plain(words: &str, ink: rune::Color) -> El {
+    text(words.to_owned())
+        .font(TEXT)
+        .color(ink)
+        .min_w(0.)
+        .wrap_anywhere()
+}
+
+/// A foot button that takes an ordinary press.
+pub(super) fn button(
+    s: &App,
+    key: &'static str,
+    words: &str,
+    act: impl Fn(&mut App, &mut Tx) + 'static,
+) -> FootAction {
+    foot_action(s, key, words, Weight::Plain).bind(|button| {
+        button
+            .cursor(Cursor::Pointer)
+            .focusable(true)
+            .tab_index(BODY_TAB)
+            .press_on_return()
+            .on_press(act)
+    })
+}
+
+/// The note beside the red button that the service asks the person on
+/// this computer to confirm the removal before it sends anything. Where a
+/// long computer name widens the red button, the note's words give way.
+pub(crate) fn footer(s: &App, words: &'static str) -> FootAction {
+    let p = &s.palette;
+    let width = super::line_width(words, TEXT.size, TEXT.line_height, TEXT.weight) + MARK + S4;
+    FootAction::fixed(
+        row()
+            .min_w(0.)
+            .shrink()
+            .gap(S4)
+            .center_y()
+            .child(icon(super::presence::fingerprint(), MARK, p.ink_3).a11y_hidden())
+            .child(
+                text(words)
+                    .font(TEXT)
+                    .color(p.ink_3)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            ),
+        width,
+    )
+}
+
+/// The scopes the review offers, this computer first, each a radio
+/// button with the computers it names under its title.
+fn choices(s: &InWindow, opened: &Opened, review: &Review) -> El {
+    let p = &s.palette;
+    let count = review.choices.len();
+    col()
+        .key("permission-review-choices")
+        .role("radiogroup")
+        .w_full()
+        .min_w(0.)
+        .radius(RADIUS_CARD)
+        .fill(p.sheet)
+        .border(1., p.rule)
+        .border_layout()
+        .children(review.choices.iter().enumerate().map(|(at, choice)| {
+            let scope = choice.scope;
+            let serial = opened.serial;
+            let spoken = if choice.description.is_empty() {
+                choice.title.to_owned()
+            } else {
+                format!("{}. {}", choice.title, choice.description)
+            };
+            row()
+                .key(choice_key(scope))
+                .role("radio")
+                .label(spoken)
+                .checked(choice.selected)
+                .focusable(true)
+                .tab_index(BODY_TAB)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .min_w(0.)
+                .items_start()
+                .gap(S8)
+                .px(S12)
+                .py(S8)
+                .border_sides([0., 0., if at + 1 < count { 1. } else { 0. }, 0.], p.rule)
+                .border_layout()
+                .child(el().pt(S2).child(mark(choice.selected, s)).a11y_hidden())
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .shrink()
+                        .gap(S2)
+                        .a11y_hidden()
+                        .child(
+                            text(choice.title)
+                                .font(TITLE)
+                                .color(p.ink)
+                                .min_w(0.)
+                                .wrap_anywhere(),
+                        )
+                        .children((!choice.description.is_empty()).then(|| {
+                            text(choice.description.clone())
+                                .font(META)
+                                .color(p.ink_3)
+                                .min_w(0.)
+                                .wrap_anywhere()
+                        })),
+                )
+                .on_press(move |s: &mut App, tx: &mut Tx| choose(s, serial, scope, tx))
+        }))
+}
+
+/// A scope's round mark: a filled ring while it is chosen, an outline
+/// otherwise.
+fn mark(chosen: bool, s: &App) -> El {
+    let p = &s.palette;
+    let mark = el().size(MARK, MARK).radius(MARK / 2.).center();
+    if chosen {
+        mark.fill(p.link_ink).child(
+            el().size(MARK - 2. * MARK_RING, MARK - 2. * MARK_RING)
+                .radius(MARK / 2. - MARK_RING)
+                .fill(p.sheet),
+        )
+    } else {
+        mark.fill(p.sheet)
+            .border(1., p.control_rule)
+            .border_layout()
+    }
+}
+
+#[cfg(test)]
+mod tests;

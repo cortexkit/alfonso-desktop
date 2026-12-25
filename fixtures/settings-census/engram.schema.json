@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "meteredUploadOptin": {
+      "default": false,
+      "description": "Allow scheduled uploads on a metered network.",
+      "title": "Upload on metered networks",
+      "type": "boolean",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "restoreKinds": {
+      "default": [],
+      "description": "Restore kinds and the ordered modules that participate in each restore.",
+      "items": {
+        "default": {},
+        "description": "One named restore kind.",
+        "properties": {
+          "kind": {
+            "default": "",
+            "description": "Unique, nonempty restore kind name.",
+            "title": "Name",
+            "type": "string",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          },
+          "participants": {
+            "default": [],
+            "description": "Modules in restore order. At least one participant is required.",
+            "items": {
+              "default": {},
+              "description": "One module and the artifact paths it owns.",
+              "properties": {
+                "module": {
+                  "default": "",
+                  "description": "Nonempty module identifier.",
+                  "title": "Module",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                "paths": {
+                  "default": [],
+                  "description": "Optional nonempty list of relative artifact path templates. Omit to leave paths unspecified.",
+                  "items": {
+                    "default": "",
+                    "description": "Relative artifact path template, optionally containing {id}.",
+                    "title": "Path",
+                    "type": "string",
+                    "x-ck-apply": "live",
+                    "x-ck-layers": [
+                      "user"
+                    ]
+                  },
+                  "title": "Paths",
+                  "type": "array",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                "source": {
+                  "default": "",
+                  "description": "Optional relative source path template, optionally containing {id}. Omit to leave the source unspecified.",
+                  "title": "Source path",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Module",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "title": "Modules",
+            "type": "array",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ]
+          }
+        },
+        "title": "Restore kind",
+        "type": "object",
+        "unevaluatedProperties": false,
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "user"
+        ]
+      },
+      "title": "Restore steps",
+      "type": "array",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "workerUrl": {
+      "default": "",
+      "description": "Address of the cloud backup service. Leave empty to turn cloud backup off.",
+      "title": "Cloud backup address",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "title": "Backup and Restore",
+  "type": "object",
+  "unevaluatedProperties": false
+}

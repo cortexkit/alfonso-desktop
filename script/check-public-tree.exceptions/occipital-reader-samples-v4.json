@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/occipital-reader-samples-v4/63-newest-page.json",
+    "category": "execution-id",
+    "sha256": "1c045ffecdadd1731136e2f68f5905463f3206b9981915522c5387f4574a9903",
+    "reason": "Tool-call ids linking calls to results in the sample; they name no person or machine"
+  }
+]

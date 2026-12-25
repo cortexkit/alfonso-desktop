@@ -1,0 +1,428 @@
+//! Settings' Computer permissions page: what macOS lets CortexKit's programs
+//! do on this Mac and what is missing. Also the hint that leads there when a
+//! Fonso needs a permission that is missing.
+//!
+//! Every word, state and button of both comes from here. The page never says
+//! a permission is allowed unless the program itself just said so.
+
+use subc_client_rs::{
+    PermissionSetupFeature, PermissionSetupPermission, PermissionStatusRow, PermissionStatusState,
+};
+
+use crate::wire::permission_setup::{Gone, Reading, VerifiedRow, takes_file};
+
+mod hints;
+pub mod local_network;
+#[cfg(any(test, feature = "test-support"))]
+pub use hints::test_support;
+pub use hints::{CLOSE, Hint, Hints, SET_UP};
+
+pub const TITLE: &str = "Computer permissions";
+/// The two lines under the title.
+pub const ABOUT: [&str; 2] = [
+    "What CortexKit may do on this Mac. macOS decides, and you change it in System Settings.",
+    "What a single Fonso may use is on that Fonso\u{2019}s Abilities tab.",
+];
+pub const CHECK_AGAIN: &str = "Check again";
+pub const OPEN_SETTINGS: &str = "Open System Settings";
+pub const SHOW_IN_FINDER: &str = "Show in Finder";
+/// Said under a permission whose button did nothing.
+pub const PRESS_FAILED: &str = "That didn\u{2019}t work. Press Check again, then try once more.";
+
+/// One line in place of the rows, when there are none to show.
+pub fn gone(why: Gone) -> &'static str {
+    match why {
+        Gone::NoLink => concat!(crate::no_link!(), " This can\u{2019}t be checked now."),
+        Gone::TooOld => {
+            "CortexKit on this Mac can\u{2019}t show its permissions yet. It needs an update."
+        }
+        Gone::Unreadable => {
+            "Couldn\u{2019}t read which permissions CortexKit needs. Press Check again."
+        }
+        Gone::Empty => "Nothing here needs a permission on this Mac now.",
+    }
+}
+
+/// One row of the page: what a Fonso can do with the permissions in it. Mail
+/// and Messages are one row, because macOS has one permission for both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Feature {
+    ComputerUse,
+    Calendar,
+    Reminders,
+    Contacts,
+    MailAndMessages,
+    /// Not something a Fonso does: whether Connected Devices may reach other
+    /// computers on the same network ([`local_network`]).
+    LocalNetwork,
+}
+
+impl Feature {
+    /// What the check answers for, in the page's order. The local network
+    /// isn't in it: that row comes from Connected Devices.
+    pub const ALL: [Self; 5] = [
+        Self::ComputerUse,
+        Self::Calendar,
+        Self::Reminders,
+        Self::Contacts,
+        Self::MailAndMessages,
+    ];
+
+    pub fn of(feature: PermissionSetupFeature) -> Self {
+        match feature {
+            PermissionSetupFeature::ComputerUse => Self::ComputerUse,
+            PermissionSetupFeature::Calendar => Self::Calendar,
+            PermissionSetupFeature::Reminders => Self::Reminders,
+            PermissionSetupFeature::Contacts => Self::Contacts,
+            PermissionSetupFeature::Mail | PermissionSetupFeature::Messages => {
+                Self::MailAndMessages
+            }
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ComputerUse => "Computer Use",
+            Self::Calendar => "Calendar",
+            Self::Reminders => "Reminders",
+            Self::Contacts => "Contacts",
+            Self::MailAndMessages => "Mail and Messages",
+            Self::LocalNetwork => "Local network",
+        }
+    }
+
+    /// The line under the row's name while it is open.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::ComputerUse => "Fonsos can use the apps on this Mac.",
+            Self::Calendar => "Fonsos can read your calendars.",
+            Self::Reminders => "Fonsos can read your reminders.",
+            Self::Contacts => "Fonsos can look up people in your contacts.",
+            Self::MailAndMessages => "Fonsos can read your mail and your messages.",
+            Self::LocalNetwork => local_network::LEGACY_SENTENCE,
+        }
+    }
+
+    /// Names the row in element keys and in a notification's identifier.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ComputerUse => "computer-use",
+            Self::Calendar => "calendar",
+            Self::Reminders => "reminders",
+            Self::Contacts => "contacts",
+            Self::MailAndMessages => "mail-and-messages",
+            Self::LocalNetwork => "local-network",
+        }
+    }
+
+    pub fn of_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|feature| feature.key() == key)
+    }
+}
+
+/// The name macOS `major` uses for `permission` in System Settings.
+pub fn permission_name(permission: PermissionSetupPermission, major: i64) -> &'static str {
+    use PermissionSetupPermission as P;
+    match permission {
+        P::Accessibility if major >= 27 => "Device Control and Data Access",
+        P::Accessibility => "Accessibility",
+        P::ScreenRecording if major >= 15 => "Screen & System Audio Recording",
+        P::ScreenRecording => "Screen Recording",
+        P::InputMonitoring => "Input Monitoring",
+        P::Calendars => "Calendars",
+        P::Reminders => "Reminders",
+        P::Contacts => "Contacts",
+        P::FullDiskAccess => "Full Disk Access",
+    }
+}
+
+/// What the permission is for.
+fn sentence(permission: PermissionSetupPermission) -> &'static str {
+    use PermissionSetupPermission as P;
+    match permission {
+        P::Accessibility => "Reads and uses the controls of apps.",
+        P::ScreenRecording => "Sees what is in an app\u{2019}s window. It never records sound.",
+        P::InputMonitoring => "Notices when you use the mouse or keyboard, and stops.",
+        P::Calendars => {
+            "macOS asks the first time a Fonso uses it. Choose \u{201c}Allow Full Access\u{201d} there."
+        }
+        P::Reminders | P::Contacts => "macOS asks the first time a Fonso uses it.",
+        P::FullDiskAccess => {
+            "macOS has no smaller permission for mail and messages. This one opens your other protected files to the same reader too."
+        }
+    }
+}
+
+/// How a state is coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Neutral,
+    Warning,
+    Danger,
+}
+
+/// What is known of one permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// The first check hasn't answered yet.
+    Checking,
+    Allowed,
+    /// macOS allows it, and the program takes it up when it next starts.
+    AfterRestart,
+    Off,
+    NotAsked,
+    NotAvailable,
+    /// The program can't tell without using it.
+    CheckedWhenUsed,
+    NotKnown,
+    /// Subconscious couldn't verify the installed program, so no file is
+    /// offered for it.
+    CantBeSetUp,
+}
+
+/// The order in which a row takes the state of its permissions, after the
+/// ones that are off.
+const ORDER: [State; 7] = [
+    State::Checking,
+    State::AfterRestart,
+    State::NotAsked,
+    State::NotAvailable,
+    State::CheckedWhenUsed,
+    State::NotKnown,
+    State::CantBeSetUp,
+];
+
+impl State {
+    /// The state of a permission whose program is verified, once a check
+    /// answered `answer`. No answer is never read as allowed, nor as off.
+    fn answered(
+        permission: PermissionSetupPermission,
+        answer: Option<&PermissionStatusRow>,
+    ) -> Self {
+        use PermissionSetupPermission as P;
+        let Some(answer) = answer else {
+            return Self::NotKnown;
+        };
+        match answer.state {
+            PermissionStatusState::Granted if answer.relaunch_required == Some(true) => {
+                Self::AfterRestart
+            }
+            PermissionStatusState::Granted => Self::Allowed,
+            PermissionStatusState::Denied => Self::Off,
+            // A program gets into these lists by its file, so being absent
+            // from one is the same to the person as being off. macOS itself
+            // asks for the others.
+            PermissionStatusState::NotRequested if takes_file(permission) => Self::Off,
+            PermissionStatusState::NotRequested => Self::NotAsked,
+            PermissionStatusState::Unavailable => Self::NotAvailable,
+            PermissionStatusState::Unknown => match permission {
+                P::Calendars | P::Reminders | P::Contacts | P::FullDiskAccess => {
+                    Self::CheckedWhenUsed
+                }
+                P::Accessibility | P::ScreenRecording | P::InputMonitoring => Self::NotKnown,
+            },
+        }
+    }
+
+    /// One state for several: allowed only when all of them are.
+    fn of_all(states: &[Self]) -> Self {
+        if states.contains(&Self::Off) {
+            return Self::Off;
+        }
+        ORDER
+            .into_iter()
+            .find(|state| states.contains(state))
+            .unwrap_or(if states.is_empty() {
+                Self::NotKnown
+            } else {
+                Self::Allowed
+            })
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Checking => "Checking\u{2026}",
+            Self::Allowed => "Allowed",
+            Self::AfterRestart => "Allowed after a restart",
+            Self::Off => "Off",
+            Self::NotAsked => "Not asked yet",
+            Self::NotAvailable => "Not available on this Mac",
+            Self::CheckedWhenUsed => "Checked when used",
+            Self::NotKnown => "Not known",
+            Self::CantBeSetUp => "Can\u{2019}t be set up",
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            Self::Allowed => Tone::Good,
+            Self::Off => Tone::Warning,
+            Self::CantBeSetUp => Tone::Danger,
+            Self::Checking
+            | Self::AfterRestart
+            | Self::NotAsked
+            | Self::NotAvailable
+            | Self::CheckedWhenUsed
+            | Self::NotKnown => Tone::Neutral,
+        }
+    }
+
+    /// Whether System Settings is where the person goes on from here.
+    fn leads_to_settings(self) -> bool {
+        matches!(self, Self::Off | Self::CheckedWhenUsed | Self::NotKnown)
+    }
+}
+
+/// One permission of an open row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub permission: PermissionSetupPermission,
+    /// Its name in System Settings.
+    pub name: &'static str,
+    pub sentence: &'static str,
+    pub state: State,
+    /// What the state means, where the word alone doesn't say.
+    pub note: Option<String>,
+    /// What Open System Settings and Show in Finder act on. None where
+    /// neither stands.
+    pub press: Option<VerifiedRow>,
+    /// The way without a drag, beside Show in Finder. None where the list
+    /// takes no file.
+    pub finder: Option<String>,
+    /// Whether the last press on this permission did nothing.
+    pub failed: bool,
+}
+
+/// One row of the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub feature: Feature,
+    /// The state at the end of the row, for all of its permissions.
+    pub words: String,
+    pub tone: Tone,
+    /// Whether the person has something to do or to know here, so the row
+    /// is open when the page opens.
+    pub needs: bool,
+    pub lines: Vec<Line>,
+}
+
+impl Row {
+    /// What a screen reader says for the closed or open row.
+    pub fn spoken(&self) -> String {
+        format!("{}, {}", self.feature.name(), self.words)
+    }
+}
+
+/// What came of the presses since the last check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Presses {
+    /// The rows whose program turned out not to be the verified one.
+    pub unverified: Vec<VerifiedRow>,
+    /// The row whose press last did nothing.
+    pub failed: Option<VerifiedRow>,
+}
+
+/// The page's rows for what `reading` holds, on macOS `major`. A feature
+/// that isn't served has no row.
+pub fn rows(reading: &Reading, presses: &Presses, major: i64) -> Vec<Row> {
+    Feature::ALL
+        .into_iter()
+        .filter_map(|feature| row(feature, reading, presses, major))
+        .collect()
+}
+
+fn row(feature: Feature, reading: &Reading, presses: &Presses, major: i64) -> Option<Row> {
+    // Mail and Messages come as two rows about one permission, and while a
+    // module is replaced two of its processes can list the same one.
+    let mut permissions: Vec<(PermissionSetupPermission, Vec<Source>)> = Vec::new();
+    for (module, row) in reading.rows() {
+        if Feature::of(row.feature) != feature {
+            continue;
+        }
+        let verified = VerifiedRow::of(module, row).filter(|row| !presses.unverified.contains(row));
+        let source = Source {
+            state: match &verified {
+                None => State::CantBeSetUp,
+                Some(_) if !reading.was_checked() => State::Checking,
+                Some(_) => State::answered(row.permission, reading.answer(module, row)),
+            },
+            program: row.program.as_str(),
+            verified,
+        };
+        match permissions
+            .iter_mut()
+            .find(|(permission, _)| *permission == row.permission)
+        {
+            Some((_, sources)) => sources.push(source),
+            None => permissions.push((row.permission, vec![source])),
+        }
+    }
+    if permissions.is_empty() {
+        return None;
+    }
+    let lines: Vec<Line> = permissions
+        .into_iter()
+        .map(|(permission, sources)| line(permission, sources, presses, major))
+        .collect();
+    let states: Vec<State> = lines.iter().map(|line| line.state).collect();
+    let state = State::of_all(&states);
+    let off = states.iter().filter(|state| **state == State::Off).count();
+    Some(Row {
+        feature,
+        words: if off > 0 && lines.len() > 1 {
+            format!("{off} of {} off", lines.len())
+        } else {
+            state.words().to_owned()
+        },
+        tone: state.tone(),
+        needs: off > 0 || states.contains(&State::CantBeSetUp),
+        lines,
+    })
+}
+
+/// One of the inventory's rows behind a permission.
+struct Source {
+    state: State,
+    program: &'static str,
+    verified: Option<VerifiedRow>,
+}
+
+fn line(
+    permission: PermissionSetupPermission,
+    sources: Vec<Source>,
+    presses: &Presses,
+    major: i64,
+) -> Line {
+    let states: Vec<State> = sources.iter().map(|source| source.state).collect();
+    let state = State::of_all(&states);
+    // The row the state came from, which is the one a press must act on.
+    let source = sources.into_iter().find(|source| source.state == state);
+    let program = source.as_ref().map_or("", |source| source.program);
+    let press = source
+        .filter(|_| state.leads_to_settings())
+        .and_then(|source| source.verified);
+    Line {
+        permission,
+        name: permission_name(permission, major),
+        sentence: sentence(permission),
+        state,
+        note: match state {
+            State::AfterRestart => Some(
+                "Browser and Computer Use restarts by itself when no Fonso is using it.".into(),
+            ),
+            State::NotAvailable => Some("A rule on this Mac doesn\u{2019}t allow it.".into()),
+            State::CantBeSetUp => Some(format!(
+                "CortexKit couldn\u{2019}t verify {program} on this Mac. Run the check on the CortexKit page."
+            )),
+            _ => None,
+        },
+        finder: (press.is_some() && takes_file(permission))
+            .then(|| format!("Or press + in that list and choose {program}.")),
+        failed: press.is_some() && press == presses.failed,
+        press,
+    }
+}
+
+#[cfg(test)]
+mod tests;

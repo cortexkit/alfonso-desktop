@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/desktop-vault-actions-v1/desktop-vault-actions.json",
+    "category": "account-id",
+    "sha256": "dd857bbc719292331ceaf45631d381c175460bf40c7464a64f2d099be6eacdff",
+    "reason": "Invented account names in the Credential Vault's samples."
+  }
+]

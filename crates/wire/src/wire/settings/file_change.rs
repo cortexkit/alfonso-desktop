@@ -1,0 +1,258 @@
+//! A change someone made in a module's settings file outside this app, as
+//! Subconscious reports it on a computer where settings changes need
+//! approval: the plan it filed an approval card for (`config.status`), the
+//! files that plan's view groups it by (`config.plan_get`), and the files
+//! Undo the changes left as they were (`config.revert`). Each reply is read as
+//! the bodies Subconscious's pinned samples hold, so one decoder reads a
+//! sample and a live reply alike.
+
+use serde::Deserialize;
+use serde_json::Value;
+use subc_control::config::{ConfigControlResponse, ConfigStatus};
+
+use super::{PlanView, member, optional, reencoded};
+
+/// What `config.status` says about a change waiting in the settings files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusCard {
+    /// The digest of the plan Subconscious filed an approval card for,
+    /// while that change waits.
+    pub card: Option<String>,
+    /// Why Subconscious filed no card for the change that waits, in its own
+    /// words, such as a change too big for the phone's card.
+    pub no_card: Option<String>,
+}
+
+/// `config.status` as the typed call reads it.
+pub fn status_of(status: ConfigStatus) -> Result<StatusCard, serde_json::Error> {
+    decode_status(&reencoded(&ConfigControlResponse::Status { status }))
+}
+
+/// A `config.status` reply body: `{"op": "config.status", "status": {...}}`.
+pub fn decode_status(body: &[u8]) -> Result<StatusCard, serde_json::Error> {
+    let reply: Value = serde_json::from_slice(body)?;
+    let status: Value = member(&reply, "status")?;
+    Ok(StatusCard {
+        card: optional(&status, "pending_settings_card")?,
+        no_card: optional(&status, "pending_settings_card_reason")?,
+    })
+}
+
+/// One settings file a waiting change was made in, as the plan's view groups
+/// the change for showing it. Only for showing: what an approval covers is
+/// the plan its digest names, never this grouping.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ChangedFile {
+    pub module_id: String,
+    /// Whose file it is: `user`, `workspace` or `project`.
+    pub layer: String,
+    pub path: String,
+    pub workspace_id: Option<String>,
+    /// The projects that take a workspace file's settings.
+    #[serde(default)]
+    pub affected_projects: Vec<String>,
+}
+
+/// The files a plan's view says someone changed. None for a plan that is not
+/// about a change made in the files, such as one this app's Settings made.
+pub fn changed_files(plan: &PlanView) -> Result<Option<Vec<ChangedFile>>, serde_json::Error> {
+    match plan.raw.get("settings_file_change") {
+        None | Some(Value::Null) => Ok(None),
+        Some(change) => member(change, "files").map(Some),
+    }
+}
+
+/// A changed setting whose new value loosens a protection.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Loosened {
+    pub module_id: String,
+    pub path: String,
+    /// Absent, or null, for the person's own settings.
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// The settings of `plan` that Subconscious says loosen a protection
+/// (`field_directions`). One it can't classify, or says nothing of, is not
+/// among them, and neither is a row this app can't read.
+pub fn loosened(plan: &PlanView) -> Vec<Loosened> {
+    plan.raw
+        .get("field_directions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("direction").and_then(Value::as_str) == Some("loosens"))
+        .filter_map(|row| Loosened::deserialize(row).ok())
+        .collect()
+}
+
+/// A file Undo the changes left as it was, with Subconscious's reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedFile {
+    pub path: String,
+    pub code: Option<String>,
+    /// Subconscious's own words for why the file was left.
+    pub message: String,
+}
+
+#[derive(Deserialize)]
+struct FileRow {
+    path: String,
+    status: String,
+    code: Option<String>,
+    message: Option<String>,
+}
+
+/// The files a `config.revert` reply's `files` list, or its refusal's
+/// `detail.files`, says were refused. A row this app can't read is left
+/// out rather than failing the others.
+pub fn refused_files(files: Option<&Value>) -> Vec<RefusedFile> {
+    let Some(Value::Array(rows)) = files else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| serde_json::from_value::<FileRow>(row.clone()).ok())
+        .filter(|row| row.status == "refused")
+        .map(|row| RefusedFile {
+            message: row
+                .message
+                .clone()
+                .or_else(|| row.code.clone())
+                .unwrap_or_default(),
+            path: row.path,
+            code: row.code,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::settings::decode_plan;
+
+    fn sample(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/config-settings-v1")
+            .join(name);
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn status_names_the_card_its_plan_view_carries() {
+        let exchange = sample("settings-card-open.json");
+        let status = decode_status(exchange["reply"].to_string().as_bytes()).unwrap();
+        let view = json_view(&exchange["plan_get_view"]);
+        assert_eq!(status.card.as_deref(), Some(view.digest.as_str()));
+        assert_eq!(status.no_card, None);
+        let files = changed_files(&view).unwrap().unwrap();
+        assert_eq!(
+            files,
+            [ChangedFile {
+                module_id: "demo".into(),
+                layer: "user".into(),
+                path: "/home/example/cortexkit/demo.jsonc".into(),
+                workspace_id: None,
+                affected_projects: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_typed_status_reads_as_the_sample_body() {
+        let exchange = sample("settings-card-open.json");
+        let typed: ConfigStatus =
+            serde_json::from_value(exchange["reply"]["status"].clone()).unwrap();
+        assert_eq!(
+            status_of(typed).unwrap(),
+            decode_status(exchange["reply"].to_string().as_bytes()).unwrap()
+        );
+    }
+
+    #[test]
+    fn project_status_replies_do_not_name_a_settings_card() {
+        for name in [
+            "project-status-file-errors.json",
+            "project-status-root-io.json",
+            "project-status-workspace-file-error.json",
+        ] {
+            let reply = sample(name)["reply"].take();
+            let ConfigControlResponse::Status { status } = serde_json::from_value(reply).unwrap()
+            else {
+                panic!("not a status reply: {name}");
+            };
+            assert_eq!(status_of(status).unwrap(), StatusCard::default(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_status_without_a_card_says_why() {
+        let body = br#"{"op":"config.status","status":{"pending_settings_card_reason":"too many changes for the phone card"}}"#;
+        let status = decode_status(body).unwrap();
+        assert_eq!(status.card, None);
+        assert_eq!(
+            status.no_card.as_deref(),
+            Some("too many changes for the phone card")
+        );
+    }
+
+    #[test]
+    fn only_the_settings_said_to_loosen_a_protection_are_named() {
+        let mut view = sample("plan-edit-field-directions.json")["reply"]["view"].clone();
+        let row = |module: Value, direction: &str| serde_json::json!({"module_id": module, "path": "/more", "direction": direction});
+        let rows = view["field_directions"].as_array_mut().unwrap();
+        rows.extend([row("demo".into(), "later"), row(7.into(), "loosens")]);
+        assert_eq!(
+            loosened(&json_view(&view)),
+            [Loosened {
+                module_id: "demo".into(),
+                path: "/rising".into(),
+                project_id: None
+            }]
+        );
+    }
+
+    #[test]
+    fn a_plan_made_in_this_app_is_no_file_change() {
+        let exchange = sample("plan-edit.json");
+        let view = json_view(&exchange["reply"]["view"]);
+        assert_eq!(changed_files(&view).unwrap(), None);
+    }
+
+    #[test]
+    fn a_workspace_file_names_the_projects_that_take_it() {
+        let projection = sample("workspace-settings-card.json");
+        let mut view = sample("settings-card-open.json")["plan_get_view"].clone();
+        view["settings_file_change"] =
+            projection["view_projection"]["settings_file_change"].clone();
+        let files = changed_files(&json_view(&view)).unwrap().unwrap();
+        assert_eq!(files[0].layer, "workspace");
+        assert_eq!(files[0].workspace_id.as_deref(), Some("W"));
+        assert_eq!(files[0].affected_projects, ["first", "second"]);
+    }
+
+    #[test]
+    fn undo_refusals_keep_each_files_own_reason() {
+        let changed = sample("revert-changed.json");
+        assert_eq!(
+            refused_files(changed["reply"]["detail"].get("files")),
+            [RefusedFile {
+                path: "/home/example/cortexkit/demo.jsonc".into(),
+                code: Some("config_changed_since_review".into()),
+                message: "the user file changed since planning".into(),
+            }]
+        );
+        let unknown = sample("revert-unknown.json");
+        assert!(refused_files(unknown["reply"]["detail"].get("files")).is_empty());
+        let restored = sample("revert-success.json");
+        assert!(refused_files(restored["reply"].get("files")).is_empty());
+    }
+
+    fn json_view(view: &Value) -> PlanView {
+        decode_plan(
+            serde_json::json!({"op": "config.plan_get", "view": view})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap()
+    }
+}

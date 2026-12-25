@@ -1,0 +1,249 @@
+//! Command buttons share the Ask dialog's face. The caller still owns the
+//! key, focus order and press, including any hold or authorization it needs.
+
+use std::rc::{Rc, Weak};
+
+use rune::{Color, El, Icon, row, text};
+
+use super::scale::{
+    ACTION_LABEL, ACTION_ROW_INSET, CONTROL_REGULAR, CONTROL_SMALL, RADIUS_CONTROL, S6, S12,
+};
+use crate::palette::Palette;
+
+/// A button and the exact action it showed. Key the button's parent by
+/// `revision`: a click released at the same path goes to the current
+/// handler, which must not act for a different choice. The button's own
+/// key stays stable for focus.
+pub(crate) struct Painted<T> {
+    pub(crate) action: T,
+    label: &'static str,
+    pub(crate) rect: rune::Live<[f32; 4]>,
+    pub(crate) revision: u64,
+}
+
+impl<T: PartialEq> Painted<T> {
+    /// Only the handler keeps the binding alive. An identical redraw can
+    /// reuse it, but a button that disappeared must get a fresh revision.
+    pub(crate) fn bind(
+        last: &mut Weak<Self>,
+        revision: &mut u64,
+        action: T,
+        label: &'static str,
+    ) -> Rc<Self> {
+        if let Some(shown) = last.upgrade()
+            && shown.action == action
+            && shown.label == label
+        {
+            return shown;
+        }
+        *revision += 1;
+        let shown = Rc::new(Self {
+            action,
+            label,
+            rect: rune::Live::new([0.; 4]),
+            revision: *revision,
+        });
+        *last = Rc::downgrade(&shown);
+        shown
+    }
+
+    /// Rune can rebuild controls to route a key before it paints them.
+    /// `drawn_rect_into` gives a new binding a size only once it was drawn.
+    pub(crate) fn painted(&self) -> bool {
+        let [_, _, w, h] = self.rect.get();
+        w > 0. && h > 0.
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Weight {
+    Plain,
+    PlainDanger,
+    Primary,
+    Danger,
+    Preparing,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Size {
+    Form,
+    Compact,
+}
+
+const GLYPH: f32 = 14.;
+
+/// Measure and paint together so a dialog reserves the width it draws.
+/// The full spoken label is kept even when only the icon fits.
+pub(crate) fn draw(
+    p: &Palette,
+    label: &str,
+    weight: Weight,
+    size: Size,
+    glyph: Option<&'static Icon>,
+    max_width: f32,
+) -> (El, f32) {
+    face(p, label, weight, size, glyph, max_width, true)
+}
+
+// Rune still tracks the pointer over a disabled control. Only a command
+// that can act should change colour in response.
+fn feedback(button: El, enabled: bool, hover: Color, pressed: Color) -> El {
+    if enabled {
+        // An overlay would cover the pressed colour while the pointer is over it.
+        button.hover_fill(hover).press_fill(pressed)
+    } else {
+        button
+    }
+}
+
+fn face(
+    p: &Palette,
+    label: &str,
+    weight: Weight,
+    size: Size,
+    glyph: Option<&'static Icon>,
+    max_width: f32,
+    enabled: bool,
+) -> (El, f32) {
+    let (height, inset) = match size {
+        Size::Form => (CONTROL_REGULAR, S12),
+        Size::Compact => (CONTROL_SMALL, ACTION_ROW_INSET),
+    };
+    let border = matches!(weight, Weight::Plain | Weight::PlainDanger);
+    let (ink, fill, hover, pressed) = match weight {
+        Weight::Primary => (p.main_ink, p.main_fill, p.action_hover, p.action_pressed),
+        Weight::Danger => (p.sheet, p.danger, p.danger.alpha(0.9), p.danger),
+        Weight::Plain => (p.ink, p.sheet, p.sheet_2, p.sheet_3),
+        Weight::PlainDanger => (p.danger, p.sheet, p.sheet_2, p.sheet_3),
+        Weight::Preparing => (p.ink_3, p.rule_2, p.rule_2, p.rule_2),
+    };
+    let width = (rune::text::measure(label, &[], ACTION_LABEL, None).0.ceil()
+        + 2. * inset
+        + if border { 2. } else { 0. }
+        + if glyph.is_some() { GLYPH + S6 } else { 0. })
+    .min(max_width);
+    let button = row()
+        .role("button")
+        .label(label)
+        .size(width, height)
+        .px(inset)
+        .center()
+        .radius(RADIUS_CONTROL)
+        .fill(fill);
+    let mut button = feedback(button, enabled, hover, pressed);
+    if border {
+        button = button.border(1., p.action_rule).border_layout();
+    }
+    if let Some(icon) = glyph {
+        button = button
+            .gap(S6)
+            .child(super::icon(icon, GLYPH, ink).a11y_hidden());
+    }
+    let words = text(label.to_owned())
+        .font(ACTION_LABEL)
+        .color(ink)
+        .min_w(0.)
+        .shrink()
+        .truncate();
+    (button.child(words), width)
+}
+
+/// A command beside a row or at the end of a form. Menus and pickers
+/// keep their own selection and keyboard handling.
+pub(crate) fn button(p: &Palette, label: &str, weight: Weight, size: Size, enabled: bool) -> El {
+    with_icon(p, label, weight, size, None, enabled)
+}
+
+pub(crate) fn with_icon(
+    p: &Palette,
+    label: &str,
+    weight: Weight,
+    size: Size,
+    glyph: Option<&'static Icon>,
+    enabled: bool,
+) -> El {
+    pointer_focus(p, label, weight, size, glyph, enabled).keyboard_focus_only()
+}
+
+/// A command that accepts pointer focus as well as keyboard focus. Use
+/// this where the next key should act on the button the person clicked.
+pub(crate) fn pointer_focus(
+    p: &Palette,
+    label: &str,
+    weight: Weight,
+    size: Size,
+    glyph: Option<&'static Icon>,
+    enabled: bool,
+) -> El {
+    let plain = matches!(weight, Weight::Plain | Weight::PlainDanger);
+    let weight = if enabled || plain {
+        weight
+    } else {
+        Weight::Preparing
+    };
+    let button = face(
+        p,
+        label,
+        weight,
+        size,
+        glyph,
+        super::scale::ACTION_MAX_WIDTH,
+        enabled,
+    )
+    .0;
+    let button = if plain && !enabled {
+        button.opacity(0.55)
+    } else {
+        button
+    };
+    button
+        .focusable(enabled)
+        .disabled(!enabled)
+        .cursor(super::hand_if(enabled))
+}
+
+/// A window-only command such as Fit width or Clear filters. The control
+/// takes focus on a click so keyboard navigation continues from there.
+pub(crate) fn compact(
+    s: &crate::state::App,
+    label: &str,
+    glyph: Option<&'static Icon>,
+    enabled: bool,
+    press: impl Fn(&mut crate::state::App, &mut rune::Tx) + 'static,
+) -> El {
+    let button = with_icon(
+        &s.palette,
+        label,
+        Weight::Plain,
+        Size::Compact,
+        glyph,
+        enabled,
+    );
+    if enabled {
+        button.focus_on_press().on_press(press)
+    } else {
+        button
+    }
+}
+
+/// A compact command with its words spoken rather than drawn.
+pub(crate) fn compact_icon(p: &Palette, label: &str, icon: &'static Icon, enabled: bool) -> El {
+    let button = row()
+        .role("button")
+        .label(label)
+        .size(super::scale::CONTROL_LARGE, CONTROL_SMALL)
+        .center()
+        .radius(RADIUS_CONTROL)
+        .border(1., p.action_rule)
+        .border_layout()
+        .fill(p.sheet);
+    feedback(button, enabled, p.sheet_2, p.sheet_3)
+        .focusable(enabled)
+        .keyboard_focus_only()
+        .disabled(!enabled)
+        .cursor(super::hand_if(enabled))
+        .child(super::icon(icon, 16., if enabled { p.ink } else { p.ink_3 }).a11y_hidden())
+}
+
+#[cfg(test)]
+mod tests;

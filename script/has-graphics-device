@@ -1,0 +1,31 @@
+#!/bin/bash
+# Says whether this computer can give the app's tests a graphics device:
+# exit 0 when it can, 1 when it can't.
+#
+# The app's tests draw its screens with no window, and drawing needs a
+# device. Linux build servers have a software one, and Windows has its own.
+# macOS has no software device: a Mac virtual machine started without a
+# graphics device has none at all, and there every test of the app fails
+# before it draws. The gate's macOS lane asks this first, so that it can run
+# what it is able to and say what it left out, rather than fail on every
+# test for a reason that has nothing to do with the change being checked.
+#
+# Only macOS is asked. Where the question can't be put (no Swift compiler,
+# or one that fails), the answer is yes, so the tests run and speak for
+# themselves. `--say` also prints what the probe answered, for a person.
+set -u
+[ "$(uname -s)" = Darwin ] || exit 0
+command -v swift >/dev/null 2>&1 || exit 0
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+cat >"$probe/main.swift" <<'EOF'
+import Metal
+print(MTLCreateSystemDefaultDevice() == nil ? "no device" : "device")
+EOF
+# Only the probe's own words count as "no". A compiler that fails prints
+# neither, and its exit code can't be told from a program's, so it is not
+# an answer and the tests run.
+answer=$(swift "$probe/main.swift" 2>"$probe/err")
+[ "${1:-}" = "--say" ] && { echo "answer: ${answer:-none}"; head -5 "$probe/err"; }
+[ "$answer" = "no device" ] && exit 1
+exit 0

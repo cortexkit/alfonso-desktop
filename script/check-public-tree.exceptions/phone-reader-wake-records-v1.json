@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/phone-reader-wake-records-v1/02-wake-records.json",
+    "category": "execution-id",
+    "sha256": "544bebf8c5c6eaa1cf9b81319ec3cdae16baf355524d457334ba5f0a541f171a",
+    "reason": "Invented ids in Chat Views' samples."
+  }
+]

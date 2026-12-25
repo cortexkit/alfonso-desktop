@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "already_exists",
+    "message": "You are already in this room."
+  },
+  "request": {
+    "method": "rooms.join",
+    "params": {
+      "roomId": "<local-room-id>",
+      "sendId": "local-join-again"
+    }
+  }
+}

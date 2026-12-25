@@ -1,0 +1,341 @@
+{
+ "title": "How a run stands, and how a message of yours stands",
+ "note": "Lines on the page, in the app's own words, under the reply they are about. What a runner or a provider said is not the app speaking: it stays folded until asked for and is then quoted apart.",
+ "data": {
+  "items": [
+   {
+    "kind": "caption",
+    "text": "Working"
+   },
+   {
+    "kind": "work",
+    "id": "e1",
+    "entries": [
+     {
+      "kind": "call",
+      "id": "z1",
+      "icon": "square-terminal",
+      "title": "Run the order check on three tills",
+      "trailing": {
+       "kind": "running",
+       "elapsed": "2 m 10 s"
+      }
+     }
+    ]
+   },
+   {
+    "kind": "working",
+    "id": "g1",
+    "elapsed": "2 m 14 s"
+   },
+   {
+    "kind": "caption",
+    "text": "A reply being written"
+   },
+   {
+    "kind": "reply",
+    "id": "p0",
+    "text": "The pickup times now match the sketch. Two days stand next to each other when the window is wide, and the list shows every"
+   },
+   {
+    "kind": "working",
+    "id": "g2",
+    "elapsed": "12 s"
+   },
+   {
+    "kind": "caption",
+    "text": "Your message while it works: added to this turn, or queued behind it"
+   },
+   {
+    "kind": "user",
+    "id": "o1",
+    "text": "Use the big screen for the first picture.",
+    "sending": {
+     "kind": "floating",
+     "text": "Adding to this turn"
+    }
+   },
+   {
+    "kind": "user",
+    "id": "o2",
+    "text": "Please try it on a phone as well.",
+    "sending": {
+     "kind": "floating",
+     "text": "Queued: sends when Clio finishes this turn",
+     "actions": [
+      "Send now"
+     ]
+    }
+   },
+   {
+    "kind": "caption",
+    "text": "A message that did not go"
+   },
+   {
+    "kind": "user",
+    "id": "o3",
+    "text": "Is the new page online?",
+    "sending": {
+     "kind": "failed",
+     "text": "Not sent: Subconscious isn't running right now",
+     "actions": [
+      "Try again"
+     ]
+    }
+   },
+   {
+    "kind": "user",
+    "id": "o4",
+    "text": "Is the new page online?",
+    "sending": {
+     "kind": "unconfirmed",
+     "text": "May not have arrived",
+     "actions": [
+      "Discard"
+     ]
+    }
+   },
+   {
+    "kind": "user",
+    "id": "o5",
+    "text": "Is the new page online?",
+    "sending": {
+     "kind": "failed",
+     "text": "Couldn't be sent: this chat is ending. It takes no new messages.",
+     "actions": [
+      "Edit",
+      "Delete"
+     ]
+    }
+   },
+   {
+    "kind": "caption",
+    "text": "You stopped it"
+   },
+   {
+    "kind": "reply",
+    "id": "p1",
+    "text": "The pickup times have five mistakes against the sketch. The first is"
+   },
+   {
+    "kind": "line",
+    "id": "h1",
+    "tone": "stopped",
+    "text": "You stopped the previous reply."
+   },
+   {
+    "kind": "caption",
+    "text": "Cut off, and asked to go on"
+   },
+   {
+    "kind": "reply",
+    "id": "p2",
+    "text": "The order list shows first names, so two orders of one name can't be told"
+   },
+   {
+    "kind": "line",
+    "id": "h2",
+    "tone": "quiet",
+    "icon": "corner-down-right",
+    "text": "The reply was cut off, so the agent was asked to go on."
+   },
+   {
+    "kind": "reply",
+    "id": "p3",
+    "text": "apart. I am adding the pickup time to each line."
+   },
+   {
+    "kind": "line",
+    "id": "h2b",
+    "tone": "quiet",
+    "icon": "corner-down-right",
+    "text": "The agent’s host restarted, so the agent was asked to go on."
+   },
+   {
+    "kind": "line",
+    "id": "h2c",
+    "tone": "quiet",
+    "icon": "corner-down-right",
+    "text": "The reply reached its length limit, so the agent was asked to go on."
+   },
+   {
+    "kind": "caption",
+    "text": "Waiting for an account"
+   },
+   {
+    "kind": "line",
+    "id": "h3",
+    "tone": "waiting",
+    "text": "No answer yet: this Alfonso's model accounts are at their limit. It tries again at 21:15.",
+    "said": {
+     "from": "the runner",
+     "text": "",
+     "open": false
+    }
+   },
+   {
+    "kind": "caption",
+    "text": "Waiting for its context"
+   },
+   {
+    "kind": "line",
+    "id": "h4",
+    "tone": "waiting",
+    "text": "Waiting for room in its context."
+   },
+   {
+    "kind": "line",
+    "id": "h4b",
+    "tone": "waiting",
+    "text": "Waiting while its context is summarized."
+   },
+   {
+    "kind": "caption",
+    "text": "Paused"
+   },
+   {
+    "kind": "line",
+    "id": "h4c",
+    "tone": "waiting",
+    "text": "Paused: a tool’s result hasn’t come back. Stop ends this run.",
+    "actions": [
+     "Stop"
+    ]
+   },
+   {
+    "kind": "line",
+    "id": "h4d",
+    "tone": "waiting",
+    "text": "Waiting for you to sign in to the model’s provider."
+   },
+   {
+    "kind": "line",
+    "id": "h4e",
+    "tone": "waiting",
+    "text": "Waiting for the agent’s runner to restart."
+   },
+   {
+    "kind": "caption",
+    "text": "Stopped by a limit"
+   },
+   {
+    "kind": "line",
+    "id": "h4f",
+    "tone": "stopped",
+    "text": "The agent reached its step limit, so the reply ended here."
+   },
+   {
+    "kind": "line",
+    "id": "h4g",
+    "tone": "stopped",
+    "text": "The agent’s context is full, so the reply ended here."
+   },
+   {
+    "kind": "caption",
+    "text": "Failed, with what the provider said folded, then opened"
+   },
+   {
+    "kind": "line",
+    "id": "h5",
+    "tone": "failed",
+    "text": "The run failed: the model's provider refused the request.",
+    "said": {
+     "from": "the provider",
+     "text": "Too many requests for this account in the last minute. Please wait a while.\nrequest_id: req_example_01",
+     "open": false
+    },
+    "actions": [
+     "Try again"
+    ]
+   },
+   {
+    "kind": "line",
+    "id": "h6",
+    "tone": "failed",
+    "text": "The run failed: the model's provider refused the request.",
+    "said": {
+     "from": "the provider",
+     "text": "Too many requests for this account in the last minute. Please wait a while.\nrequest_id: req_example_01",
+     "open": true
+    },
+    "actions": [
+     "Try again"
+    ]
+   },
+   {
+    "kind": "caption",
+    "text": "Interrupted by its host"
+   },
+   {
+    "kind": "line",
+    "id": "h7",
+    "tone": "quiet",
+    "text": "The reply was interrupted before it finished."
+   },
+   {
+    "kind": "caption",
+    "text": "Answered by another model"
+   },
+   {
+    "kind": "reply",
+    "id": "p4",
+    "text": "Fixed on the page, and the order check passed too.",
+    "end": "20:38"
+   },
+   {
+    "kind": "line",
+    "id": "h8",
+    "tone": "model",
+    "text": "Answered by Claude Opus 4.8 instead of Claude Fable 5.2"
+   },
+   {
+    "kind": "caption",
+    "text": "Answered by another model because the first one refused"
+   },
+   {
+    "kind": "reply",
+    "id": "p4b",
+    "text": "The test is written. It uses a saved price list and fails when the old sum is back."
+   },
+   {
+    "kind": "line",
+    "id": "h8b",
+    "tone": "model",
+    "text": "Answered by Claude Opus 4.8 instead of Claude Opus 5.5",
+    "more": "It refused this reply on cybersecurity grounds."
+   },
+   {
+    "kind": "reply",
+    "id": "p4c",
+    "text": "Both tests failed where they should."
+   },
+   {
+    "kind": "line",
+    "id": "h8c",
+    "tone": "model",
+    "text": "Answered by Claude Opus 4.8 instead of Claude Opus 5.5",
+    "more": "It refused an earlier reply."
+   },
+   {
+    "kind": "caption",
+    "text": "The chat's program can't be reached, and a chat still loading"
+   },
+   {
+    "kind": "line",
+    "id": "h9",
+    "tone": "waiting",
+    "icon": "triangle-alert",
+    "text": "Lost touch with this chat's program. Nothing new arrives until it's found. Stop ends the run.",
+    "actions": [
+     "Stop"
+    ]
+   },
+   {
+    "kind": "line",
+    "id": "h10",
+    "tone": "quiet",
+    "text": "Still loading this chat's history."
+   }
+  ]
+ }
+}

@@ -1,0 +1,771 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::setup::decode_line;
+use crate::setup::upgrade::{read_last, read_plan};
+
+const PLAN: &str = fixture!("ck-upgrade-draft/draft-dry-run.json");
+const RUN: &str = fixture!("ck-upgrade-draft/draft-run.jsonl");
+const DIGEST: &str = "7d1f0c5e9a3b48c2be6f1a0d94e75c3862fb1d0ea7c94b53d8e2f60a1b7c9d34";
+const ID: &str = "20261222T160000Z-4f9a";
+
+fn preview(change: impl FnOnce(&mut Value)) -> Preview {
+    let mut answer: Value = serde_json::from_str(PLAN).unwrap();
+    change(&mut answer);
+    match read_plan(answer.to_string().as_bytes()) {
+        Planned::Ready(preview) => *preview,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn ready(preview: Preview) -> Plan {
+    Plan::Read {
+        planned: Planned::Ready(Box::new(preview)),
+        note: None,
+    }
+}
+
+/// The draft run up to its line `through`.
+fn run(through: usize) -> Run {
+    let mut run = Run::started(DIGEST);
+    for line in RUN.lines().take(through) {
+        run.apply(decode_line(line.as_bytes()));
+    }
+    run
+}
+
+fn say(run: &mut Run, line: Value) {
+    let mut line = line;
+    line["schema"] = "ck.setup.event/v1".into();
+    line["seq"] = (run.state.last_seq() + 1).into();
+    assert!(
+        run.apply(decode_line(line.to_string().as_bytes())),
+        "{line}"
+    );
+}
+
+fn last(id: &str, state: &str, error: Value) -> Option<Last> {
+    let answer = json!({
+        "schema": "ck.upgrade.last/v1",
+        "run": {"run_id": id, "state": state, "plan_digest": DIGEST, "error": error},
+        "app_placement": null,
+    });
+    read_last(answer.to_string().as_bytes())
+}
+
+fn shown(run: &Run) -> Page<'_> {
+    page(&Plan::None, Some(run))
+}
+
+#[test]
+fn the_first_page_says_what_the_plan_does() {
+    let plan = preview(|_| ());
+    let rows: Vec<_> = plan.parts.iter().map(versions).collect();
+    assert_eq!(
+        rows,
+        [
+            "0.25.12 → 0.26.0",
+            "0.49.0 → 0.50.0",
+            "0.6.0 → 0.6.1",
+            "0.1.0 → 0.2.0 · restarts when you say so"
+        ]
+    );
+    assert_eq!(
+        review_lines(&plan),
+        [
+            "156 MB to download. Your Fonsos pause for about a minute while CortexKit restarts.",
+            "Remote Builds stays off, as it is now.",
+        ]
+    );
+    assert_eq!(
+        backup_line(&plan),
+        "Back up first (2.1 GB). Without a backup you can’t go back."
+    );
+}
+
+#[test]
+fn the_first_page_leaves_out_what_the_plan_doesnt_do() {
+    let named = |count: usize| -> Value {
+        (0..count)
+            .map(|at| json!({"module_id": format!("m{at}"), "name": format!("Part {at}")}))
+            .collect()
+    };
+    let plan = preview(|answer| {
+        answer["plan"]["parts"].as_array_mut().unwrap().remove(0);
+        answer["plan"]["stays_off"] = named(3);
+        answer["plan"]["starts_again"] = named(1);
+    });
+    assert_eq!(
+        review_lines(&plan),
+        [
+            "156 MB to download.",
+            "3 parts stay off, as they are now.",
+            "Part 0 is off now and starts again.",
+        ]
+    );
+}
+
+#[test]
+fn without_room_for_a_backup_the_press_names_none() {
+    let plan = preview(|answer| {
+        answer["plan"]["backup"]["possible"] = false.into();
+        answer["plan"]["backup"]["reason"] = "A backup needs 2.1 GB.".into();
+    });
+    assert_eq!(backup_line(&plan), "A backup needs 2.1 GB.");
+    let page = Page::Review {
+        plan: &plan,
+        note: None,
+    };
+    assert_eq!(
+        buttons(&page, None, true).last().unwrap().act,
+        Act::Start {
+            digest: DIGEST.into(),
+            backup: false
+        }
+    );
+}
+
+#[test]
+fn a_press_finds_only_the_very_plan_it_was_drawn_with() {
+    let plan = ready(preview(|_| ()));
+    assert!(plan.may_start(DIGEST, true) && plan.may_start(DIGEST, false));
+    assert!(!plan.may_start(&"0".repeat(64), true));
+    assert!(!Plan::None.may_start(DIGEST, true));
+    let nothing = ready(preview(|answer| answer["plan"]["parts"] = json!([])));
+    assert!(!nothing.may_start(DIGEST, true));
+    assert_eq!(page(&nothing, None), Page::UpToDate);
+}
+
+#[test]
+fn the_outside_line_counts_the_part_at_work() {
+    let lines: Vec<_> = [2, 3, 5, 10, 18, 19, 20, 21, 27]
+        .map(|through| run(through).outside_line().unwrap())
+        .into();
+    assert_eq!(
+        lines,
+        [
+            "Starting…",
+            "Waiting for you to confirm",
+            "Downloading 1 of 4",
+            "Downloading 2 of 4",
+            "Backing up",
+            "Installing 1 of 4",
+            "Installing 1 of 4",
+            "Restarting",
+            "Checking",
+        ]
+    );
+    assert_eq!(run(usize::MAX).outside_line(), None);
+}
+
+#[test]
+fn a_downloaded_part_waits_for_its_turn_again() {
+    use crate::panes::setup::part_line;
+    let run = run(20);
+    let said: Vec<_> = run
+        .state
+        .parts
+        .iter()
+        .map(|part| part_line(part, true))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Installing",
+            "Waiting to update",
+            "Waiting to update",
+            "Waiting to update"
+        ]
+    );
+}
+
+#[test]
+fn the_draft_run_ends_updated_with_alfonso_waiting() {
+    let run = run(usize::MAX);
+    assert_eq!(shown(&run), Page::Updated);
+    let buttons = buttons(&shown(&run), Some(&run), true);
+    assert_eq!(buttons.last().unwrap().act, Act::RestartAlfonso);
+    assert_eq!(run.end_rows().len(), 4);
+}
+
+fn ending(upgrade: Value) -> Run {
+    let mut run = run(27);
+    say(
+        &mut run,
+        json!({"type": "part", "component": "claustrum", "state": "failed",
+               "text": "couldn't be installed; the old version runs"}),
+    );
+    say(
+        &mut run,
+        json!({"type": "end", "exit_code": 1, "upgrade": upgrade}),
+    );
+    run
+}
+
+#[test]
+fn only_a_known_success_is_a_success() {
+    let partly = ending(json!({"result": "partly"}));
+    assert_eq!(shown(&partly), Page::Partly);
+    assert_eq!(
+        partly.end_rows()[0].plan.component,
+        "claustrum",
+        "what failed comes first"
+    );
+    let why = "couldn't be installed; the old version runs";
+    assert_eq!(
+        shown(&ending(json!({"result": "failed"}))),
+        Page::Failed(why)
+    );
+    assert_eq!(
+        shown(&ending(json!({"result": "interrupted"}))),
+        Page::Failed(why)
+    );
+    assert_eq!(shown(&ending(Value::Null)), Page::Failed(why));
+    assert_eq!(shown(&ending(json!({"result": "polished"}))), Page::Unseen);
+}
+
+#[test]
+fn nothing_changed_says_why_only_when_all_is_current() {
+    for (reason, up_to_date) in [
+        ("up_to_date", true),
+        ("not_approved", false),
+        ("app_needs_newer_system", false),
+    ] {
+        let mut run = run(4);
+        say(
+            &mut run,
+            json!({"type": "nothing_changed", "reason": reason}),
+        );
+        say(
+            &mut run,
+            json!({"type": "end", "exit_code": 0, "upgrade": {"result": "nothing_changed"}}),
+        );
+        assert_eq!(shown(&run), Page::NothingChanged { up_to_date });
+    }
+}
+
+#[test]
+fn a_run_found_running_is_followed_and_not_an_error() {
+    let mut run = Run::started(DIGEST);
+    say(
+        &mut run,
+        json!({"type": "error", "code": "upgrade_running", "retry": false, "run_id": ID,
+               "sentence": "An update is running."}),
+    );
+    assert_eq!(shown(&run), Page::Running);
+    for line in RUN.lines() {
+        run.apply(decode_line(line.as_bytes()));
+    }
+    assert_eq!(shown(&run), Page::Updated);
+    assert_eq!(run.id(), Some(ID));
+}
+
+#[test]
+fn a_changed_list_or_a_full_disk_asks_for_a_new_plan() {
+    let refused = |code: &str| {
+        let mut run = run(1);
+        say(
+            &mut run,
+            json!({"type": "error", "code": code, "sentence": "No.", "retry": true}),
+        );
+        assert_eq!(run.plan_again(), None, "the run hasn't ended");
+        run.process_ended(Some(2));
+        run.plan_again()
+    };
+    assert_eq!(refused("plan_stale").as_deref(), Some(NEWER));
+    assert_eq!(refused("backup_not_possible").as_deref(), Some("No."));
+    assert_eq!(refused("bad_args"), None);
+}
+
+#[test]
+fn a_stream_that_stops_short_is_asked_about_once() {
+    let lost = || {
+        let mut run = run(20);
+        assert_eq!(run.process_ended(Some(0)), Next::AskLast);
+        assert_eq!(run.process_ended(Some(0)), Next::Nothing);
+        assert!(!run.over());
+        assert_eq!(shown(&run), Page::Running, "not known yet, so no result");
+        run
+    };
+    let told = |answer: Option<Last>| {
+        let mut run = lost();
+        assert_eq!(run.last_answered(answer), Next::Nothing);
+        run
+    };
+    let succeeded = told(last(ID, "succeeded", Value::Null));
+    assert_eq!(shown(&succeeded), Page::Updated);
+    assert!(succeeded.end_rows().is_empty());
+    let failed = told(last(ID, "failed", json!({"message": "The disk is full."})));
+    assert_eq!(shown(&failed), Page::Failed("The disk is full."));
+    let interrupted = told(last(ID, "interrupted", Value::Null));
+    assert_eq!(shown(&interrupted), Page::Failed(STOPPED_SHORT));
+    for unseen in [
+        None,
+        last("another", "succeeded", Value::Null),
+        last(ID, "polished", Value::Null),
+    ] {
+        let run = told(unseen);
+        assert_eq!(shown(&run), Page::Unseen);
+        assert_eq!(title(&shown(&run)), UNSEEN);
+        assert!(run.over());
+    }
+}
+
+#[test]
+fn a_run_followed_again_passes_over_what_it_said_before() {
+    let mut run = run(20);
+    run.process_ended(None);
+    assert_eq!(
+        run.last_answered(last(ID, "running", Value::Null)),
+        Next::Follow(ID.into())
+    );
+    let mut lines = RUN.lines();
+    for line in lines.by_ref().take(20) {
+        assert!(!run.apply(decode_line(line.as_bytes())), "{line}");
+    }
+    assert_eq!(run.state.restarts, 0);
+    for line in lines.by_ref().take(2) {
+        assert!(run.apply(decode_line(line.as_bytes())), "{line}");
+    }
+    // Lost a second time while it still runs.
+    assert_eq!(run.process_ended(None), Next::AskLast);
+    assert_eq!(
+        run.last_answered(last(ID, "running", Value::Null)),
+        Next::Nothing
+    );
+    assert_eq!(shown(&run), Page::OutOfSight);
+    assert!(!run.over());
+    assert_eq!(run.look_again(), Next::Follow(ID.into()));
+    for line in RUN.lines() {
+        run.apply(decode_line(line.as_bytes()));
+    }
+    assert_eq!(shown(&run), Page::Updated);
+}
+
+/// A file of Subconscious's recorded updates.
+fn recorded(name: &str) -> String {
+    let path = format!(
+        "{}/../../fixtures/ck-upgrade-run-v1/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+fn reviewed(name: &str) -> Plan {
+    Plan::Read {
+        planned: read_plan(recorded(name).as_bytes()),
+        note: None,
+    }
+}
+
+/// The recorded run `name`, whole, with the exit status its last line names.
+fn ran(name: &str) -> Run {
+    let mut run = Run::started(DIGEST);
+    let mut exit = None;
+    for line in recorded(name).lines() {
+        let said: Value = serde_json::from_str(line).unwrap();
+        exit = said["exit_code"].as_i64().or(exit);
+        let line = decode_line(line.as_bytes()).unwrap();
+        let known = !matches!(line.event, crate::setup::Event::Unknown { .. });
+        assert!(known, "{name}: {said}");
+        run.apply(Ok(line));
+    }
+    let exit = exit.unwrap_or_else(|| panic!("{name} has no last line"));
+    assert_eq!(run.process_ended(i32::try_from(exit).ok()), Next::Nothing);
+    run
+}
+
+#[test]
+fn each_recorded_update_ends_on_the_page_that_is_true_of_it() {
+    let titles = |names: &[&str], title: &str| {
+        for name in names {
+            let run = ran(name);
+            assert_eq!(super::title(&shown(&run)), title, "{name}");
+        }
+    };
+    titles(
+        &[
+            "updated.jsonl",
+            "updated-app-placed.jsonl",
+            "updated-app-needs-newer-system.jsonl",
+            "updated-one-needs-approval.jsonl",
+            "locked-two-prompts.jsonl",
+            "recovered-and-updated.jsonl",
+            "finished-last-and-updated.jsonl",
+            "second-start.jsonl",
+        ],
+        UPDATED,
+    );
+    titles(
+        &[
+            "partly-app-download-failed.jsonl",
+            "locked-second-no.jsonl",
+            "part-put-back.jsonl",
+            "part-kept-data-updated.jsonl",
+            "part-kept-unproved.jsonl",
+        ],
+        PARTLY,
+    );
+    titles(
+        &[
+            "up-to-date.jsonl",
+            "not-approved.jsonl",
+            "needs-approval.jsonl",
+        ],
+        NOTHING_CHANGED,
+    );
+    titles(
+        &[
+            "download-failed.jsonl",
+            "cannot-verify.jsonl",
+            "recovery-failed.jsonl",
+            "busy.jsonl",
+            "no-list-offline.jsonl",
+            "interrupted.jsonl",
+            "refused-bad-args.jsonl",
+            "refused-ckni.jsonl",
+            "refused-not-installed.jsonl",
+            "refused-not-started.jsonl",
+            "refused-run-not-found.jsonl",
+        ],
+        FAILED,
+    );
+}
+
+#[test]
+fn update_needs_approval_is_not_a_failure_and_shows_the_parts_sentence() {
+    let review = reviewed("review-needs-approval.json");
+    assert!(matches!(page(&review, None), Page::Review { .. }));
+    for name in ["needs-approval.jsonl", "updated-one-needs-approval.jsonl"] {
+        let run = ran(name);
+        let line = recorded(name)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["type"] == "part" && line["reason"] == "needs_approval")
+            .unwrap();
+        let part = run
+            .state
+            .parts
+            .iter()
+            .find(|part| part.plan.component == line["component"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(part.state, Some(PartState::Skipped));
+        assert_eq!(end_line(part).as_deref(), line["text"].as_str());
+        assert_ne!(title(&shown(&run)), FAILED);
+    }
+    assert_eq!(
+        ran("needs-approval.jsonl").state.no_change,
+        Some(NoChange::NeedsApproval)
+    );
+}
+
+/// The run that first dealt with a cut-off update says what became of it
+/// above the new plan; every other stale plan gets the app's own line.
+#[test]
+fn a_stale_plan_is_read_again_under_what_became_of_the_last_update() {
+    assert_eq!(ran("plan-stale.jsonl").plan_again().as_deref(), Some(NEWER));
+    for name in ["plan-stale-finished.jsonl", "plan-stale-put-back.jsonl"] {
+        let note = ran(name).plan_again().unwrap();
+        assert!(
+            note != NEWER && note.contains("last update"),
+            "{name}: {note}"
+        );
+    }
+    assert!(ran("backup-not-possible.jsonl").plan_again().is_some());
+}
+
+#[test]
+fn a_cut_off_update_is_finished_by_its_own_digest_and_only_with_a_backup() {
+    let plan = reviewed("review-recovery-needed.json");
+    let shown = page(&plan, None);
+    let Page::CutOff(last) = &shown else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(title(&shown), FINISH_LAST);
+    assert_eq!(
+        cut_off_lines(last)[1],
+        "1 of its 4 parts is installed, and they stay."
+    );
+    let digest = last.digest.clone().unwrap();
+    let main = buttons(&shown, None, true).pop().unwrap();
+    assert_eq!(main.label, FINISH);
+    assert_eq!(
+        main.act,
+        Act::Start {
+            digest: digest.clone(),
+            backup: true
+        }
+    );
+    assert!(plan.may_start(&digest, true) && !plan.may_start(&digest, false));
+    assert!(!plan.may_start(&"0".repeat(64), true));
+
+    let unread = reviewed("review-recovery-needed-no-progress.json");
+    let Page::CutOff(last) = page(&unread, None) else {
+        panic!("no page for a cut-off update");
+    };
+    assert_eq!(cut_off_lines(last), std::slice::from_ref(&last.sentence));
+    // Nothing here can finish these, so the page only says what helps.
+    for name in [
+        "review-recovery-needed-unknown-plan.json",
+        "review-recovery-needed-setup.json",
+    ] {
+        let plan = reviewed(name);
+        let shown = page(&plan, None);
+        assert_eq!(title(&shown), REVIEW, "{name}");
+        assert_eq!(
+            buttons(&shown, None, true).pop().unwrap().act,
+            Act::ReadPlan,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_review_says_when_it_asks_twice_and_what_it_finishes_first() {
+    let read = |name: &str| match reviewed(name) {
+        Plan::Read {
+            planned: Planned::Ready(plan),
+            ..
+        } => plan,
+        other => panic!("{name}: {other:?}"),
+    };
+    let once = read("review.json");
+    assert!(!review_lines(&once).contains(&ASKS_AGAIN.to_owned()));
+    assert_eq!(once.note, None);
+    let twice = read("review-asks-again.json");
+    assert_eq!(review_lines(&twice).last().unwrap(), ASKS_AGAIN);
+    // The button promises the check only where one comes.
+    let label = |name: &str| {
+        let plan = reviewed(name);
+        buttons(&page(&plan, None), None, true).pop().unwrap().label
+    };
+    assert_eq!(label("review.json"), UPDATE);
+    assert_eq!(label("review-asks-again.json"), VERIFY);
+    assert!(
+        read("review-finishes-last.json")
+            .note
+            .is_some_and(|note| note.contains("last update"))
+    );
+    assert_eq!(
+        page(&reviewed("review-up-to-date.json"), None),
+        Page::UpToDate
+    );
+    for name in [
+        "review-offline.json",
+        "review-refused.json",
+        "review-busy.json",
+    ] {
+        let plan = reviewed(name);
+        assert!(matches!(page(&plan, None), Page::CantPlan(_)), "{name}");
+    }
+}
+
+const NEEDS_NEWER_SYSTEM_SENTENCE: &str = "Alfonso 0.2.0 needs a newer Linux than this one (glibc 2.38 or newer, this computer has 2.35), so the Alfonso you have stays installed.";
+
+fn no_retry_or_restart(run: &Run, page: &Page<'_>) {
+    assert!(
+        buttons(page, Some(run), true)
+            .iter()
+            .all(|button| { button.label != TRY_AGAIN && button.act != Act::RestartAlfonso })
+    );
+}
+
+#[test]
+fn an_app_needing_a_newer_system_shows_the_services_sentence_and_only_close() {
+    // Other parts updated; Alfonso's row says why it stayed and no restart or
+    // Try again is offered.
+    let updated = ran("updated-app-needs-newer-system.jsonl");
+    assert_eq!(shown(&updated), Page::Updated);
+    assert_eq!(title(&shown(&updated)), UPDATED);
+    assert!(!updated.app_waits());
+    no_retry_or_restart(&updated, &shown(&updated));
+    assert_eq!(
+        buttons(&shown(&updated), Some(&updated), true),
+        vec![Button {
+            label: CLOSE,
+            act: Act::Close,
+            main: false,
+        }]
+    );
+    let app_row = updated
+        .end_rows()
+        .into_iter()
+        .find(|part| part.plan.component == "alfonso-desktop")
+        .expect("Alfonso's row is on the ended page");
+    assert_eq!(app_row.state, Some(PartState::Skipped));
+    assert_eq!(
+        end_line(app_row).as_deref(),
+        Some(NEEDS_NEWER_SYSTEM_SENTENCE)
+    );
+
+    // Nothing else to do: the run ends `nothing_changed` with `app_needs_newer_system`,
+    // either with a `part` line or with a `notice` carrying the sentence.
+    for carrier in ["part", "notice"] {
+        let mut run = run(2);
+        let line = match carrier {
+            "part" => json!({"type": "part", "component": "alfonso-desktop",
+                "state": "skipped", "reason": "app_needs_newer_system",
+                "text": NEEDS_NEWER_SYSTEM_SENTENCE}),
+            _ => json!({"type": "notice", "text": NEEDS_NEWER_SYSTEM_SENTENCE}),
+        };
+        say(&mut run, line);
+        say(
+            &mut run,
+            json!({"type": "nothing_changed", "reason": "app_needs_newer_system"}),
+        );
+        say(
+            &mut run,
+            json!({"type": "end", "exit_code": 0, "upgrade": {"result": "nothing_changed", "app": null}}),
+        );
+        assert_eq!(
+            shown(&run),
+            Page::NothingChanged { up_to_date: false },
+            "{carrier}"
+        );
+        assert_eq!(title(&shown(&run)), NOTHING_CHANGED);
+        assert_eq!(
+            unchanged_lines(&run),
+            [NEEDS_NEWER_SYSTEM_SENTENCE],
+            "{carrier}"
+        );
+        no_retry_or_restart(&run, &shown(&run));
+        assert_eq!(buttons(&shown(&run), Some(&run), true).len(), 1);
+    }
+
+    // Its lines were lost and `ck --json upgrade --last` answered: the service's
+    // sentence comes from `app_placement.error.message`.
+    let mut lost = run(2);
+    lost.process_ended(None);
+    let answer = json!({
+        "schema": "ck.upgrade.last/v1",
+        "run": {
+            "run_id": ID, "state": "succeeded", "result": "nothing_changed",
+            "reason": "app_needs_newer_system", "plan_digest": DIGEST,
+            "started_at_ms": 1, "finished_at_ms": 2, "error": null,
+        },
+        "app_placement": {
+            "version": "0.2.0", "sha256": "ab", "state": "failed", "reason": null,
+            "at_ms": 2,
+            "error": {"code": "app_needs_newer_system", "message": NEEDS_NEWER_SYSTEM_SENTENCE, "needs_glibc": "2.38"},
+        },
+    });
+    assert_eq!(
+        lost.last_answered(read_last(answer.to_string().as_bytes())),
+        Next::Nothing
+    );
+    assert_eq!(shown(&lost), Page::NothingChanged { up_to_date: false });
+    assert_eq!(unchanged_lines(&lost), [NEEDS_NEWER_SYSTEM_SENTENCE]);
+    no_retry_or_restart(&lost, &shown(&lost));
+
+    // A run the person said no to, read back from `--last`, is not a failure.
+    let last_text = fixture!("ck-upgrade-run-v1/last-not-approved.json")
+        .replace("20261222T160000Z-4f9a", ID)
+        .replace(
+            "7d1f0c5e9a3b48c2be6f1a0d94e75c3862fb1d0ea7c94b53d8e2f60a1b7c9d34",
+            DIGEST,
+        );
+    let mut declined = run(2);
+    declined.process_ended(None);
+    assert_eq!(
+        declined.last_answered(read_last(last_text.as_bytes())),
+        Next::Nothing
+    );
+    assert_eq!(shown(&declined), Page::NothingChanged { up_to_date: false });
+}
+
+const REVIEW_WAITS: &str = fixture!("ck-upgrade-run-v1/review-needs-approval.json");
+const ONE_WAITED: &str = fixture!("ck-upgrade-run-v1/updated-one-needs-approval.jsonl");
+const ALL_WAITED: &str = fixture!("ck-upgrade-run-v1/needs-approval.jsonl");
+
+fn played(lines: &str) -> Run {
+    let mut run = Run::started(DIGEST);
+    for line in lines.lines() {
+        run.apply(decode_line(line.as_bytes()));
+    }
+    run.process_ended(Some(0));
+    run
+}
+
+fn names(parts: &[&PlanPart]) -> Vec<String> {
+    parts.iter().map(|part| part.name.clone()).collect()
+}
+
+#[test]
+fn a_part_that_waits_for_approval_stands_apart_and_the_others_update() {
+    let Planned::Ready(preview) = read_plan(REVIEW_WAITS.as_bytes()) else {
+        panic!("the recorded plan reads");
+    };
+    assert_eq!(
+        names(&updated_parts(&preview)),
+        ["CortexKit", "Credential Vault", "Alfonso"]
+    );
+    let plan = ready(*preview);
+    let page = page(&plan, None);
+    let [waits] = stays(&page, None) else {
+        panic!("one part stays");
+    };
+    assert_eq!(waits.module_id, "magic-context");
+    assert_eq!(waits.name, "Context and Memory Manager");
+    assert!(
+        waits
+            .sentence
+            .starts_with("Context and Memory Manager won't be updated.")
+    );
+    assert!(plan.may_start(DIGEST, false));
+    // Nothing in the plan asks for the person.
+    assert_eq!(buttons(&page, None, false).last().unwrap().label, UPDATE);
+}
+
+#[test]
+fn a_plan_in_which_every_part_waits_starts_nothing() {
+    let mut answer: Value = serde_json::from_str(REVIEW_WAITS).unwrap();
+    let waiting = answer["plan"]["parts"][1].take();
+    answer["plan"]["parts"] = json!([waiting]);
+    let Planned::Ready(preview) = read_plan(answer.to_string().as_bytes()) else {
+        panic!("the plan reads");
+    };
+    let plan = ready(*preview);
+    let page = page(&plan, None);
+    assert_eq!(title(&page), NOTHING_NOW);
+    assert_eq!(stays(&page, None).len(), 1);
+    assert!(!plan.may_start(DIGEST, false));
+    let labels: Vec<_> = buttons(&page, None, false)
+        .iter()
+        .map(|button| button.label)
+        .collect();
+    assert_eq!(labels, [CLOSE]);
+}
+
+#[test]
+fn the_end_page_names_the_part_that_stayed_once_and_as_no_failure() {
+    let run = played(ONE_WAITED);
+    let page = shown(&run);
+    assert_eq!(page, Page::Updated);
+    let [waits] = stays(&page, Some(&run)) else {
+        panic!("one part stayed");
+    };
+    assert!(
+        waits
+            .sentence
+            .starts_with("Context and Memory Manager wasn't updated.")
+    );
+    let rows: Vec<_> = run
+        .end_rows()
+        .iter()
+        .map(|part| part.plan.name.clone())
+        .collect();
+    assert_eq!(rows, ["CortexKit", "Credential Vault", "Alfonso"]);
+
+    let run = played(ALL_WAITED);
+    let page = shown(&run);
+    assert_eq!(page, Page::NothingChanged { up_to_date: false });
+    assert_eq!(stays(&page, Some(&run)).len(), 1);
+    assert!(unchanged_lines(&run).is_empty(), "said once, in its group");
+}
+
+#[test]
+fn a_plan_without_such_a_part_reads_as_before() {
+    let preview = preview(|_| {});
+    assert!(preview.needs_approval.is_empty());
+    assert_eq!(updated_parts(&preview).len(), preview.parts.len());
+}

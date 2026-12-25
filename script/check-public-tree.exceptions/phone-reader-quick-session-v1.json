@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/phone-reader-quick-session-v1/model-runner-01-page.json",
+    "category": "execution-id",
+    "sha256": "61c33fd7d1b2f5483db6674602829f611d473d489b307cf330cd8ccaeedbd947",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-quick-session-v1/model-runner-02-details.json",
+    "category": "execution-id",
+    "sha256": "02d5213478e681f93fcdee8188ace1043b486cda52ce9ac25c857104cb82974f",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

@@ -1,0 +1,11 @@
+Approved agent-facing startup messages, as served by Browser and Computer Use 9941736a (live on both Macs).
+Source: crates/cerebellum/src/browser_choice.rs at 9941736aa. The user approved these wording messages on 16 Dec 2026 ("Use these messages").
+
+Off:
+Fonso browser is off. To turn it on, set Fonso browser to Automatic in Settings, then restart Browser and Computer Use.
+
+Chrome not installed:
+The stable version of Google Chrome wasn’t found on this computer. Install it, then try again.
+
+Chrome not verified:
+Couldn’t verify Google Chrome on this computer. Check the Chrome installation before trying again.

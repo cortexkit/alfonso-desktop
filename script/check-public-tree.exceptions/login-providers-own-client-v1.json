@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/login-providers-own-client-v1/login-providers.json",
+    "category": "account-id",
+    "sha256": "90abcbcfdf95943ab1a36dfb35f905796016247815bc6b0a4f115741d59537c8",
+    "reason": "The word `required` in the Credential Vault's list of what a provider's sign-in asks for, not an account."
+  },
+  {
+    "path": "fixtures/login-providers-own-client-v1/login-providers.json",
+    "category": "host",
+    "sha256": "90abcbcfdf95943ab1a36dfb35f905796016247815bc6b0a4f115741d59537c8",
+    "reason": "AKI.IO, IO.NET and above.dev are the names of model providers in the Credential Vault's list, not addresses that were visited."
+  }
+]

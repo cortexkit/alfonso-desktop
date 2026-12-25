@@ -1,0 +1,51 @@
+# Connections and search settings for the Alfonso app
+
+Plexus records these samples by sending requests to its route and operation
+handlers against a fixed store fixture and a fixed UTC search clock. IDs and
+repositories are synthetic. Labels and `type`/`body` wrappers describe the
+recorded frames, not additional fields on the wire.
+
+- `overview.json`: the body of `connections.overview {}`. The digest covers
+  canonical JSON without `digest` or `used_this_month`, plus a private fingerprint
+  when the server lists tools. A count is per connection
+  owner, not per caller. Connection rows have a reviewed manifest `name` (or
+  `app_key` when no name is available) and an `account` only for references
+  with an account label. The `account` contains only that label. Credential IDs
+  in `credential` are vault references, never secrets.
+- `phone-overview.json`: the bind, request and response for the same overview
+  on a paired phone whose pairing carries `peer_build: production` (Connected
+  Devices' proof that the phone runs a release build). Phone reads do not
+  depend on that proof. A phone cannot set a monthly limit or start an
+  overview watch.
+- `watch.json`: `connections.watch {digest}` with a stale digest, followed by a
+  committed connection health change, a search count change, and cancellation.
+  The third `StreamData` has the same digest as the second; clients re-read the
+  overview for counts. `StreamEnd` has no wire body (`null` in the capture).
+- `monthly-limit.json`: set, replace and clear results, and all refusals. The
+  store failure comes from a SQLite trigger rejecting the audit row; the limit
+  and audit roll back together. `detail.retryable` describes that refusal.
+- `admission.json`: request and bind refusals plus one successful paired app
+  write without build proof. The paired app bind is Callosum's recorded `app`
+  case from `../provider-route-binds-v1/` (tag
+  `provider-route-binds-vectors-v1.1`). A simulated
+  peer or a paired-app harness claiming the computer class is refused at bind
+  with `principal_denied`; other refused routes bind but cannot start the watch.
+- `tools.json`: a server-listed inventory with an active read and a held tool.
+  The revision includes the current schema and annotations hashes, not the tool's
+  top-level title or description. Removed tools are not listed.
+- `tools-approve.json`: approval of a held tool at its displayed revision, after
+  the operator presence check. A batch checks every revision before approving any.
+  An already active tool at the requested revision counts as approved without a change.
+- `tools-set.json`: switch a tool off or label it write or destructive without a
+  revision or presence check. Turning it back on or marking it read requires both.
+- `tools-stale-revision.json`: discovery changes the requested tool while the
+  presence check is open, so the approval refuses with `tool_revision_changed`.
+
+Regenerate on Linux from the repository root:
+
+```sh
+PLEXUS_REGENERATE_CONNECTIONS_APP_FIXTURES=1 cargo test --locked -p plexus-module --lib connections_app_tests::connections_app_samples -- --exact
+```
+
+The test regenerates `SHA256SUMS` with the samples. In compare mode it checks
+the captures byte for byte.

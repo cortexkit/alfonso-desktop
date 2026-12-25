@@ -1,0 +1,4 @@
+# Folders git ignores that Backup and Restore keeps.
+.cortexkit/internal-docs/
+.cortexkit/scripts/
+.cortexkit/prefrontal/prompts/

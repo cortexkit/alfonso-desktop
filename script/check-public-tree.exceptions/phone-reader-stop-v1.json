@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/phone-reader-stop-v1/57-stop-newest-page-after.json",
+    "category": "execution-id",
+    "sha256": "73fc6be5cb5435f24d93e18dbcc738685e4862363e76395c0517475faeff92ce",
+    "reason": "Tool-call ids linking calls to results in the sample; they name no person or machine"
+  }
+]

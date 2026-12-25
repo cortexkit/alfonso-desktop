@@ -1,0 +1,10 @@
+{
+ "code": "settings_changed",
+ "message": "The settings changed after this page was loaded.",
+ "detail": {
+  "base": {
+   "generation": 18,
+   "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+  }
+ }
+}

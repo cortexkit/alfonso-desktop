@@ -1,0 +1,18 @@
+[package]
+name = "alfonso-page-view-client"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+measure = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+alfonso-core = { path = "../../core" }
+alfonso-own-files = { path = "../../own-files" }
+dirs.workspace = true
+raw-window-handle = "0.6"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

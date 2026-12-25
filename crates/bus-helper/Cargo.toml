@@ -1,0 +1,22 @@
+[package]
+# On Linux the app reaches the desktop's portal (file pickers, the light or
+# dark look, the text size) over a connection that this small program makes
+# for it: `alfonso-desktop-bus`. The app can't make it, because the portal
+# refuses a process whose memory no other program may read. The library
+# starts the program and takes the connections.
+name = "alfonso-bus-helper"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "alfonso-desktop-bus"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+alfonso-own-files = { path = "../own-files" }
+rustix = { version = "1", features = ["net", "process"] }
+
+[dev-dependencies]
+tempfile.workspace = true

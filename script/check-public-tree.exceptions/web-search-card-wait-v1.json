@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/web-search-card-wait-v1/resume-success.reply.json",
+    "category": "host",
+    "sha256": "39a8100376b07b144b7c7349270bfe03327a074bcf13ae26e5d29ad0f07abd3a",
+    "reason": "Public sites in a sample web search."
+  }
+]

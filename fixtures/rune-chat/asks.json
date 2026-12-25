@@ -1,0 +1,123 @@
+{
+ "title": "An ask, from its question to its answer",
+ "note": "Everything about an ask is said by its card. An answer is never a message of yours: it stands in the card, under the question, as a choice that was made. The card stands in full once, where the newest thing about the ask happened. Words written in an ask's thread are messages, under a small line that names the ask.",
+ "data": {
+  "items": [
+   {
+    "kind": "caption",
+    "text": "Asked, not answered yet"
+   },
+   {
+    "kind": "ask",
+    "id": "a1",
+    "question": "Restart the shop's tablet to load the page built at 20:38 your time?",
+    "stands": "Waiting for your answer",
+    "open": true
+   },
+   {
+    "kind": "caption",
+    "text": "Answered before anything else was said: one card"
+   },
+   {
+    "kind": "ask",
+    "id": "a2",
+    "question": "Can you be at the shop's tablet for about 10 minutes to confirm the new payment test?",
+    "answers": [
+     {
+      "answer": "I'm at the shop's tablet now"
+     }
+    ]
+   },
+   {
+    "kind": "caption",
+    "text": "Asked earlier, answered after other words: one line where it was asked, the card where you answered"
+   },
+   {
+    "kind": "ask",
+    "id": "a3",
+    "stub": true,
+    "question": "Delete the two old photo backups on this Mac to free about 190 GB now?"
+   },
+   {
+    "kind": "reply",
+    "id": "a3r1",
+    "text": "The disk has 142 GB free of 2 TB. The two old backups hold most of what can go, so I put the question about them on a card for you."
+   },
+   {
+    "kind": "user",
+    "id": "a3u1",
+    "text": "Here it says 1.1 TB free, so that's enough."
+   },
+   {
+    "kind": "reply",
+    "id": "a3r2",
+    "text": "Then we can leave it. Finder's 1.1 TB counts space that macOS can empty by itself, which it does when needed."
+   },
+   {
+    "kind": "ask",
+    "id": "a3b",
+    "question": "Delete the two old photo backups on this Mac to free about 190 GB now?",
+    "answers": [
+     {
+      "answer": "Delete both photo backups"
+     }
+    ]
+   },
+   {
+    "kind": "caption",
+    "text": "A form: each question with its answer"
+   },
+   {
+    "kind": "ask",
+    "id": "a4",
+    "question": "Price changes that keep open orders valid: the rule for old prices",
+    "answers": [
+     {
+      "question": "Approve the rule that an open order keeps the price it was first placed at?",
+      "answer": "Approve"
+     },
+     {
+      "question": "A price changes while somebody is paying, and the total no longer fits. What happens to their order?",
+      "answer": "The order goes on; the receipt says which price was used and why"
+     }
+    ]
+   },
+   {
+    "kind": "caption",
+    "text": "No answer in time, and an ask that was dismissed"
+   },
+   {
+    "kind": "ask",
+    "id": "a5",
+    "question": "Which colour should pickup times that are nearly full have?",
+    "stands": "No answer · went ahead with Keep the shop's green",
+    "open": false
+   },
+   {
+    "kind": "ask",
+    "id": "a6",
+    "question": "Should the page say in one line that no pickup times are left today?",
+    "stands": "You dismissed it",
+    "open": false
+   },
+   {
+    "kind": "caption",
+    "text": "Words in an ask's thread: yours, and the Alfonso's reply there"
+   },
+   {
+    "kind": "user",
+    "id": "a7u",
+    "label": "On the ask: Which colour should pickup times that are nearly full have?",
+    "asked": true,
+    "text": "What does orange look like next to the red of a full hour? Show me both before I choose."
+   },
+   {
+    "kind": "said",
+    "id": "a7s",
+    "label": "On the ask: Which colour should pickup times that are nearly full have?",
+    "asked": true,
+    "html": "<p>Both pictures are on the card now. The orange is easy to tell from the red, even when small.</p>"
+   }
+  ]
+ }
+}

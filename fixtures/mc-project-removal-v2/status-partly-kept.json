@@ -1,0 +1,16 @@
+{
+  "result": {
+    "computer": "0123456789abcdef0123456789abcdef",
+    "groups": [
+      {
+        "deleted": 8,
+        "group": "memories_local",
+        "kept_changed": 1,
+        "scope": "this_computer",
+        "status": "done"
+      }
+    ],
+    "receipt": "known",
+    "removal_id": "22222222222222222222222222222222"
+  }
+}

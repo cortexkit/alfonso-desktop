@@ -1,0 +1,32 @@
+[
+  {
+    "path": "fixtures/route-settings-draft-3/make.py",
+    "category": "account-id",
+    "sha256": "fa946332058037dd327528dd2f0bcdc4c3ec7bdb98cfd13ff3d212cc27e0d6c1",
+    "reason": "Short account names invented for AI Model Routing's samples, none of them a real account"
+  },
+  {
+    "path": "fixtures/route-settings-draft-3/page-change.reply.json",
+    "category": "account-id",
+    "sha256": "aee2e068feca4eb52ce9db5932f329f2d40874d2bd76f2ea0524b5e86b6238ed",
+    "reason": "Short account names invented for AI Model Routing's samples, none of them a real account"
+  },
+  {
+    "path": "fixtures/route-settings-draft-3/page-withdrawn.reply.json",
+    "category": "account-id",
+    "sha256": "08a4d79bef51cabb96659148c851f9ef8bd4b65060bd7988e598bec305a12cf3",
+    "reason": "Short account names invented for AI Model Routing's samples, none of them a real account"
+  },
+  {
+    "path": "fixtures/route-settings-draft-3/page.reply.json",
+    "category": "account-id",
+    "sha256": "ef3b6efb516a4ed225e3428330bac0d7b1e0d19d0b1dfe985a2952a985ec374c",
+    "reason": "Short account names invented for AI Model Routing's samples, none of them a real account"
+  },
+  {
+    "path": "fixtures/route-settings-draft-3/simulate.reply.json",
+    "category": "account-id",
+    "sha256": "469ca9aae4a7c4907b3408ac18521d44d4e7fc2c6ded0e8adbc09e3a29a00f7c",
+    "reason": "Short account names invented for AI Model Routing's samples, none of them a real account"
+  }
+]

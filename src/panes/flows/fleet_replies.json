@@ -1,0 +1,563 @@
+{
+ "overview": {
+  "as_of_ms": 1796310000000,
+  "flows": [
+   {
+    "flow_id": "board-tidy_mc",
+    "title": "Tidy Mae’s board",
+    "purpose": "Reminds this Fonso of forgotten work and old waits on its board, and changes nothing there.",
+    "state": "enabled",
+    "version": 3,
+    "owner": "Mae",
+    "audience": {
+     "kind": "agent",
+     "id": "$self"
+    },
+    "trigger": "cron */5 * * * *, UTC",
+    "persona": {
+     "id": "alfonso",
+     "package": "board-tidy",
+     "title": "Alfonso",
+     "source_kind": "module",
+     "module": "prefrontal",
+     "off": false
+    },
+    "managed_by": {
+     "kind": "persona",
+     "persona_id": "alfonso",
+     "title": "Alfonso"
+    },
+    "name": {
+     "text": "Tidy Mae’s board",
+     "parts": [
+      {
+       "text": "Tidy Mae’s board"
+      }
+     ]
+    },
+    "last_run": {
+     "outcome": "succeeded",
+     "at_ms": 1796309880000
+    }
+   },
+   {
+    "flow_id": "board-tidy_aft",
+    "title": "Tidy Abel’s board",
+    "purpose": "Reminds this Fonso of forgotten work and old waits on its board, and changes nothing there.",
+    "state": "enabled",
+    "version": 3,
+    "owner": "Abel",
+    "audience": {
+     "kind": "agent",
+     "id": "$self"
+    },
+    "trigger": "cron */5 * * * *, UTC",
+    "persona": {
+     "id": "alfonso",
+     "package": "board-tidy",
+     "title": "Alfonso",
+     "source_kind": "module",
+     "module": "prefrontal",
+     "off": false
+    },
+    "managed_by": {
+     "kind": "persona",
+     "persona_id": "alfonso",
+     "title": "Alfonso"
+    },
+    "name": {
+     "text": "Tidy Abel’s board",
+     "parts": [
+      {
+       "text": "Tidy Abel’s board"
+      }
+     ]
+    },
+    "last_run": {
+     "outcome": "succeeded",
+     "at_ms": 1796309880000
+    }
+   },
+   {
+    "flow_id": "board-tidy_clio",
+    "title": "Tidy Clio’s board",
+    "purpose": "Reminds this Fonso of forgotten work and old waits on its board, and changes nothing there.",
+    "state": "enabled",
+    "version": 3,
+    "owner": "Clio",
+    "audience": {
+     "kind": "agent",
+     "id": "$self"
+    },
+    "trigger": "cron */5 * * * *, UTC",
+    "persona": {
+     "id": "alfonso-say",
+     "package": "board-tidy",
+     "title": "Alfonso",
+     "source_kind": "module",
+     "module": "prefrontal",
+     "off": false
+    },
+    "managed_by": {
+     "kind": "persona",
+     "persona_id": "alfonso-say",
+     "title": "Alfonso"
+    },
+    "name": {
+     "text": "Tidy Clio’s board",
+     "parts": [
+      {
+       "text": "Tidy Clio’s board"
+      }
+     ]
+    },
+    "last_run": {
+     "outcome": "succeeded",
+     "at_ms": 1796309880000
+    }
+   },
+   {
+    "flow_id": "board-tidy_alf",
+    "title": "Tidy Alma’s board",
+    "purpose": "Reminds this Fonso of forgotten work and old waits on its board, and changes nothing there.",
+    "state": "enabled",
+    "version": 3,
+    "owner": "Alma",
+    "audience": {
+     "kind": "agent",
+     "id": "$self"
+    },
+    "trigger": "cron */5 * * * *, UTC",
+    "persona": {
+     "id": "alfonso-say",
+     "package": "board-tidy",
+     "title": "Alfonso",
+     "source_kind": "module",
+     "module": "prefrontal",
+     "off": false
+    },
+    "managed_by": {
+     "kind": "persona",
+     "persona_id": "alfonso-say",
+     "title": "Alfonso"
+    },
+    "name": {
+     "text": "Tidy Alma’s board",
+     "parts": [
+      {
+       "text": "Tidy Alma’s board"
+      }
+     ]
+    },
+    "last_run": {
+     "outcome": "succeeded",
+     "at_ms": 1796309880000
+    }
+   },
+   {
+    "flow_id": "remind-at_0a1b2c3d4e5f6071",
+    "title": "remind-at_0a1b2c3d4e5f6071",
+    "purpose": "“Check the orders for Saturday.”",
+    "state": "enabled",
+    "version": 1,
+    "owner": "Mae",
+    "template": "remind-at",
+    "persona": {
+     "id": "alfonso",
+     "package": "remind-at",
+     "title": "Alfonso",
+     "source_kind": "module",
+     "module": "prefrontal",
+     "off": false
+    },
+    "expires_at_ms": 1796320800000,
+    "audience": {
+     "kind": "agent",
+     "id": "$self"
+    }
+   },
+   {
+    "flow_id": "remind-at_1b2c3d4e5f607182",
+    "title": "remind-at_1b2c3d4e5f607182",
+    "purpose": "“Read the club’s autumn notes.”",
+    "state": "enabled",
+    "version": 1,
+    "owner": "Clio",
+    "template": "remind-at",
+    "expires_at_ms": 1796331600000,
+    "audience": {
+     "kind": "agent",
+     "id": "$self"
+    }
+   },
+   {
+    "flow_id": "module-cpu-watch_7d1e",
+    "title": "module-cpu-watch_7d1e",
+    "purpose": "Once every five minutes, look at how much processor time one of the background programs has used and work out the average. When that is a whole core for five minutes, or more than half of one for ten, take an eight second sample and tell the Fonso in charge of the program, with the recent history and the busiest places in it, and say so when a place has no name. It speaks up once in half an hour at most, unless the use has grown by half since.",
+    "state": "enabled",
+    "version": 1,
+    "owner": "Abel",
+    "template": "module-cpu-watch",
+    "persona": {
+     "id": "alfonso",
+     "package": "module-cpu-watch",
+     "title": "Alfonso",
+     "source_kind": "module",
+     "module": "prefrontal",
+     "off": false
+    },
+    "trigger": "cron */5 * * * *, UTC",
+    "last_run": {
+     "outcome": "succeeded",
+     "at_ms": 1796309760000
+    }
+   },
+   {
+    "flow_id": "board-hygiene",
+    "title": "board-hygiene",
+    "purpose": "Each morning, looks through all boards and wakes every Fonso with items gone stale.",
+    "state": "enabled",
+    "version": 2,
+    "owner": "Abel",
+    "audience": {
+     "kind": "global"
+    },
+    "made_by": {
+     "kind": "agent",
+     "agent_id": "Abel"
+    },
+    "trigger": "cron 0 9 * * *, UTC",
+    "last_run": {
+     "outcome": "succeeded",
+     "at_ms": 1796288400000
+    }
+   },
+   {
+    "flow_id": "word-checks-watch",
+    "title": "word-checks-watch",
+    "purpose": "Every 10 minutes, looks at the finished checks of ada-example/words and wakes Abel once if one failed.",
+    "state": "enabled",
+    "version": 1,
+    "owner": "Abel",
+    "audience": {
+     "kind": "agent",
+     "id": "Abel"
+    },
+    "made_by": {
+     "kind": "agent",
+     "agent_id": "Abel"
+    },
+    "trigger": "cron */10 * * * *, UTC",
+    "last_run": {
+     "outcome": "succeeded",
+     "at_ms": 1796309580000
+    }
+   }
+  ],
+  "removed_count": 12
+ },
+ "catalog": {
+  "templates": [
+   {
+    "name": "board-tidy",
+    "title": "Tidy this Fonso’s board",
+    "purpose": "Reminds this Fonso of forgotten work and old waits on its board, and changes nothing there.",
+    "params": [],
+    "copies": 4,
+    "version": 3,
+    "made_by": {
+     "personas": [
+      "alfonso",
+      "alfonso-say"
+     ],
+     "persona_titles": {
+      "alfonso": "Alfonso",
+      "alfonso-say": "Alfonso"
+     }
+    }
+   },
+   {
+    "name": "remind-at",
+    "purpose": "Wakes the Fonso that made it once, at the time it asked for, with its own words.",
+    "params": [],
+    "copies": 2,
+    "version": 1,
+    "made_by": {
+     "personas": [
+      "alfonso",
+      "alfonso-say"
+     ],
+     "persona_titles": {
+      "alfonso": "Alfonso",
+      "alfonso-say": "Alfonso"
+     }
+    }
+   },
+   {
+    "name": "module-cpu-watch",
+    "purpose": "Once every five minutes, look at how much processor time one of the background programs has used and work out the average. When that is a whole core for five minutes, or more than half of one for ten, take an eight second sample and tell the Fonso in charge of the program, with the recent history and the busiest places in it, and say so when a place has no name. It speaks up once in half an hour at most, unless the use has grown by half since.",
+    "params": [],
+    "copies": 1,
+    "version": 1,
+    "made_by": {
+     "personas": [
+      "alfonso",
+      "alfonso-say"
+     ],
+     "persona_titles": {
+      "alfonso": "Alfonso",
+      "alfonso-say": "Alfonso"
+     }
+    }
+   }
+  ]
+ },
+ "modules": {
+  "op": "catalog.list",
+  "generation": 1,
+  "modules": [
+   {
+    "module_id": "prefrontal",
+    "display_name": "Agent coordination",
+    "roles": [],
+    "control_ops": []
+   }
+  ]
+ },
+ "details": {
+  "board-tidy_mc": {
+   "flow_id": "board-tidy_mc",
+   "title": "Tidy Mae’s board",
+   "purpose": "Reminds this Fonso of forgotten work and old waits on its board, and changes nothing there.",
+   "state": "enabled",
+   "version": 3,
+   "owner": "Mae",
+   "audience": {
+    "kind": "agent",
+    "id": "$self"
+   },
+   "trigger": "cron */5 * * * *, UTC",
+   "persona": {
+    "id": "alfonso",
+    "package": "board-tidy",
+    "title": "Alfonso",
+    "source_kind": "module",
+    "module": "prefrontal",
+    "off": false
+   },
+   "managed_by": {
+    "kind": "persona",
+    "persona_id": "alfonso",
+    "title": "Alfonso"
+   },
+   "name": {
+    "text": "Tidy Mae’s board",
+    "parts": [
+     {
+      "text": "Tidy Mae’s board"
+     }
+    ]
+   },
+   "last_run": {
+    "outcome": "succeeded",
+    "at_ms": 1796309880000
+   },
+   "manifest": {
+    "explanation": "Keeps this Fonso’s own board in order by reminding it of work that stands still, waits that are over, dates that have passed, questions nobody asked, lanes with nothing left to do, and deliveries still to be looked at or accepted. The reminders go to this Fonso alone, and no board is changed by them.",
+    "ops": [
+     {
+      "module": "prefrontal",
+      "op": "board.read"
+     },
+     {
+      "module": "prefrontal",
+      "op": "board.waits_on_me"
+     },
+     {
+      "module": "prefrontal",
+      "op": "work.unsettled"
+     }
+    ],
+    "sinks": [
+     {
+      "agent": "$audience"
+     }
+    ]
+   },
+   "runs": [
+    {
+     "run_id": "run-0",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796309880000
+    },
+    {
+     "run_id": "run-1",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796309580000
+    },
+    {
+     "run_id": "run-2",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796309280000
+    },
+    {
+     "run_id": "run-3",
+     "outcome": "succeeded",
+     "trigger": "manual",
+     "admitted_at_ms": 1796308980000
+    },
+    {
+     "run_id": "run-4",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796308680000
+    },
+    {
+     "run_id": "run-5",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796308380000
+    },
+    {
+     "run_id": "run-6",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796308080000
+    },
+    {
+     "run_id": "run-7",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796307780000
+    },
+    {
+     "run_id": "run-8",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796307480000
+    },
+    {
+     "run_id": "run-9",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796307180000
+    }
+   ],
+   "installs": [
+    {
+     "version": 3,
+     "state": "approved",
+     "requested_by": "Mae",
+     "requested_at_ms": 1795532400000,
+     "decided_at_ms": 1795536000000,
+     "approval": {
+      "kind": "card"
+     }
+    }
+   ]
+  },
+  "board-hygiene": {
+   "flow_id": "board-hygiene",
+   "title": "board-hygiene",
+   "purpose": "Each morning, looks through all boards and wakes every Fonso with items gone stale.",
+   "state": "enabled",
+   "version": 2,
+   "owner": "Abel",
+   "audience": {
+    "kind": "global"
+   },
+   "made_by": {
+    "kind": "agent",
+    "agent_id": "Abel"
+   },
+   "trigger": "cron 0 9 * * *, UTC",
+   "last_run": {
+    "outcome": "succeeded",
+    "at_ms": 1796288400000
+   },
+   "manifest": {
+    "explanation": "Goes through every Fonso’s board once a day and wakes those with items nobody has touched, with a list of the items.",
+    "ops": [
+     {
+      "module": "prefrontal",
+      "op": "board.read"
+     },
+     {
+      "module": "prefrontal",
+      "op": "work.unsettled"
+     },
+     {
+      "module": "magic-context",
+      "op": "notes.read"
+     }
+    ],
+    "sinks": [
+     {
+      "agent": "$audience"
+     }
+    ]
+   },
+   "runs": [
+    {
+     "run_id": "run-0",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796309880000
+    },
+    {
+     "run_id": "run-1",
+     "outcome": "failed",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796223480000,
+     "error": "Prefrontal didn’t answer in time.",
+     "error_kind": "call"
+    },
+    {
+     "run_id": "run-2",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1796137080000
+    },
+    {
+     "run_id": "run-3",
+     "outcome": "succeeded",
+     "trigger": "manual",
+     "admitted_at_ms": 1796050680000
+    },
+    {
+     "run_id": "run-4",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1795964280000
+    },
+    {
+     "run_id": "run-5",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1795877880000
+    },
+    {
+     "run_id": "run-6",
+     "outcome": "succeeded",
+     "trigger": "schedule",
+     "admitted_at_ms": 1795791480000
+    }
+   ],
+   "installs": [
+    {
+     "version": 2,
+     "state": "approved",
+     "requested_by": "Abel",
+     "requested_at_ms": 1795532400000,
+     "decided_at_ms": 1795536000000,
+     "approval": {
+      "kind": "card"
+     }
+    }
+   ]
+  }
+ }
+}

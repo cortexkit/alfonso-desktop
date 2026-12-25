@@ -1,0 +1,296 @@
+//! The newer plans waiting for the Alfonsos the paired computers hold.
+//!
+//! This computer's fleet view leaves out an Alfonso another computer holds,
+//! so the plan that waits for one is read from the holder: one
+//! `fleet.status_watch` per paired computer, over its link, while a window
+//! shows one of the Alfonsos it holds or a plan dialog is open for one.
+//! Callosum keeps few live watches on a link, so it is one watch for each
+//! computer, never one for each Alfonso. Only each row's waiting plan comes
+//! back ([`HeldPlans`]); the rows' other facts stay with the watch. A plan
+//! from there shows only while the Alfonso is read through a binding on the
+//! very link its watch was opened on, and only while that watch's report is
+//! whole: from the watch's end, whatever ended it, until its next resync is
+//! whole, none does. The watch then opens again after a growing pause.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use alfonso_core::model::Agent;
+use alfonso_core::wire::bindings::{Binding, BindingState, Computer};
+use alfonso_core::wire::conn::{Conn, PairedLink};
+use alfonso_core::wire::plan_change::Waiting;
+use alfonso_core::wire::residence::plans::{HeldPlans, PlansChange};
+use alfonso_core::wire::residence::{self, Reopen};
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+
+use super::{Data, Live};
+use crate::shown::{Change, ShownBy};
+
+/// The watch followed on each paired computer, which no draw reads.
+#[derive(Default)]
+pub(crate) struct Follows {
+    by_computer: HashMap<String, Followed>,
+    /// The number the last watch was opened under. None is given out
+    /// again, so what a stopped watch still sends is dropped.
+    last_number: u64,
+}
+
+struct Followed {
+    link: Arc<dyn PairedLink>,
+    number: u64,
+    task: AbortHandle,
+}
+
+/// The plans each paired computer's whole report says wait there, by
+/// computer, as the panes and the plan dialog read them.
+#[derive(Default)]
+pub(crate) struct PairedPlans {
+    by_computer: HashMap<String, Reported>,
+}
+
+struct Reported {
+    /// The link the report came over.
+    link: Arc<dyn PairedLink>,
+    plans: HashMap<String, Waiting>,
+}
+
+impl PairedPlans {
+    /// The plan waiting for `agent`, read through `binding`: the report of
+    /// the computer it names, if that report came over the same link.
+    fn plan(&self, binding: &BindingState, agent: &str) -> Option<&Waiting> {
+        let BindingState::Bound(Binding {
+            computer: Computer::Paired { fingerprint, link },
+            ..
+        }) = binding
+        else {
+            return None;
+        };
+        let reported = self.by_computer.get(fingerprint)?;
+        Arc::ptr_eq(&reported.link, link)
+            .then(|| reported.plans.get(agent))
+            .flatten()
+    }
+
+    /// Forgets what `computer` reported. Returns the Alfonsos whose plan
+    /// went with it.
+    fn forget(&mut self, computer: &str) -> Change<String> {
+        match self.by_computer.remove(computer) {
+            Some(reported) if !reported.plans.is_empty() => {
+                Change::Keys(reported.plans.into_keys().collect())
+            }
+            _ => Change::None,
+        }
+    }
+
+    /// Takes what `computer`'s watch reported over `link`. Returns the
+    /// Alfonsos whose plan changed.
+    fn apply(
+        &mut self,
+        computer: &str,
+        link: Arc<dyn PairedLink>,
+        change: PlansChange,
+    ) -> Change<String> {
+        match change {
+            PlansChange::Lost => self.forget(computer),
+            PlansChange::Whole(plans) => {
+                let new: HashSet<String> = plans.keys().cloned().collect();
+                let old = self.by_computer.insert(
+                    computer.to_owned(),
+                    Reported {
+                        link: link.clone(),
+                        plans,
+                    },
+                );
+                let now = &self.by_computer[computer].plans;
+                let changed = match old {
+                    Some(old) if Arc::ptr_eq(&old.link, &link) => old
+                        .plans
+                        .iter()
+                        .filter(|(agent, plan)| now.get(*agent) != Some(*plan))
+                        .map(|(agent, _)| agent.clone())
+                        .chain(
+                            new.into_iter()
+                                .filter(|agent| !old.plans.contains_key(agent)),
+                        )
+                        .collect(),
+                    Some(old) => old.plans.into_keys().chain(new).collect(),
+                    None => new.into_iter().collect(),
+                };
+                Change::Keys(changed)
+            }
+            PlansChange::Rows(rows) => {
+                let Some(reported) = self.by_computer.get_mut(computer) else {
+                    return Change::None;
+                };
+                let mut changed = Vec::with_capacity(rows.len());
+                for (agent, plan) in rows {
+                    match plan {
+                        Some(plan) => reported.plans.insert(agent.clone(), plan),
+                        None => reported.plans.remove(&agent),
+                    };
+                    changed.push(agent);
+                }
+                Change::Keys(changed)
+            }
+        }
+    }
+}
+
+impl Data {
+    /// The newer plan that waits for `agent`, whatever Apply now did with
+    /// it: this computer's fleet row's, or, for an Alfonso a paired computer
+    /// holds, the one that computer's whole report names. None while the
+    /// Alfonso waits for its computer's link.
+    pub(crate) fn waiting_plan<'a>(&'a self, agent: &'a Agent) -> Option<&'a Waiting> {
+        let binding = ShownBy::of(&self.bindings, &agent.id).binding(&agent.id);
+        match binding {
+            BindingState::Waiting { .. } => None,
+            BindingState::Bound(Binding {
+                computer: Computer::Paired { .. },
+                ..
+            }) => ShownBy::of(&self.paired_plans, &agent.id).plan(binding, &agent.id),
+            _ => agent.plan.as_ref(),
+        }
+    }
+
+    /// The same by the Alfonso's id, for bookkeeping no draw reads.
+    pub(crate) fn row_plan(&self, agent: &str) -> Option<&Waiting> {
+        let binding = ShownBy::peek(&self.bindings).binding(agent);
+        match binding {
+            BindingState::Waiting { .. } => None,
+            BindingState::Bound(Binding {
+                computer: Computer::Paired { .. },
+                ..
+            }) => ShownBy::peek(&self.paired_plans).plan(binding, agent),
+            _ => ShownBy::peek(&self.residences)
+                .rows
+                .get(agent)?
+                .plan
+                .as_ref(),
+        }
+    }
+
+    /// Takes what the watch opened as `number` on `computer` reported:
+    /// dropped once that watch was stopped or replaced.
+    fn apply_paired_plans(&mut self, computer: &str, number: u64, change: PlansChange) {
+        let Some(link) = self
+            .paired_follows
+            .by_computer
+            .get(computer)
+            .filter(|followed| followed.number == number)
+            .map(|followed| followed.link.clone())
+        else {
+            return;
+        };
+        ShownBy::apply(&mut self.paired_plans, |held| {
+            held.apply(computer, link, change)
+        });
+        self.reconcile_plan_submissions();
+    }
+
+    /// Stops `computer`'s watch and forgets what it reported.
+    fn stop_paired_plans(&mut self, computer: &str) {
+        if let Some(followed) = self.paired_follows.by_computer.remove(computer) {
+            followed.task.abort();
+        }
+        ShownBy::apply(&mut self.paired_plans, |held| held.forget(computer));
+        self.reconcile_plan_submissions();
+    }
+
+    /// How many paired computers' fleets are followed now, for a test.
+    #[cfg(test)]
+    pub(crate) fn paired_plan_watches(&self) -> usize {
+        self.paired_follows.by_computer.len()
+    }
+}
+
+impl Live {
+    /// Follows the fleet of each paired computer that holds one of
+    /// `agents`, over the link that Alfonso is read through, and stops
+    /// every other such watch. A computer whose link was replaced gets a
+    /// new watch on the new link.
+    pub(crate) fn follow_paired_plans<'a>(
+        &self,
+        data: &mut Data,
+        agents: impl IntoIterator<Item = &'a str>,
+    ) {
+        let bindings = ShownBy::peek(&data.bindings);
+        let mut wanted: HashMap<&str, &Arc<dyn PairedLink>> = HashMap::new();
+        for agent in agents {
+            if let BindingState::Bound(Binding {
+                computer: Computer::Paired { fingerprint, link },
+                ..
+            }) = bindings.binding(agent)
+            {
+                wanted.entry(fingerprint.as_str()).or_insert(link);
+            }
+        }
+        if wanted.is_empty() && data.paired_follows.by_computer.is_empty() {
+            return;
+        }
+        let wanted: Vec<(String, Arc<dyn PairedLink>)> = wanted
+            .into_iter()
+            .map(|(computer, link)| (computer.to_owned(), link.clone()))
+            .collect();
+        let stale: Vec<String> = data
+            .paired_follows
+            .by_computer
+            .iter()
+            .filter(|(computer, followed)| {
+                !wanted
+                    .iter()
+                    .any(|(wanted, link)| wanted == *computer && Arc::ptr_eq(link, &followed.link))
+            })
+            .map(|(computer, _)| computer.clone())
+            .collect();
+        for computer in stale {
+            data.stop_paired_plans(&computer);
+        }
+        for (computer, link) in wanted {
+            if !data.paired_follows.by_computer.contains_key(&computer) {
+                self.watch_paired_plans(data, computer, link);
+            }
+        }
+    }
+
+    /// Opens `computer`'s fleet watch over `link`, under a new number.
+    fn watch_paired_plans(&self, data: &mut Data, computer: String, link: Arc<dyn PairedLink>) {
+        let conn = Conn::Paired {
+            fingerprint: computer.clone(),
+            link: link.clone(),
+            name: data.paired_computer_name(&computer).map(str::to_owned),
+        };
+        let follows = &mut data.paired_follows;
+        follows.last_number += 1;
+        let number = follows.last_number;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (out, there) = (self.out.clone(), computer.clone());
+        let forward = async move {
+            let mut held = HeldPlans::default();
+            while let Some(update) = rx.recv().await {
+                let Some(change) = held.apply(update) else {
+                    continue;
+                };
+                let there = there.clone();
+                if !out.change(move |data| data.apply_paired_plans(&there, number, change)) {
+                    return;
+                }
+            }
+        };
+        let task = self.runtime.spawn(async move {
+            tokio::join!(residence::follow(conn, Reopen::Afresh, tx), forward);
+        });
+        follows.by_computer.insert(
+            computer,
+            Followed {
+                link,
+                number,
+                task: task.abort_handle(),
+            },
+        );
+    }
+}
+
+#[cfg(all(test, tests_in = "source"))]
+mod tests;

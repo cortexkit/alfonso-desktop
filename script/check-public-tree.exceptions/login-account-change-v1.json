@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/login-account-change-v1/cases.json",
+    "category": "account-id",
+    "sha256": "b6e772091df1a2d4fddd07e439d4ad83e61cbc8d76191148385dbde44f6c7883",
+    "reason": "Invented accounts at example.com in the Credential Vault's samples."
+  }
+]

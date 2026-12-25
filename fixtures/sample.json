@@ -1,0 +1,7708 @@
+{
+ "now": 1792843200000,
+ "agents": [
+  {
+   "id": "Clio",
+   "tint": "#b3efbf",
+   "accent": "#319b46",
+   "project": "bakery-orders",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · max",
+   "mc": true,
+   "state": "working",
+   "since": 1792842660000,
+   "status": "Planning the pickup times with Ada. Paper sketch first, then a test page with real hours."
+  },
+  {
+   "id": "Celia",
+   "tint": "#b587ab",
+   "accent": "#89437a",
+   "project": "home-energy",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · high",
+   "mc": true,
+   "state": "waiting",
+   "since": 1792840080000,
+   "status": "The main switch’s shared check is designed. It waits on the button wording."
+  },
+  {
+   "id": "Mae",
+   "tint": "#845ceb",
+   "accent": "#4f319b",
+   "project": "phrasebook",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · high",
+   "mc": true,
+   "state": "waiting",
+   "since": 1792840920000,
+   "status": "The side-by-side reader page is designed. Its work plan waits on an answer from Ada."
+  },
+  {
+   "id": "Colin",
+   "tint": "#eb5c87",
+   "accent": "#9b3151",
+   "project": "trail-app",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · high",
+   "mc": true,
+   "state": "working",
+   "since": 1792842360000,
+   "status": "Building the walk detail page for build 114. The map now loads in parts."
+  },
+  {
+   "id": "Alma",
+   "tint": "#b3c4ef",
+   "accent": "#314f9b",
+   "project": "trail-club",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · max",
+   "mc": true,
+   "state": "working",
+   "since": 1792843020000,
+   "status": "The club’s waiting list now follows cancelled seats. The fix is in review."
+  },
+  {
+   "id": "Milo",
+   "tint": "#8797b5",
+   "accent": "#435b89",
+   "project": "shop-devices",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · high",
+   "mc": true,
+   "state": "working",
+   "since": 1792842540000,
+   "status": "Setting up the slip printer with 80 mm paper, its new cable and a print check."
+  },
+  {
+   "id": "Stella",
+   "tint": "#b3d0ef",
+   "accent": "#31649b",
+   "project": "bakery-kitchen",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · high",
+   "mc": true,
+   "state": "idle",
+   "since": 1792835280000,
+   "status": "The email delay is over. The queued order emails went out with no losses."
+  },
+  {
+   "id": "Abel",
+   "tint": "#efceb3",
+   "accent": "#9b6131",
+   "project": "word-search",
+   "harness": "OpenCode 2",
+   "model": "opus 4.x · high",
+   "mc": true,
+   "state": "idle",
+   "since": 1792823400000,
+   "status": "The better search sorting shipped. Watching for wrong results for a week."
+  },
+  {
+   "id": "Theodore",
+   "tint": "#c3efb3",
+   "accent": "#4d9b31",
+   "project": "trail-photos",
+   "harness": "OpenCode 2",
+   "model": "sonnet 4.x",
+   "mc": true,
+   "state": "idle",
+   "since": 1792838160000,
+   "status": "Photo cleanup is finished. The club’s disk has 412 GiB free."
+  },
+  {
+   "id": "Conrad",
+   "tint": "#b3c2ef",
+   "accent": "#314b9b",
+   "project": "trail-maps",
+   "harness": "Codex",
+   "model": "gpt-5.x",
+   "mc": false,
+   "state": "idle",
+   "since": 1792584000000,
+   "status": "Parked since September. The export of old routes is merged."
+  }
+ ],
+ "boards": {
+  "Clio": [
+   {
+    "id": "d1",
+    "title": "Pickup planner",
+    "status": "Pickup times with Ada. Paper sketch first, then a test page.",
+    "items": [
+     {
+      "text": "Settle the order steps: basket, pickup day, time slot and payment",
+      "state": "done"
+     },
+     {
+      "text": "Check the calendar widget on old phones",
+      "state": "done"
+     },
+     {
+      "text": "Sketch of the week and day pages, for phones first",
+      "state": "active"
+     },
+     {
+      "text": "Real photos for the cakes",
+      "state": "done"
+     },
+     {
+      "text": "Test page with the bakery’s opening hours",
+      "state": "pending"
+     }
+    ]
+   },
+   {
+    "id": "d2",
+    "title": "Phone, tablet and shop computer",
+    "status": "Works on all three. The tablet opens, but payment is untested.",
+    "items": [
+     {
+      "text": "Remove phone-only wording from the page and emails",
+      "state": "done"
+     },
+     {
+      "text": "Test the page on the shop’s tablet",
+      "state": "done"
+     },
+     {
+      "text": "Test on the counter’s computer",
+      "state": "done"
+     },
+     {
+      "text": "Take an order on every device, not only open the page",
+      "state": "blocked",
+      "wait": {
+       "on": "Milo",
+       "at": 1792825200000
+      }
+     },
+     {
+      "text": "Print order slips in the kitchen",
+      "state": "blocked",
+      "wait": {
+       "on": "Milo",
+       "at": 1792836000000
+      }
+     },
+     {
+      "text": "Add tablet and computer tests",
+      "state": "blocked",
+      "wait": {
+       "on": "you",
+       "at": 1792670400000,
+       "ask": "ask_push"
+      }
+     }
+    ]
+   },
+   {
+    "id": "d3",
+    "title": "Still to ask",
+    "status": "Two choices are up to Ada.",
+    "items": [
+     {
+      "text": "First email to the 48 shop regulars",
+      "state": "blocked",
+      "wait": {
+       "on": "you",
+       "at": 1792670400000,
+       "ask": "ask_push"
+      }
+     },
+     {
+      "text": "Card payment in advance for birthday cakes",
+      "state": "blocked",
+      "wait": {
+       "on": "you",
+       "at": 1792411200000,
+       "ask": "ask_console"
+      }
+     },
+     {
+      "text": "Allergy wording agreed in the recipes room",
+      "state": "done"
+     }
+    ]
+   },
+   {
+    "id": "d4",
+    "title": "Other order pages",
+    "status": "All four pages tried and written up.",
+    "items": [
+     {
+      "text": "Order pages of two bakeries in the town",
+      "state": "done"
+     },
+     {
+      "text": "A florist’s page: form and emails",
+      "state": "done"
+     },
+     {
+      "text": "The old page’s 23 photos",
+      "state": "done"
+     },
+     {
+      "text": "Slow phone test with the pictures turned on",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "Celia": [
+   {
+    "id": "c1",
+    "title": "Main switch",
+    "status": "One button turns off all plugs at once. Turning on needs a person.",
+    "items": [
+     {
+      "text": "Off from any page, on again only from the settings page",
+      "state": "done"
+     },
+     {
+      "text": "One check covers the wall plugs and the heat pump",
+      "state": "done"
+     },
+     {
+      "text": "Button wording agreed with Stella",
+      "state": "blocked",
+      "wait": {
+       "on": "Clio",
+       "at": 1792832400000
+      }
+     },
+     {
+      "text": "Decide whether it also turns off the heating",
+      "state": "blocked",
+      "wait": {
+       "on": "you",
+       "at": 1792832400000,
+       "ask": "ask_energy"
+      }
+     }
+    ]
+   },
+   {
+    "id": "c2",
+    "title": "Meter reading import",
+    "status": "Copies the electricity readings into the dashboard.",
+    "items": [
+     {
+      "text": "Read the supplier’s page, with consent",
+      "state": "blocked",
+      "wait": {
+       "on": "you",
+       "at": 1792840080000,
+       "ask": "appr_energy"
+      }
+     },
+     {
+      "text": "Save the readings to the database",
+      "state": "pending"
+     }
+    ]
+   }
+  ],
+  "Mae": [
+   {
+    "id": "m1",
+    "title": "Side-by-side reader",
+    "status": "Original and translation next to each other on a page.",
+    "items": [
+     {
+      "text": "Sentence pairs with changed words",
+      "state": "done"
+     },
+     {
+      "text": "Live update, so open pages show new sentences",
+      "state": "done"
+     },
+     {
+      "text": "Work plan for the reader page",
+      "state": "blocked",
+      "wait": {
+       "on": "you",
+       "at": 1792840920000,
+       "ask": "ask_mc"
+      }
+     },
+     {
+      "text": "Word or line counts for missing parts",
+      "state": "pending"
+     }
+    ]
+   },
+   {
+    "id": "m2",
+    "title": "Release 0.18",
+    "status": "Glossary hints and faster page loading.",
+    "items": [
+     {
+      "text": "Try the glossary hints on shorter texts",
+      "state": "done"
+     },
+     {
+      "text": "Loading speed check",
+      "state": "active"
+     },
+     {
+      "text": "Release notes",
+      "state": "pending"
+     }
+    ]
+   }
+  ],
+  "Colin": [
+   {
+    "id": "i1",
+    "title": "Build 114",
+    "status": "Walk details and a map that loads in parts.",
+    "items": [
+     {
+      "text": "Map loads in parts",
+      "state": "done"
+     },
+     {
+      "text": "Walk detail page",
+      "state": "active"
+     },
+     {
+      "text": "Weather note timing",
+      "state": "pending"
+     },
+     {
+      "text": "Send to the club’s testers",
+      "state": "blocked",
+      "wait": {
+       "on": "you",
+       "at": 1792837800000,
+       "ask": "ask_app"
+      }
+     }
+    ]
+   },
+   {
+    "id": "i2",
+    "title": "Gallery",
+    "status": "Show walk photos in the app.",
+    "items": [
+     {
+      "text": "Picture viewer shared with the club site",
+      "state": "active"
+     },
+     {
+      "text": "Captions and date stamps",
+      "state": "pending"
+     }
+    ]
+   }
+  ],
+  "Alma": [
+   {
+    "id": "a1",
+    "title": "Sign-up reliability",
+    "status": "Waiting lists follow cancelled seats.",
+    "items": [
+     {
+      "text": "Waiting list follows cancelled seats",
+      "state": "active"
+     },
+     {
+      "text": "Test data for doubled sign-up forms",
+      "state": "done"
+     },
+     {
+      "text": "Email for late replies",
+      "state": "pending"
+     }
+    ]
+   },
+   {
+    "id": "a2",
+    "title": "Calendar",
+    "status": "The calendar greys out walks gone by.",
+    "items": [
+     {
+      "text": "Calendar reads the walk’s end",
+      "state": "done"
+     },
+     {
+      "text": "Test on the shared calendar file",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "Milo": [
+   {
+    "id": "o1",
+    "title": "Slip printer",
+    "status": "New driver, cable and a test page.",
+    "items": [
+     {
+      "text": "Add the slip printer’s 80 mm paper size",
+      "state": "active"
+     },
+     {
+      "text": "Print check when the kitchen box starts",
+      "state": "pending"
+     },
+     {
+      "text": "Save slips when the Wi-Fi drops",
+      "state": "pending"
+     }
+    ]
+   },
+   {
+    "id": "o2",
+    "title": "Spare box for the shop",
+    "status": "The same printer software on the second box.",
+    "items": [
+     {
+      "text": "clock, network and printer settings copied over",
+      "state": "active"
+     },
+     {
+      "text": "Log file and a test page",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "Stella": [
+   {
+    "id": "s1",
+    "title": "Email delay",
+    "status": "Closed. No orders lost.",
+    "items": [
+     {
+      "text": "Send the queued order emails",
+      "state": "done"
+     },
+     {
+      "text": "Write-up in the shop’s room",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "Abel": [
+   {
+    "id": "f1",
+    "title": "Search 0.32",
+    "status": "The better sorting shipped.",
+    "items": [
+     {
+      "text": "Ship the better sorting",
+      "state": "done"
+     },
+     {
+      "text": "Watch for wrong results for a week",
+      "state": "active"
+     }
+    ]
+   }
+  ],
+  "Theodore": [
+   {
+    "id": "t1",
+    "title": "Disk",
+    "status": "Photo folder cleanup.",
+    "items": [
+     {
+      "text": "Move old walk photos to the spare disk",
+      "state": "done"
+     },
+     {
+      "text": "Report space per album",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "Conrad": [
+   {
+    "id": "u1",
+    "title": "Route export",
+    "status": "Export merged in September.",
+    "items": [
+     {
+      "text": "Read the routes from the old site",
+      "state": "done"
+     },
+     {
+      "text": "Measure how long each route takes",
+      "state": "done"
+     }
+    ]
+   }
+  ]
+ },
+ "asks": [
+  {
+   "id": "appr_desk",
+   "agent": "Clio",
+   "kind": "approval",
+   "at": 1792843150000,
+   "expires": 1792844040000,
+   "machine": "ada-mbp",
+   "q": "Read what’s on screen in Firefox?",
+   "will": "read_state on org.mozilla.firefox, once",
+   "context": "Clio wants to check that a screen reader finds every field of the order form in the browser.",
+   "options": [
+    {
+     "label": "Allow once",
+     "grant": true
+    },
+    {
+     "label": "Don’t allow",
+     "dflt": true
+    }
+   ]
+  },
+  {
+   "id": "ask_push",
+   "agent": "Clio",
+   "kind": "ask",
+   "at": 1792659600000,
+   "blocks": 2,
+   "q": "Email the 48 regulars about the new order page?",
+   "context": "The new page has run beside the old one since August. The email also brings the first real orders through it. The old page still shows last year’s prices, so it should be switched off before the email goes out.",
+   "why": "An email can’t be taken back, and a wrong link in it would reach every regular.",
+   "scope": "bakery-orders, the shop’s regulars only",
+   "options": [
+    {
+     "label": "Email now",
+     "rec": true
+    },
+    {
+     "label": "Hold the email",
+     "dflt": true
+    }
+   ]
+  },
+  {
+   "id": "ask_console",
+   "agent": "Clio",
+   "kind": "ask",
+   "at": 1792411200000,
+   "blocks": 1,
+   "q": "Should the order page take card payments for cakes in advance?",
+   "context": "Today customers pay at the counter. The page would need an account with a payment service, which means a contract and a monthly fee.",
+   "why": "It decides whether Stella adds a payment step to the kitchen list.",
+   "scope": "The order page, the counter and the accounts",
+   "options": [
+    {
+     "label": "The page takes card payments"
+    },
+    {
+     "label": "Customers pay only at the counter",
+     "dflt": true,
+     "rec": true
+    }
+   ]
+  },
+  {
+   "id": "appr_energy",
+   "agent": "Celia",
+   "kind": "approval",
+   "at": 1792840080000,
+   "expires": 1792843740000,
+   "machine": "ada-mbp",
+   "q": "Control Safari on ada-mbp?",
+   "will": "open the supplier’s page and read the meter table",
+   "context": "Celia needs the monthly readings from the supplier’s page, to fill the gaps in the dashboard.",
+   "options": [
+    {
+     "label": "Allow once",
+     "grant": true
+    },
+    {
+     "label": "Don’t allow",
+     "dflt": true
+    }
+   ]
+  },
+  {
+   "id": "ask_energy",
+   "agent": "Celia",
+   "kind": "ask",
+   "at": 1792832400000,
+   "blocks": 1,
+   "q": "Should the main switch also turn off the heating?",
+   "context": "One check covers the wall plugs, the lamps in the garden and the heat pump. Including the heating costs no extra work, only a second press.",
+   "why": "A switch that leaves the heat pump on isn’t a main switch.",
+   "scope": "Every plug and device in the house, on all floors",
+   "options": [
+    {
+     "label": "Yes, the heating too",
+     "rec": true
+    },
+    {
+     "label": "No, just the wall plugs",
+     "dflt": true
+    }
+   ]
+  },
+  {
+   "id": "ask_mc",
+   "agent": "Mae",
+   "kind": "ask",
+   "at": 1792840920000,
+   "blocks": 1,
+   "q": "Approve the work plan for the side-by-side translation reader?",
+   "context": "Four steps: sentence pairs, changed words, the live update, and search results that open at the right sentence.",
+   "why": "Work starts when you approve. Changes are easier now than halfway through.",
+   "scope": "phrasebook, its reader page and the printed version",
+   "options": [
+    {
+     "label": "Approve the plan",
+     "rec": true
+    },
+    {
+     "label": "Request changes",
+     "dflt": true
+    }
+   ]
+  },
+  {
+   "id": "ask_app",
+   "agent": "Colin",
+   "kind": "ask",
+   "at": 1792837800000,
+   "blocks": 1,
+   "q": "Send build 114 to the club’s testers?",
+   "context": "Build 114 adds the map in parts and the walk details. The fix for late weather notes is not in it yet.",
+   "why": "Testers get the weather note late until that is fixed.",
+   "scope": "The trail app, the club’s testers",
+   "options": [
+    {
+     "label": "Send build 114",
+     "rec": true
+    },
+    {
+     "label": "Wait for the note fix",
+     "dflt": true
+    }
+   ]
+  }
+ ],
+ "work": {
+  "Clio": [
+   {
+    "type": "sidekick",
+    "title": "Comment review: pickup sketch",
+    "state": "running",
+    "at": 1792843140000,
+    "model": "sonnet 4.x",
+    "note": "Reading five files"
+   },
+   {
+    "type": "sidekick",
+    "title": "Comment review: opening hours comment",
+    "state": "delivered",
+    "at": 1792833840000,
+    "model": "sonnet 4.x",
+    "note": "Nothing to fix"
+   },
+   {
+    "type": "sidekick",
+    "title": "Calendar tool docs",
+    "state": "delivered",
+    "at": 1792670400000,
+    "model": "sonnet 4.x",
+    "note": "Eleven pages read"
+   },
+   {
+    "type": "sidekick",
+    "title": "Florist’s order form read",
+    "state": "delivered",
+    "at": 1792670400000,
+    "model": "sonnet 4.x"
+   },
+   {
+    "type": "sidekick",
+    "title": "Payment emails reread",
+    "state": "delivered",
+    "at": 1792670400000,
+    "model": "sonnet 4.x",
+    "note": "17 quotes not checked"
+   },
+   {
+    "type": "mason",
+    "title": "cake photo file size report",
+    "state": "settled",
+    "at": 1787572800000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "score": 92
+   },
+   {
+    "type": "mason",
+    "title": "Order page accessibility inventory",
+    "state": "settled",
+    "at": 1787572800000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "score": 93
+   },
+   {
+    "type": "mason",
+    "title": "Old order emails study",
+    "state": "settled",
+    "at": 1787572800000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "score": 95
+   },
+   {
+    "type": "mason",
+    "title": "date-picker form validation",
+    "state": "settled",
+    "at": 1787572800000,
+    "model": "opus 4.x",
+    "iq": 70
+   }
+  ],
+  "Celia": [
+   {
+    "type": "consult",
+    "title": "Athena: who may turn the main switch back on",
+    "state": "delivered",
+    "at": 1792828800000,
+    "model": "panel of 3",
+    "note": "Verdict: only from the settings page, for now"
+   },
+   {
+    "type": "mason",
+    "title": "Shared check for plugs and heating",
+    "state": "settled",
+    "at": 1792756800000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "score": 88
+   }
+  ],
+  "Mae": [
+   {
+    "type": "mason",
+    "title": "Reader page: sentence pairs",
+    "state": "running",
+    "at": 1792841880000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "note": "Three of five tests pass"
+   },
+   {
+    "type": "mason",
+    "title": "Reader page: changed words list",
+    "state": "running",
+    "at": 1792842660000,
+    "model": "sonnet 4.x",
+    "iq": 50
+   },
+   {
+    "type": "consult",
+    "title": "Athena: reader page plan review",
+    "state": "delivered",
+    "at": 1792832400000,
+    "model": "panel of 3",
+    "note": "Three remarks, all fixed"
+   },
+   {
+    "type": "sidekick",
+    "title": "Glossary page field names",
+    "state": "delivered",
+    "at": 1792825200000,
+    "model": "sonnet 4.x"
+   }
+  ],
+  "Colin": [
+   {
+    "type": "mason",
+    "title": "Walk detail page sections",
+    "state": "running",
+    "at": 1792842360000,
+    "model": "opus 4.x",
+    "iq": 70
+   },
+   {
+    "type": "mason",
+    "title": "Map loads in parts",
+    "state": "settled",
+    "at": 1792821600000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "score": 90
+   },
+   {
+    "type": "sidekick",
+    "title": "Phone map tile loading rules",
+    "state": "delivered",
+    "at": 1792818000000,
+    "model": "sonnet 4.x"
+   }
+  ],
+  "Alma": [
+   {
+    "type": "mason",
+    "title": "Waiting list reads from its own walk",
+    "state": "running",
+    "at": 1792843020000,
+    "model": "opus 4.x",
+    "iq": 85
+   },
+   {
+    "type": "sidekick",
+    "title": "Sign-up form changes since August 21",
+    "state": "running",
+    "at": 1792843080000,
+    "model": "sonnet 4.x"
+   },
+   {
+    "type": "mason",
+    "title": "Calendar reads the walk’s end",
+    "state": "settled",
+    "at": 1792670400000,
+    "model": "opus 4.x",
+    "iq": 50,
+    "score": 94
+   }
+  ],
+  "Milo": [
+   {
+    "type": "mason",
+    "title": "Slip printer: 80 mm paper and test page",
+    "state": "running",
+    "at": 1792842540000,
+    "model": "opus 4.x",
+    "iq": 70
+   },
+   {
+    "type": "mason",
+    "title": "Spare box: network and printer setup",
+    "state": "delivered",
+    "at": 1792840800000,
+    "model": "sonnet 4.x",
+    "iq": 50
+   }
+  ],
+  "Stella": [
+   {
+    "type": "mason",
+    "title": "Queued emails sent out in order",
+    "state": "settled",
+    "at": 1792832400000,
+    "model": "opus 4.x",
+    "iq": 85,
+    "score": 91
+   },
+   {
+    "type": "mason",
+    "title": "Pauses between retries",
+    "state": "settled",
+    "at": 1792825200000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "score": 86
+   }
+  ],
+  "Abel": [
+   {
+    "type": "sidekick",
+    "title": "Search result sample, week one",
+    "state": "delivered",
+    "at": 1792825200000,
+    "model": "sonnet 4.x"
+   },
+   {
+    "type": "mason",
+    "title": "Better sorting",
+    "state": "settled",
+    "at": 1792756800000,
+    "model": "opus 4.x",
+    "iq": 70,
+    "score": 89
+   }
+  ],
+  "Theodore": [
+   {
+    "type": "mason",
+    "title": "Per-album size report",
+    "state": "settled",
+    "at": 1792836000000,
+    "model": "sonnet 4.x",
+    "iq": 50,
+    "score": 87
+   }
+  ],
+  "Conrad": []
+ },
+ "timeline": {
+  "Clio": [
+   {
+    "at": 1792842840000,
+    "kind": "board",
+    "text": "“Real photos for the cakes” is done: Ava sent 23 JPGs"
+   },
+   {
+    "at": 1792842660000,
+    "kind": "status",
+    "text": "Paper sketch first, then a test page. Photos asked from Ava."
+   },
+   {
+    "at": 1792839480000,
+    "kind": "work",
+    "text": "Read the calendar tool’s setup pages"
+   },
+   {
+    "at": 1792836600000,
+    "kind": "status",
+    "text": "Planning session with Ada started."
+   },
+   {
+    "at": 1792833840000,
+    "kind": "work",
+    "text": "Sidekick comment review delivered: nothing to fix"
+   },
+   {
+    "at": 1792833480000,
+    "kind": "commit",
+    "text": "4c1d7e2 build: show the pickup times in the shop’s own time zone"
+   },
+   {
+    "at": 1792832040000,
+    "kind": "board",
+    "text": "“Print order slips in the kitchen” added; waits on Milo"
+   },
+   {
+    "at": 1792825200000,
+    "kind": "board",
+    "text": "“Take an order on every device” now waits on Milo"
+   },
+   {
+    "at": 1792749600000,
+    "kind": "status",
+    "text": "The slow loading did not return on Monday."
+   },
+   {
+    "at": 1792659600000,
+    "kind": "ask",
+    "text": "Asked Ada: email the 48 shop regulars?"
+   }
+  ],
+  "Celia": [
+   {
+    "at": 1792840080000,
+    "kind": "ask",
+    "text": "Asked for approval to read the supplier’s page"
+   },
+   {
+    "at": 1792832400000,
+    "kind": "ask",
+    "text": "Asked Ada: should it turn off the heating too?"
+   },
+   {
+    "at": 1792828800000,
+    "kind": "work",
+    "text": "Athena verdict on the main switch"
+   }
+  ],
+  "Mae": [
+   {
+    "at": 1792842660000,
+    "kind": "work",
+    "text": "Mason started: changed words list"
+   },
+   {
+    "at": 1792840920000,
+    "kind": "ask",
+    "text": "Asked Ada to approve the work plan"
+   },
+   {
+    "at": 1792832400000,
+    "kind": "status",
+    "text": "Reader page design is done."
+   }
+  ],
+  "Colin": [
+   {
+    "at": 1792842360000,
+    "kind": "work",
+    "text": "Mason started: walk detail page sections"
+   },
+   {
+    "at": 1792837800000,
+    "kind": "ask",
+    "text": "Asked Ada: send build 114?"
+   },
+   {
+    "at": 1792821600000,
+    "kind": "board",
+    "text": "“Map loads in parts” is done"
+   }
+  ],
+  "Alma": [
+   {
+    "at": 1792843020000,
+    "kind": "work",
+    "text": "Mason started: waiting list order"
+   },
+   {
+    "at": 1792836000000,
+    "kind": "status",
+    "text": "Found why the list skipped the next person."
+   }
+  ],
+  "Milo": [
+   {
+    "at": 1792842540000,
+    "kind": "work",
+    "text": "Mason started: slip printer driver"
+   },
+   {
+    "at": 1792840800000,
+    "kind": "work",
+    "text": "Spare kitchen box ready."
+   }
+  ],
+  "Stella": [
+   {
+    "at": 1792835280000,
+    "kind": "status",
+    "text": "Email delay closed."
+   },
+   {
+    "at": 1792832400000,
+    "kind": "board",
+    "text": "“Send the queued order emails” is done"
+   }
+  ],
+  "Abel": [
+   {
+    "at": 1792823400000,
+    "kind": "status",
+    "text": "Better sorting shipped."
+   }
+  ],
+  "Theodore": [
+   {
+    "at": 1792838160000,
+    "kind": "status",
+    "text": "Photo cleanup finished."
+   }
+  ],
+  "Conrad": [
+   {
+    "at": 1792584000000,
+    "kind": "status",
+    "text": "Parked."
+   }
+  ]
+ },
+ "cache": {
+  "Clio": [
+   {
+    "agent": "Clio",
+    "turn": 2318,
+    "t": 1792648800000,
+    "input": 203171,
+    "cached": 201761,
+    "hit": 0.993058770999778,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2319,
+    "t": 1792649550000,
+    "input": 211037,
+    "cached": 209669,
+    "hit": 0.9935173696107231,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2320,
+    "t": 1792650300000,
+    "input": 212345,
+    "cached": 210454,
+    "hit": 0.991096640931908,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2321,
+    "t": 1792651050000,
+    "input": 219777,
+    "cached": 211822,
+    "hit": 0.9638056156034581,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2322,
+    "t": 1792651800000,
+    "input": 222981,
+    "cached": 221967,
+    "hit": 0.9954538580370136,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2323,
+    "t": 1792652550000,
+    "input": 234560,
+    "cached": 229883,
+    "hit": 0.9800625267489813,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2324,
+    "t": 1792653300000,
+    "input": 236163,
+    "cached": 231588,
+    "hit": 0.9806265394301154,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2325,
+    "t": 1792654050000,
+    "input": 242485,
+    "cached": 239680,
+    "hit": 0.9884321884545497,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2326,
+    "t": 1792654800000,
+    "input": 248959,
+    "cached": 243037,
+    "hit": 0.97621463065641,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2327,
+    "t": 1792655550000,
+    "input": 252069,
+    "cached": 249794,
+    "hit": 0.9909728783271275,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2328,
+    "t": 1792656300000,
+    "input": 256537,
+    "cached": 250988,
+    "hit": 0.9783712465115822,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2329,
+    "t": 1792657050000,
+    "input": 259894,
+    "cached": 256638,
+    "hit": 0.9874706648061983,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2330,
+    "t": 1792657800000,
+    "input": 270339,
+    "cached": 263358,
+    "hit": 0.9741758399871178,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2331,
+    "t": 1792658550000,
+    "input": 271002,
+    "cached": 269750,
+    "hit": 0.9953799589215777,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2332,
+    "t": 1792659300000,
+    "input": 275854,
+    "cached": 269637,
+    "hit": 0.9774624493406154,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2333,
+    "t": 1792660050000,
+    "input": 283444,
+    "cached": 273714,
+    "hit": 0.9656722691762261,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2334,
+    "t": 1792660800000,
+    "input": 286298,
+    "cached": 281469,
+    "hit": 0.9831342732910998,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2335,
+    "t": 1792661550000,
+    "input": 296160,
+    "cached": 285757,
+    "hit": 0.9648744095540606,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2336,
+    "t": 1792662300000,
+    "input": 300239,
+    "cached": 298286,
+    "hit": 0.9934958243393339,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2337,
+    "t": 1792663050000,
+    "input": 303110,
+    "cached": 297677,
+    "hit": 0.9820774106527679,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2338,
+    "t": 1792663800000,
+    "input": 308969,
+    "cached": 300514,
+    "hit": 0.9726339102131314,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2339,
+    "t": 1792664550000,
+    "input": 315337,
+    "cached": 310985,
+    "hit": 0.9861973839416168,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2340,
+    "t": 1792665300000,
+    "input": 319168,
+    "cached": 308756,
+    "hit": 0.9673786934376694,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2341,
+    "t": 1792666050000,
+    "input": 328369,
+    "cached": 322875,
+    "hit": 0.9832695891442709,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2342,
+    "t": 1792666800000,
+    "input": 330155,
+    "cached": 328793,
+    "hit": 0.9958760790308006,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2343,
+    "t": 1792738800000,
+    "input": 189892,
+    "cached": 35200,
+    "hit": 0.18537028188817203,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Clio",
+    "turn": 2344,
+    "t": 1792739600000,
+    "input": 200056,
+    "cached": 196453,
+    "hit": 0.9819915619939565,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2345,
+    "t": 1792740400000,
+    "input": 204172,
+    "cached": 197628,
+    "hit": 0.9679461460346356,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2346,
+    "t": 1792741200000,
+    "input": 210871,
+    "cached": 204138,
+    "hit": 0.9680711867008358,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2347,
+    "t": 1792742000000,
+    "input": 214959,
+    "cached": 211845,
+    "hit": 0.9855158101050183,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2348,
+    "t": 1792742800000,
+    "input": 227376,
+    "cached": 219854,
+    "hit": 0.966919279936701,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2349,
+    "t": 1792743600000,
+    "input": 232968,
+    "cached": 229992,
+    "hit": 0.9872243252517655,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2350,
+    "t": 1792744400000,
+    "input": 242458,
+    "cached": 236306,
+    "hit": 0.9746256306152791,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2351,
+    "t": 1792745200000,
+    "input": 246235,
+    "cached": 242222,
+    "hit": 0.9837045139884576,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2352,
+    "t": 1792746000000,
+    "input": 256300,
+    "cached": 250949,
+    "hit": 0.9791230833753943,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2353,
+    "t": 1792746800000,
+    "input": 260984,
+    "cached": 258039,
+    "hit": 0.9887140538701787,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2354,
+    "t": 1792747600000,
+    "input": 271423,
+    "cached": 264103,
+    "hit": 0.9730309223700314,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2355,
+    "t": 1792748400000,
+    "input": 278027,
+    "cached": 269420,
+    "hit": 0.9690423378450795,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2356,
+    "t": 1792749200000,
+    "input": 280885,
+    "cached": 279281,
+    "hit": 0.9942892706803977,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2357,
+    "t": 1792750000000,
+    "input": 291060,
+    "cached": 282066,
+    "hit": 0.9690989752309397,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2358,
+    "t": 1792750800000,
+    "input": 293532,
+    "cached": 285310,
+    "hit": 0.9719907553549856,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2359,
+    "t": 1792751600000,
+    "input": 306060,
+    "cached": 302338,
+    "hit": 0.98784018331673,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2360,
+    "t": 1792752400000,
+    "input": 308863,
+    "cached": 302474,
+    "hit": 0.9793156880736351,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2361,
+    "t": 1792753200000,
+    "input": 319795,
+    "cached": 312180,
+    "hit": 0.9761893195891752,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2362,
+    "t": 1792818000000,
+    "input": 199809,
+    "cached": 36076,
+    "hit": 0.18055238790344447,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Clio",
+    "turn": 2363,
+    "t": 1792818640000,
+    "input": 209188,
+    "cached": 202693,
+    "hit": 0.9689520211801864,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2364,
+    "t": 1792819280000,
+    "input": 213437,
+    "cached": 210404,
+    "hit": 0.9857902506398968,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2365,
+    "t": 1792819920000,
+    "input": 217360,
+    "cached": 211085,
+    "hit": 0.9711319480245001,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2366,
+    "t": 1792820560000,
+    "input": 223538,
+    "cached": 217603,
+    "hit": 0.9734511355436407,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2367,
+    "t": 1792821200000,
+    "input": 226166,
+    "cached": 220540,
+    "hit": 0.9751223981701769,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2368,
+    "t": 1792821840000,
+    "input": 234317,
+    "cached": 231393,
+    "hit": 0.987519627078902,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2369,
+    "t": 1792822480000,
+    "input": 242678,
+    "cached": 239841,
+    "hit": 0.9883091295403428,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2370,
+    "t": 1792823120000,
+    "input": 243862,
+    "cached": 240280,
+    "hit": 0.9853094197227619,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2371,
+    "t": 1792823760000,
+    "input": 251928,
+    "cached": 108329,
+    "hit": 0.43,
+    "bust": {
+     "kind": "prefix",
+     "cause": "The tool list changed in the system prompt"
+    }
+   },
+   {
+    "agent": "Clio",
+    "turn": 2372,
+    "t": 1792824400000,
+    "input": 258623,
+    "cached": 256030,
+    "hit": 0.9899740593316965,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2373,
+    "t": 1792825040000,
+    "input": 262958,
+    "cached": 260584,
+    "hit": 0.9909727699537761,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2374,
+    "t": 1792825680000,
+    "input": 265009,
+    "cached": 261669,
+    "hit": 0.9873967136493884,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2375,
+    "t": 1792826320000,
+    "input": 273254,
+    "cached": 272115,
+    "hit": 0.9958329883613624,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2376,
+    "t": 1792826960000,
+    "input": 282174,
+    "cached": 273335,
+    "hit": 0.96867564593954,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2377,
+    "t": 1792827600000,
+    "input": 283362,
+    "cached": 280761,
+    "hit": 0.9908223664877005,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2378,
+    "t": 1792828240000,
+    "input": 292665,
+    "cached": 291344,
+    "hit": 0.9954866417436861,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2379,
+    "t": 1792828880000,
+    "input": 299239,
+    "cached": 288167,
+    "hit": 0.9629997350708581,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2380,
+    "t": 1792829520000,
+    "input": 304352,
+    "cached": 295253,
+    "hit": 0.9701036387640051,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2381,
+    "t": 1792830160000,
+    "input": 310623,
+    "cached": 301364,
+    "hit": 0.9701913274978288,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2382,
+    "t": 1792830800000,
+    "input": 315823,
+    "cached": 312778,
+    "hit": 0.9903588098711333,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2383,
+    "t": 1792831440000,
+    "input": 319479,
+    "cached": 313447,
+    "hit": 0.981119808124844,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2384,
+    "t": 1792832080000,
+    "input": 323140,
+    "cached": 312904,
+    "hit": 0.9683233492369763,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2385,
+    "t": 1792832720000,
+    "input": 326318,
+    "cached": 314026,
+    "hit": 0.9623321287226863,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2386,
+    "t": 1792833360000,
+    "input": 332667,
+    "cached": 328672,
+    "hit": 0.9879902115925215,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2387,
+    "t": 1792834000000,
+    "input": 337928,
+    "cached": 329296,
+    "hit": 0.9744574630470014,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2388,
+    "t": 1792834640000,
+    "input": 346347,
+    "cached": 344872,
+    "hit": 0.995740054610651,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2389,
+    "t": 1792835280000,
+    "input": 349823,
+    "cached": 343116,
+    "hit": 0.9808264695336111,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2390,
+    "t": 1792836000000,
+    "input": 214047,
+    "cached": 45768,
+    "hit": 0.21382116953842342,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Clio",
+    "turn": 2391,
+    "t": 1792836551923,
+    "input": 218524,
+    "cached": 215250,
+    "hit": 0.9850163980424403,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2392,
+    "t": 1792837103846,
+    "input": 227373,
+    "cached": 222150,
+    "hit": 0.9770273646200075,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2393,
+    "t": 1792837655769,
+    "input": 234606,
+    "cached": 231653,
+    "hit": 0.987415062809363,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2394,
+    "t": 1792838207692,
+    "input": 246201,
+    "cached": 240457,
+    "hit": 0.9766712929783389,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2395,
+    "t": 1792838759615,
+    "input": 249394,
+    "cached": 247651,
+    "hit": 0.993011330474168,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2396,
+    "t": 1792839311538,
+    "input": 256786,
+    "cached": 252151,
+    "hit": 0.9819504370065406,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2397,
+    "t": 1792839863462,
+    "input": 264875,
+    "cached": 262420,
+    "hit": 0.9907303781341761,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2398,
+    "t": 1792840415385,
+    "input": 274036,
+    "cached": 269580,
+    "hit": 0.9837407222455368,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2399,
+    "t": 1792840967308,
+    "input": 282275,
+    "cached": 274132,
+    "hit": 0.9711519620493054,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2400,
+    "t": 1792841519231,
+    "input": 289054,
+    "cached": 284773,
+    "hit": 0.9851903902152553,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2401,
+    "t": 1792842071154,
+    "input": 296390,
+    "cached": 285264,
+    "hit": 0.9624631764311343,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2402,
+    "t": 1792842623077,
+    "input": 307397,
+    "cached": 301591,
+    "hit": 0.9811112337661907,
+    "bust": null
+   },
+   {
+    "agent": "Clio",
+    "turn": 2403,
+    "t": 1792843175000,
+    "input": 313000,
+    "cached": 307495,
+    "hit": 0.9824109796644188,
+    "bust": null
+   }
+  ],
+  "Celia": [
+   {
+    "agent": "Celia",
+    "turn": 1135,
+    "t": 1792807680000,
+    "input": 213723,
+    "cached": 206291,
+    "hit": 0.9652266270308755,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1136,
+    "t": 1792808454783,
+    "input": 223542,
+    "cached": 215055,
+    "hit": 0.9620344824925996,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1137,
+    "t": 1792809229565,
+    "input": 223967,
+    "cached": 218131,
+    "hit": 0.9739409798937849,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1138,
+    "t": 1792810004348,
+    "input": 227476,
+    "cached": 225680,
+    "hit": 0.9921040170048363,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1139,
+    "t": 1792810779130,
+    "input": 231140,
+    "cached": 223133,
+    "hit": 0.9653603555983863,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1140,
+    "t": 1792811553913,
+    "input": 241321,
+    "cached": 0,
+    "hit": 0,
+    "bust": {
+     "kind": "ttl",
+     "cause": "The cache expired during an idle gap"
+    }
+   },
+   {
+    "agent": "Celia",
+    "turn": 1141,
+    "t": 1792812328696,
+    "input": 242621,
+    "cached": 237126,
+    "hit": 0.9773501377697102,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1142,
+    "t": 1792813103478,
+    "input": 244837,
+    "cached": 241440,
+    "hit": 0.9861266637039371,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1143,
+    "t": 1792813878261,
+    "input": 249631,
+    "cached": 243951,
+    "hit": 0.9772482518418691,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1144,
+    "t": 1792814653043,
+    "input": 254149,
+    "cached": 249898,
+    "hit": 0.9832739678234793,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1145,
+    "t": 1792815427826,
+    "input": 263486,
+    "cached": 258913,
+    "hit": 0.9826436074408702,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1146,
+    "t": 1792816202609,
+    "input": 265923,
+    "cached": 263888,
+    "hit": 0.9923469051648862,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1147,
+    "t": 1792816977391,
+    "input": 268002,
+    "cached": 260021,
+    "hit": 0.9702189938924275,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1148,
+    "t": 1792817752174,
+    "input": 274784,
+    "cached": 269162,
+    "hit": 0.9795410709925927,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1149,
+    "t": 1792818526957,
+    "input": 281956,
+    "cached": 277851,
+    "hit": 0.9854396788547747,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1150,
+    "t": 1792819301739,
+    "input": 285807,
+    "cached": 279011,
+    "hit": 0.9762205862668343,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1151,
+    "t": 1792820076522,
+    "input": 286294,
+    "cached": 283537,
+    "hit": 0.9903689600764773,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1152,
+    "t": 1792820851304,
+    "input": 294605,
+    "cached": 292726,
+    "hit": 0.9936213447139598,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1153,
+    "t": 1792821626087,
+    "input": 297486,
+    "cached": 291950,
+    "hit": 0.9813919202792458,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1154,
+    "t": 1792822400870,
+    "input": 300316,
+    "cached": 297926,
+    "hit": 0.992040588021744,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1155,
+    "t": 1792823175652,
+    "input": 310224,
+    "cached": 299406,
+    "hit": 0.9651286351657472,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1156,
+    "t": 1792823950435,
+    "input": 313544,
+    "cached": 310422,
+    "hit": 0.9900440591596998,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1157,
+    "t": 1792824725217,
+    "input": 317369,
+    "cached": 306997,
+    "hit": 0.9673180845524184,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1158,
+    "t": 1792825500000,
+    "input": 323045,
+    "cached": 311972,
+    "hit": 0.9657219838243909,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1159,
+    "t": 1792827120000,
+    "input": 168585,
+    "cached": 41627,
+    "hit": 0.24692009202204646,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Celia",
+    "turn": 1160,
+    "t": 1792827737143,
+    "input": 172247,
+    "cached": 167778,
+    "hit": 0.9740557807348669,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1161,
+    "t": 1792828354286,
+    "input": 173553,
+    "cached": 167982,
+    "hit": 0.9678980397926643,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1162,
+    "t": 1792828971429,
+    "input": 176574,
+    "cached": 170496,
+    "hit": 0.9655777865257114,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1163,
+    "t": 1792829588571,
+    "input": 182513,
+    "cached": 180477,
+    "hit": 0.9888456466039642,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1164,
+    "t": 1792830205714,
+    "input": 184822,
+    "cached": 183992,
+    "hit": 0.9955118870586157,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1165,
+    "t": 1792830822857,
+    "input": 193121,
+    "cached": 186727,
+    "hit": 0.9668895048135892,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1166,
+    "t": 1792831440000,
+    "input": 197158,
+    "cached": 192288,
+    "hit": 0.9752972822580486,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1167,
+    "t": 1792832057143,
+    "input": 196780,
+    "cached": 194820,
+    "hit": 0.990041022750549,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1168,
+    "t": 1792832674286,
+    "input": 205645,
+    "cached": 199126,
+    "hit": 0.9683009445704519,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1169,
+    "t": 1792833291429,
+    "input": 204983,
+    "cached": 203139,
+    "hit": 0.9910036024572327,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1170,
+    "t": 1792833908571,
+    "input": 211578,
+    "cached": 207066,
+    "hit": 0.9786727215033024,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1171,
+    "t": 1792834525714,
+    "input": 214213,
+    "cached": 212298,
+    "hit": 0.9910599687909707,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1172,
+    "t": 1792835142857,
+    "input": 216520,
+    "cached": 209305,
+    "hit": 0.9666789537891746,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1173,
+    "t": 1792835760000,
+    "input": 227518,
+    "cached": 226341,
+    "hit": 0.9948286391505972,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1174,
+    "t": 1792836377143,
+    "input": 227403,
+    "cached": 224429,
+    "hit": 0.9869208591748029,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1175,
+    "t": 1792836994286,
+    "input": 230481,
+    "cached": 225997,
+    "hit": 0.9805457838280126,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1176,
+    "t": 1792837611429,
+    "input": 233801,
+    "cached": 229205,
+    "hit": 0.9803439318351447,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1177,
+    "t": 1792838228571,
+    "input": 238068,
+    "cached": 229266,
+    "hit": 0.9630287269847467,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1178,
+    "t": 1792838845714,
+    "input": 243228,
+    "cached": 239201,
+    "hit": 0.9834446074124426,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1179,
+    "t": 1792839462857,
+    "input": 250595,
+    "cached": 245327,
+    "hit": 0.9789773382535204,
+    "bust": null
+   },
+   {
+    "agent": "Celia",
+    "turn": 1180,
+    "t": 1792840080000,
+    "input": 253526,
+    "cached": 246423,
+    "hit": 0.9719827521690168,
+    "bust": null
+   }
+  ],
+  "Mae": [
+   {
+    "agent": "Mae",
+    "turn": 2961,
+    "t": 1792808520000,
+    "input": 152723,
+    "cached": 148354,
+    "hit": 0.971394483061973,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2962,
+    "t": 1792809094839,
+    "input": 158134,
+    "cached": 152528,
+    "hit": 0.9645515953744761,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2963,
+    "t": 1792809669677,
+    "input": 165315,
+    "cached": 163792,
+    "hit": 0.9907853188556619,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2964,
+    "t": 1792810244516,
+    "input": 165538,
+    "cached": 163287,
+    "hit": 0.9864024184062146,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2965,
+    "t": 1792810819355,
+    "input": 170302,
+    "cached": 165068,
+    "hit": 0.9692668531597591,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2966,
+    "t": 1792811394194,
+    "input": 179724,
+    "cached": 174547,
+    "hit": 0.9711969818356446,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2967,
+    "t": 1792811969032,
+    "input": 181359,
+    "cached": 176657,
+    "hit": 0.9740737361093051,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2968,
+    "t": 1792812543871,
+    "input": 187106,
+    "cached": 184079,
+    "hit": 0.9838211389533243,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2969,
+    "t": 1792813118710,
+    "input": 190859,
+    "cached": 0,
+    "hit": 0,
+    "bust": {
+     "kind": "ttl",
+     "cause": "The cache expired during an idle gap"
+    }
+   },
+   {
+    "agent": "Mae",
+    "turn": 2970,
+    "t": 1792813693548,
+    "input": 197425,
+    "cached": 192603,
+    "hit": 0.9755750573198311,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2971,
+    "t": 1792814268387,
+    "input": 198267,
+    "cached": 195673,
+    "hit": 0.9869159683701582,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2972,
+    "t": 1792814843226,
+    "input": 207424,
+    "cached": 199796,
+    "hit": 0.9632231455235741,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2973,
+    "t": 1792815418065,
+    "input": 208774,
+    "cached": 201730,
+    "hit": 0.9662621477977372,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2974,
+    "t": 1792815992903,
+    "input": 215314,
+    "cached": 207499,
+    "hit": 0.9637021830636077,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2975,
+    "t": 1792816567742,
+    "input": 218445,
+    "cached": 217007,
+    "hit": 0.9934169083689339,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2976,
+    "t": 1792817142581,
+    "input": 226196,
+    "cached": 223203,
+    "hit": 0.9867689033574424,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2977,
+    "t": 1792817717419,
+    "input": 231954,
+    "cached": 223512,
+    "hit": 0.963603646861855,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2978,
+    "t": 1792818292258,
+    "input": 232353,
+    "cached": 229650,
+    "hit": 0.9883682798738591,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2979,
+    "t": 1792818867097,
+    "input": 234674,
+    "cached": 227467,
+    "hit": 0.9692880162191577,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2980,
+    "t": 1792819441935,
+    "input": 245101,
+    "cached": 237259,
+    "hit": 0.9680037653907202,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2981,
+    "t": 1792820016774,
+    "input": 245698,
+    "cached": 243640,
+    "hit": 0.991623360118363,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2982,
+    "t": 1792820591613,
+    "input": 253608,
+    "cached": 252059,
+    "hit": 0.9938907343777827,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2983,
+    "t": 1792821166452,
+    "input": 258065,
+    "cached": 249615,
+    "hit": 0.9672574756671675,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2984,
+    "t": 1792821741290,
+    "input": 260855,
+    "cached": 256205,
+    "hit": 0.982174378504511,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2985,
+    "t": 1792822316129,
+    "input": 266250,
+    "cached": 259869,
+    "hit": 0.9760319542237557,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2986,
+    "t": 1792822890968,
+    "input": 268665,
+    "cached": 264096,
+    "hit": 0.9829933052728883,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2987,
+    "t": 1792823465806,
+    "input": 274710,
+    "cached": 264712,
+    "hit": 0.9636053503421135,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2988,
+    "t": 1792824040645,
+    "input": 281469,
+    "cached": 272088,
+    "hit": 0.9666700897752307,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2989,
+    "t": 1792824615484,
+    "input": 281039,
+    "cached": 276973,
+    "hit": 0.9855314288423397,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2990,
+    "t": 1792825190323,
+    "input": 288228,
+    "cached": 282985,
+    "hit": 0.9818100295769981,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2991,
+    "t": 1792825765161,
+    "input": 292015,
+    "cached": 290795,
+    "hit": 0.9958237400059587,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2992,
+    "t": 1792826340000,
+    "input": 295692,
+    "cached": 286108,
+    "hit": 0.967589352724608,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2993,
+    "t": 1792827960000,
+    "input": 200226,
+    "cached": 37605,
+    "hit": 0.18781298495829107,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Mae",
+    "turn": 2994,
+    "t": 1792828440000,
+    "input": 208728,
+    "cached": 205993,
+    "hit": 0.9868973751524464,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2995,
+    "t": 1792828920000,
+    "input": 216559,
+    "cached": 209821,
+    "hit": 0.9688841215390712,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2996,
+    "t": 1792829400000,
+    "input": 223287,
+    "cached": 216283,
+    "hit": 0.9686313891364261,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2997,
+    "t": 1792829880000,
+    "input": 230337,
+    "cached": 224599,
+    "hit": 0.9750890152119099,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2998,
+    "t": 1792830360000,
+    "input": 233568,
+    "cached": 225233,
+    "hit": 0.9643155697332695,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 2999,
+    "t": 1792830840000,
+    "input": 243927,
+    "cached": 242797,
+    "hit": 0.9953680076207966,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3000,
+    "t": 1792831320000,
+    "input": 245744,
+    "cached": 238554,
+    "hit": 0.970742743118666,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3001,
+    "t": 1792831800000,
+    "input": 254649,
+    "cached": 251874,
+    "hit": 0.9891008123010396,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3002,
+    "t": 1792832280000,
+    "input": 260981,
+    "cached": 253895,
+    "hit": 0.9728476803535595,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3003,
+    "t": 1792832760000,
+    "input": 271933,
+    "cached": 266696,
+    "hit": 0.9807417658958584,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3004,
+    "t": 1792833240000,
+    "input": 276542,
+    "cached": 273970,
+    "hit": 0.9906998952357098,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3005,
+    "t": 1792833720000,
+    "input": 278372,
+    "cached": 273912,
+    "hit": 0.9839776650704443,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3006,
+    "t": 1792834200000,
+    "input": 287324,
+    "cached": 278001,
+    "hit": 0.9675530827762558,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3007,
+    "t": 1792834680000,
+    "input": 293872,
+    "cached": 291656,
+    "hit": 0.9924578690510243,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3008,
+    "t": 1792835160000,
+    "input": 301083,
+    "cached": 299459,
+    "hit": 0.994607448301278,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3009,
+    "t": 1792835640000,
+    "input": 308505,
+    "cached": 306346,
+    "hit": 0.9930029177889228,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3010,
+    "t": 1792836120000,
+    "input": 312314,
+    "cached": 306893,
+    "hit": 0.9826411771783605,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3011,
+    "t": 1792836600000,
+    "input": 320417,
+    "cached": 309426,
+    "hit": 0.9656979157496244,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3012,
+    "t": 1792837080000,
+    "input": 328533,
+    "cached": 319718,
+    "hit": 0.9731672951681539,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3013,
+    "t": 1792837560000,
+    "input": 331915,
+    "cached": 325203,
+    "hit": 0.9797769313268363,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3014,
+    "t": 1792838040000,
+    "input": 341442,
+    "cached": 334023,
+    "hit": 0.9782721694009379,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3015,
+    "t": 1792838520000,
+    "input": 347578,
+    "cached": 345042,
+    "hit": 0.9927046618815512,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3016,
+    "t": 1792839000000,
+    "input": 354207,
+    "cached": 347403,
+    "hit": 0.9807918999781832,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3017,
+    "t": 1792839480000,
+    "input": 357016,
+    "cached": 352861,
+    "hit": 0.9883616144061088,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3018,
+    "t": 1792839960000,
+    "input": 367836,
+    "cached": 363048,
+    "hit": 0.9869828521991149,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3019,
+    "t": 1792840440000,
+    "input": 370613,
+    "cached": 361992,
+    "hit": 0.9767390518132597,
+    "bust": null
+   },
+   {
+    "agent": "Mae",
+    "turn": 3020,
+    "t": 1792840920000,
+    "input": 379377,
+    "cached": 369606,
+    "hit": 0.9742457772134803,
+    "bust": null
+   }
+  ],
+  "Colin": [
+   {
+    "agent": "Colin",
+    "turn": 4339,
+    "t": 1792810780000,
+    "input": 181723,
+    "cached": 177646,
+    "hit": 0.9775623390930704,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4340,
+    "t": 1792811225500,
+    "input": 189605,
+    "cached": 183361,
+    "hit": 0.9670687082563526,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4341,
+    "t": 1792811671000,
+    "input": 189421,
+    "cached": 184426,
+    "hit": 0.9736296578175387,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4342,
+    "t": 1792812116500,
+    "input": 200239,
+    "cached": 196375,
+    "hit": 0.9807008198075927,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4343,
+    "t": 1792812562000,
+    "input": 198980,
+    "cached": 193642,
+    "hit": 0.973173350721132,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4344,
+    "t": 1792813007500,
+    "input": 207523,
+    "cached": 204154,
+    "hit": 0.9837642093789764,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4345,
+    "t": 1792813453000,
+    "input": 209373,
+    "cached": 203259,
+    "hit": 0.9707973344489,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4346,
+    "t": 1792813898500,
+    "input": 218531,
+    "cached": 214492,
+    "hit": 0.9815156142027117,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4347,
+    "t": 1792814344000,
+    "input": 221122,
+    "cached": 216548,
+    "hit": 0.9793154942127875,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4348,
+    "t": 1792814789500,
+    "input": 222615,
+    "cached": 215464,
+    "hit": 0.9678761468161828,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4349,
+    "t": 1792815235000,
+    "input": 228843,
+    "cached": 226827,
+    "hit": 0.9911883292994461,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4350,
+    "t": 1792815680500,
+    "input": 230598,
+    "cached": 223242,
+    "hit": 0.9680993858822621,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4351,
+    "t": 1792816126000,
+    "input": 238099,
+    "cached": 229124,
+    "hit": 0.962305301703047,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4352,
+    "t": 1792816571500,
+    "input": 244277,
+    "cached": 105039,
+    "hit": 0.43,
+    "bust": {
+     "kind": "prefix",
+     "cause": "The tool list changed in the system prompt"
+    }
+   },
+   {
+    "agent": "Colin",
+    "turn": 4353,
+    "t": 1792817017000,
+    "input": 250246,
+    "cached": 242087,
+    "hit": 0.9673941378830931,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4354,
+    "t": 1792817462500,
+    "input": 254776,
+    "cached": 245430,
+    "hit": 0.9633172204480506,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4355,
+    "t": 1792817908000,
+    "input": 258684,
+    "cached": 251140,
+    "hit": 0.9708383336472325,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4356,
+    "t": 1792818353500,
+    "input": 258051,
+    "cached": 253694,
+    "hit": 0.9831152150337584,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4357,
+    "t": 1792818799000,
+    "input": 266691,
+    "cached": 264340,
+    "hit": 0.9911841121590697,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4358,
+    "t": 1792819244500,
+    "input": 270595,
+    "cached": 264633,
+    "hit": 0.9779669427596963,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4359,
+    "t": 1792819690000,
+    "input": 275759,
+    "cached": 271379,
+    "hit": 0.9841180850709789,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4360,
+    "t": 1792820135500,
+    "input": 281139,
+    "cached": 270944,
+    "hit": 0.9637374095958657,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4361,
+    "t": 1792820581000,
+    "input": 286107,
+    "cached": 276722,
+    "hit": 0.9671968667819164,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4362,
+    "t": 1792821026500,
+    "input": 285891,
+    "cached": 275778,
+    "hit": 0.964626773184631,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4363,
+    "t": 1792821472000,
+    "input": 289788,
+    "cached": 279967,
+    "hit": 0.9661098918202333,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4364,
+    "t": 1792821917500,
+    "input": 297616,
+    "cached": 289718,
+    "hit": 0.9734614805360324,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4365,
+    "t": 1792822363000,
+    "input": 301566,
+    "cached": 296366,
+    "hit": 0.9827566853514872,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4366,
+    "t": 1792822808500,
+    "input": 304607,
+    "cached": 302971,
+    "hit": 0.9946279838480986,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4367,
+    "t": 1792823254000,
+    "input": 313482,
+    "cached": 310322,
+    "hit": 0.9899198368112556,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4368,
+    "t": 1792823699500,
+    "input": 311326,
+    "cached": 308736,
+    "hit": 0.9916802844521589,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4369,
+    "t": 1792824145000,
+    "input": 319785,
+    "cached": 308853,
+    "hit": 0.965814926662948,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4370,
+    "t": 1792824590500,
+    "input": 321288,
+    "cached": 314269,
+    "hit": 0.9781525548831559,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4371,
+    "t": 1792825036000,
+    "input": 329645,
+    "cached": 326447,
+    "hit": 0.9902986562806181,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4372,
+    "t": 1792825481500,
+    "input": 334464,
+    "cached": 330654,
+    "hit": 0.9886080890749581,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4373,
+    "t": 1792825927000,
+    "input": 335822,
+    "cached": 332805,
+    "hit": 0.9910164309567772,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4374,
+    "t": 1792826372500,
+    "input": 342255,
+    "cached": 335908,
+    "hit": 0.981455830680672,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4375,
+    "t": 1792826818000,
+    "input": 349214,
+    "cached": 347213,
+    "hit": 0.9942706460352055,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4376,
+    "t": 1792827263500,
+    "input": 353848,
+    "cached": 343787,
+    "hit": 0.9715657295179553,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4377,
+    "t": 1792827709000,
+    "input": 358956,
+    "cached": 350302,
+    "hit": 0.9758909261687658,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4378,
+    "t": 1792828154500,
+    "input": 363471,
+    "cached": 358097,
+    "hit": 0.9852141761393286,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4379,
+    "t": 1792828600000,
+    "input": 366484,
+    "cached": 359113,
+    "hit": 0.9798875677022151,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4380,
+    "t": 1792830220000,
+    "input": 158469,
+    "cached": 26917,
+    "hit": 0.16985714374110103,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Colin",
+    "turn": 4381,
+    "t": 1792830652000,
+    "input": 168254,
+    "cached": 162273,
+    "hit": 0.96445480480697,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4382,
+    "t": 1792831084000,
+    "input": 167603,
+    "cached": 161562,
+    "hit": 0.9639551830589771,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4383,
+    "t": 1792831516000,
+    "input": 173187,
+    "cached": 171278,
+    "hit": 0.9889779918873682,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4384,
+    "t": 1792831948000,
+    "input": 177897,
+    "cached": 173009,
+    "hit": 0.9725257218722254,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4385,
+    "t": 1792832380000,
+    "input": 185569,
+    "cached": 178545,
+    "hit": 0.96214617313724,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4386,
+    "t": 1792832812000,
+    "input": 185497,
+    "cached": 179825,
+    "hit": 0.9694248297698795,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4387,
+    "t": 1792833244000,
+    "input": 192485,
+    "cached": 189135,
+    "hit": 0.9825984805794432,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4388,
+    "t": 1792833676000,
+    "input": 192305,
+    "cached": 187354,
+    "hit": 0.9742532209586352,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4389,
+    "t": 1792834108000,
+    "input": 198634,
+    "cached": 197368,
+    "hit": 0.9936266112392768,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4390,
+    "t": 1792834540000,
+    "input": 200378,
+    "cached": 193186,
+    "hit": 0.9641060325577855,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4391,
+    "t": 1792834972000,
+    "input": 206715,
+    "cached": 200044,
+    "hit": 0.9677281718710438,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4392,
+    "t": 1792835404000,
+    "input": 208661,
+    "cached": 207297,
+    "hit": 0.9934630833882838,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4393,
+    "t": 1792835836000,
+    "input": 214344,
+    "cached": 213366,
+    "hit": 0.9954354143096134,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4394,
+    "t": 1792836268000,
+    "input": 216020,
+    "cached": 211834,
+    "hit": 0.9806201483868062,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4395,
+    "t": 1792836700000,
+    "input": 224976,
+    "cached": 221281,
+    "hit": 0.9835756114469841,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4396,
+    "t": 1792837132000,
+    "input": 225421,
+    "cached": 223633,
+    "hit": 0.9920674986448139,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4397,
+    "t": 1792837564000,
+    "input": 230063,
+    "cached": 222843,
+    "hit": 0.9686193238338455,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4398,
+    "t": 1792837996000,
+    "input": 238882,
+    "cached": 237621,
+    "hit": 0.9947219570726156,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4399,
+    "t": 1792838428000,
+    "input": 240447,
+    "cached": 236906,
+    "hit": 0.9852728069061413,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4400,
+    "t": 1792838860000,
+    "input": 241545,
+    "cached": 239714,
+    "hit": 0.9924187196884304,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4401,
+    "t": 1792839292000,
+    "input": 250703,
+    "cached": 242924,
+    "hit": 0.9689708088366314,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4402,
+    "t": 1792839724000,
+    "input": 251980,
+    "cached": 245824,
+    "hit": 0.9755691925324499,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4403,
+    "t": 1792840156000,
+    "input": 252934,
+    "cached": 246718,
+    "hit": 0.9754260090114548,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4404,
+    "t": 1792840588000,
+    "input": 258587,
+    "cached": 251189,
+    "hit": 0.971391094205901,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4405,
+    "t": 1792841020000,
+    "input": 264238,
+    "cached": 261303,
+    "hit": 0.9888913471316918,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4406,
+    "t": 1792841452000,
+    "input": 269696,
+    "cached": 264469,
+    "hit": 0.980617074035108,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4407,
+    "t": 1792841884000,
+    "input": 270846,
+    "cached": 269029,
+    "hit": 0.9932914929399267,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4408,
+    "t": 1792842316000,
+    "input": 279728,
+    "cached": 271081,
+    "hit": 0.9690880958605558,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4409,
+    "t": 1792842748000,
+    "input": 280652,
+    "cached": 271918,
+    "hit": 0.9688797065718099,
+    "bust": null
+   },
+   {
+    "agent": "Colin",
+    "turn": 4410,
+    "t": 1792843180000,
+    "input": 285227,
+    "cached": 278270,
+    "hit": 0.9756077530295588,
+    "bust": null
+   }
+  ],
+  "Alma": [
+   {
+    "agent": "Alma",
+    "turn": 5581,
+    "t": 1792810785000,
+    "input": 149722,
+    "cached": 148210,
+    "hit": 0.9898980511552654,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5582,
+    "t": 1792811156250,
+    "input": 154067,
+    "cached": 149769,
+    "hit": 0.9721029340201057,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5583,
+    "t": 1792811527500,
+    "input": 158673,
+    "cached": 154439,
+    "hit": 0.9733183357412927,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5584,
+    "t": 1792811898750,
+    "input": 161201,
+    "cached": 156252,
+    "hit": 0.9692976226103491,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5585,
+    "t": 1792812270000,
+    "input": 160418,
+    "cached": 157368,
+    "hit": 0.9809863458438776,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5586,
+    "t": 1792812641250,
+    "input": 165723,
+    "cached": 161563,
+    "hit": 0.9748986644656397,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5587,
+    "t": 1792813012500,
+    "input": 166522,
+    "cached": 160568,
+    "hit": 0.9642445311280898,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5588,
+    "t": 1792813383750,
+    "input": 174022,
+    "cached": 170003,
+    "hit": 0.9769045647014863,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5589,
+    "t": 1792813755000,
+    "input": 172809,
+    "cached": 169592,
+    "hit": 0.981382736583706,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5590,
+    "t": 1792814126250,
+    "input": 176675,
+    "cached": 174286,
+    "hit": 0.9864783258088864,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5591,
+    "t": 1792814497500,
+    "input": 178195,
+    "cached": 172089,
+    "hit": 0.9657330511580221,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5592,
+    "t": 1792814868750,
+    "input": 184667,
+    "cached": 180577,
+    "hit": 0.977851866599638,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5593,
+    "t": 1792815240000,
+    "input": 181990,
+    "cached": 179877,
+    "hit": 0.9883916095136664,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5594,
+    "t": 1792815611250,
+    "input": 185964,
+    "cached": 183023,
+    "hit": 0.9841855192766524,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5595,
+    "t": 1792815982500,
+    "input": 189129,
+    "cached": 185980,
+    "hit": 0.9833485969114117,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5596,
+    "t": 1792816353750,
+    "input": 192737,
+    "cached": 189733,
+    "hit": 0.984413854629267,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5597,
+    "t": 1792816725000,
+    "input": 198466,
+    "cached": 195550,
+    "hit": 0.9853077072179875,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5598,
+    "t": 1792817096250,
+    "input": 201288,
+    "cached": 195775,
+    "hit": 0.972609085353557,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5599,
+    "t": 1792817467500,
+    "input": 200087,
+    "cached": 193479,
+    "hit": 0.9669763040388935,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5600,
+    "t": 1792817838750,
+    "input": 203465,
+    "cached": 196119,
+    "hit": 0.9638932974976487,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5601,
+    "t": 1792818210000,
+    "input": 209283,
+    "cached": 202818,
+    "hit": 0.9691075349762104,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5602,
+    "t": 1792818581250,
+    "input": 208123,
+    "cached": 89493,
+    "hit": 0.43,
+    "bust": {
+     "kind": "prefix",
+     "cause": "The tool list changed in the system prompt"
+    }
+   },
+   {
+    "agent": "Alma",
+    "turn": 5603,
+    "t": 1792818952500,
+    "input": 212634,
+    "cached": 205633,
+    "hit": 0.9670756490114145,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5604,
+    "t": 1792819323750,
+    "input": 218925,
+    "cached": 210941,
+    "hit": 0.963531562544871,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5605,
+    "t": 1792819695000,
+    "input": 218348,
+    "cached": 214039,
+    "hit": 0.9802657670131885,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5606,
+    "t": 1792820066250,
+    "input": 221522,
+    "cached": 218952,
+    "hit": 0.9883978310623206,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5607,
+    "t": 1792820437500,
+    "input": 226800,
+    "cached": 223865,
+    "hit": 0.9870593553702347,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5608,
+    "t": 1792820808750,
+    "input": 227927,
+    "cached": 223948,
+    "hit": 0.9825437719938345,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5609,
+    "t": 1792821180000,
+    "input": 232931,
+    "cached": 224708,
+    "hit": 0.9646966527490877,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5610,
+    "t": 1792821551250,
+    "input": 231606,
+    "cached": 226377,
+    "hit": 0.9774207942024804,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5611,
+    "t": 1792821922500,
+    "input": 233928,
+    "cached": 227798,
+    "hit": 0.9737972999769262,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5612,
+    "t": 1792822293750,
+    "input": 236605,
+    "cached": 228390,
+    "hit": 0.9652789592002519,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5613,
+    "t": 1792822665000,
+    "input": 245364,
+    "cached": 239922,
+    "hit": 0.9778204230493865,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5614,
+    "t": 1792823036250,
+    "input": 245742,
+    "cached": 242251,
+    "hit": 0.9857960094683803,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5615,
+    "t": 1792823407500,
+    "input": 246712,
+    "cached": 241838,
+    "hit": 0.980245419263374,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5616,
+    "t": 1792823778750,
+    "input": 248681,
+    "cached": 244579,
+    "hit": 0.9835052249026485,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5617,
+    "t": 1792824150000,
+    "input": 251915,
+    "cached": 247571,
+    "hit": 0.9827546964748762,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5618,
+    "t": 1792824521250,
+    "input": 259407,
+    "cached": 254362,
+    "hit": 0.980553357383702,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5619,
+    "t": 1792824892500,
+    "input": 261420,
+    "cached": 258858,
+    "hit": 0.9901996154817753,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5620,
+    "t": 1792825263750,
+    "input": 258432,
+    "cached": 257352,
+    "hit": 0.9958198934723623,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5621,
+    "t": 1792825635000,
+    "input": 266862,
+    "cached": 264362,
+    "hit": 0.9906308855316601,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5622,
+    "t": 1792826006250,
+    "input": 267744,
+    "cached": 258622,
+    "hit": 0.9659288952299393,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5623,
+    "t": 1792826377500,
+    "input": 271309,
+    "cached": 266744,
+    "hit": 0.9831746629546396,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5624,
+    "t": 1792826748750,
+    "input": 270331,
+    "cached": 261190,
+    "hit": 0.9661846691635437,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5625,
+    "t": 1792827120000,
+    "input": 275747,
+    "cached": 266106,
+    "hit": 0.9650356029211543,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5626,
+    "t": 1792827491250,
+    "input": 275796,
+    "cached": 271373,
+    "hit": 0.9839625132963993,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5627,
+    "t": 1792827862500,
+    "input": 282223,
+    "cached": 273025,
+    "hit": 0.9674081143247895,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5628,
+    "t": 1792828233750,
+    "input": 282383,
+    "cached": 273230,
+    "hit": 0.9675857923631556,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5629,
+    "t": 1792828605000,
+    "input": 288820,
+    "cached": 279167,
+    "hit": 0.9665770677900872,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5630,
+    "t": 1792830225000,
+    "input": 161454,
+    "cached": 39830,
+    "hit": 0.24669796623289586,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Alma",
+    "turn": 5631,
+    "t": 1792830657000,
+    "input": 163705,
+    "cached": 160674,
+    "hit": 0.9814840022185817,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5632,
+    "t": 1792831089000,
+    "input": 165673,
+    "cached": 162357,
+    "hit": 0.9799835073370486,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5633,
+    "t": 1792831521000,
+    "input": 176891,
+    "cached": 172934,
+    "hit": 0.9776306529594585,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5634,
+    "t": 1792831953000,
+    "input": 176644,
+    "cached": 174850,
+    "hit": 0.9898449113629758,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5635,
+    "t": 1792832385000,
+    "input": 187391,
+    "cached": 181188,
+    "hit": 0.966896919165738,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5636,
+    "t": 1792832817000,
+    "input": 192131,
+    "cached": 188342,
+    "hit": 0.9802766452040523,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5637,
+    "t": 1792833249000,
+    "input": 198351,
+    "cached": 193195,
+    "hit": 0.9740036055287346,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5638,
+    "t": 1792833681000,
+    "input": 198015,
+    "cached": 191725,
+    "hit": 0.9682367915362119,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5639,
+    "t": 1792834113000,
+    "input": 205359,
+    "cached": 202562,
+    "hit": 0.9863798678750172,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5640,
+    "t": 1792834545000,
+    "input": 208215,
+    "cached": 205608,
+    "hit": 0.9874807123932987,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5641,
+    "t": 1792834977000,
+    "input": 217882,
+    "cached": 216513,
+    "hit": 0.9937185110179707,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5642,
+    "t": 1792835409000,
+    "input": 219835,
+    "cached": 215390,
+    "hit": 0.9797813860811293,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5643,
+    "t": 1792835841000,
+    "input": 228657,
+    "cached": 225819,
+    "hit": 0.9875879272343591,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5644,
+    "t": 1792836273000,
+    "input": 232907,
+    "cached": 226787,
+    "hit": 0.9737220097165554,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5645,
+    "t": 1792836705000,
+    "input": 235249,
+    "cached": 229311,
+    "hit": 0.9747569253658875,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5646,
+    "t": 1792837137000,
+    "input": 240335,
+    "cached": 231435,
+    "hit": 0.9629671173915266,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5647,
+    "t": 1792837569000,
+    "input": 244785,
+    "cached": 236068,
+    "hit": 0.9643887005457654,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5648,
+    "t": 1792838001000,
+    "input": 256403,
+    "cached": 254459,
+    "hit": 0.9924184639621526,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5649,
+    "t": 1792838433000,
+    "input": 257573,
+    "cached": 248754,
+    "hit": 0.9657601945502683,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5650,
+    "t": 1792838865000,
+    "input": 264951,
+    "cached": 260490,
+    "hit": 0.9831619244627654,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5651,
+    "t": 1792839297000,
+    "input": 269113,
+    "cached": 262025,
+    "hit": 0.9736630967753007,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5652,
+    "t": 1792839729000,
+    "input": 271084,
+    "cached": 268810,
+    "hit": 0.9916116591449826,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5653,
+    "t": 1792840161000,
+    "input": 282719,
+    "cached": 281346,
+    "hit": 0.9951427358379588,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5654,
+    "t": 1792840593000,
+    "input": 285017,
+    "cached": 277823,
+    "hit": 0.9747577941417693,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5655,
+    "t": 1792841025000,
+    "input": 291740,
+    "cached": 284660,
+    "hit": 0.975731111803092,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5656,
+    "t": 1792841457000,
+    "input": 292422,
+    "cached": 285966,
+    "hit": 0.9779238677565008,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5657,
+    "t": 1792841889000,
+    "input": 304123,
+    "cached": 294339,
+    "hit": 0.9678303190348669,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5658,
+    "t": 1792842321000,
+    "input": 309383,
+    "cached": 300083,
+    "hit": 0.9699402923770248,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5659,
+    "t": 1792842753000,
+    "input": 308787,
+    "cached": 300883,
+    "hit": 0.9744026096733287,
+    "bust": null
+   },
+   {
+    "agent": "Alma",
+    "turn": 5660,
+    "t": 1792843185000,
+    "input": 316927,
+    "cached": 305484,
+    "hit": 0.96389280852722,
+    "bust": null
+   }
+  ],
+  "Milo": [
+   {
+    "agent": "Milo",
+    "turn": 1837,
+    "t": 1792810760000,
+    "input": 178722,
+    "cached": 171942,
+    "hit": 0.9620659071863629,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1838,
+    "t": 1792811300000,
+    "input": 188063,
+    "cached": 183290,
+    "hit": 0.9746200469019822,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1839,
+    "t": 1792811840000,
+    "input": 187830,
+    "cached": 185982,
+    "hit": 0.9901626747031695,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1840,
+    "t": 1792812380000,
+    "input": 196476,
+    "cached": 189323,
+    "hit": 0.9635960240117274,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1841,
+    "t": 1792812920000,
+    "input": 199197,
+    "cached": 196188,
+    "hit": 0.9848928434052504,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1842,
+    "t": 1792813460000,
+    "input": 206148,
+    "cached": 203564,
+    "hit": 0.9874658920089714,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1843,
+    "t": 1792814000000,
+    "input": 209686,
+    "cached": 208631,
+    "hit": 0.9949681294676848,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1844,
+    "t": 1792814540000,
+    "input": 216123,
+    "cached": 210633,
+    "hit": 0.9745990399508737,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1845,
+    "t": 1792815080000,
+    "input": 223273,
+    "cached": 219347,
+    "hit": 0.9824163577691651,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1846,
+    "t": 1792815620000,
+    "input": 224590,
+    "cached": 219824,
+    "hit": 0.9787794153052382,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1847,
+    "t": 1792816160000,
+    "input": 234020,
+    "cached": 227001,
+    "hit": 0.9700054120873101,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1848,
+    "t": 1792816700000,
+    "input": 235616,
+    "cached": 231546,
+    "hit": 0.9827281069583259,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1849,
+    "t": 1792817240000,
+    "input": 241615,
+    "cached": 237854,
+    "hit": 0.9844347634189762,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1850,
+    "t": 1792817780000,
+    "input": 247751,
+    "cached": 239909,
+    "hit": 0.9683466313476674,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1851,
+    "t": 1792818320000,
+    "input": 256280,
+    "cached": 254057,
+    "hit": 0.991325826425571,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1852,
+    "t": 1792818860000,
+    "input": 259192,
+    "cached": 257886,
+    "hit": 0.9949621717198751,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1853,
+    "t": 1792819400000,
+    "input": 265597,
+    "cached": 263616,
+    "hit": 0.9925423940033652,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1854,
+    "t": 1792819940000,
+    "input": 269911,
+    "cached": 116062,
+    "hit": 0.43,
+    "bust": {
+     "kind": "prefix",
+     "cause": "The tool list changed in the system prompt"
+    }
+   },
+   {
+    "agent": "Milo",
+    "turn": 1855,
+    "t": 1792820480000,
+    "input": 277554,
+    "cached": 274465,
+    "hit": 0.9888723999788053,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1856,
+    "t": 1792821020000,
+    "input": 276934,
+    "cached": 269694,
+    "hit": 0.9738564748666249,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1857,
+    "t": 1792821560000,
+    "input": 282845,
+    "cached": 281601,
+    "hit": 0.9956022599288262,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1858,
+    "t": 1792822100000,
+    "input": 288679,
+    "cached": 281542,
+    "hit": 0.9752774352501146,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1859,
+    "t": 1792822640000,
+    "input": 296227,
+    "cached": 286456,
+    "hit": 0.9670150401261635,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1860,
+    "t": 1792823180000,
+    "input": 302036,
+    "cached": 295990,
+    "hit": 0.9799839572249911,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1861,
+    "t": 1792823720000,
+    "input": 309487,
+    "cached": 300309,
+    "hit": 0.970343704609666,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1862,
+    "t": 1792824260000,
+    "input": 313599,
+    "cached": 306971,
+    "hit": 0.9788660063254646,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1863,
+    "t": 1792824800000,
+    "input": 319307,
+    "cached": 310434,
+    "hit": 0.9722106903796084,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1864,
+    "t": 1792825340000,
+    "input": 319241,
+    "cached": 311739,
+    "hit": 0.9765016660667024,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1865,
+    "t": 1792825880000,
+    "input": 329075,
+    "cached": 318902,
+    "hit": 0.9690850607180036,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1866,
+    "t": 1792826420000,
+    "input": 334930,
+    "cached": 330673,
+    "hit": 0.9872910490776412,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1867,
+    "t": 1792826960000,
+    "input": 337449,
+    "cached": 329954,
+    "hit": 0.9777884866339154,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1868,
+    "t": 1792827500000,
+    "input": 340477,
+    "cached": 332252,
+    "hit": 0.9758421613587998,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1869,
+    "t": 1792828040000,
+    "input": 349202,
+    "cached": 345215,
+    "hit": 0.9885813064337707,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1870,
+    "t": 1792828580000,
+    "input": 350625,
+    "cached": 339191,
+    "hit": 0.9673899696650915,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1871,
+    "t": 1792830200000,
+    "input": 199122,
+    "cached": 43810,
+    "hit": 0.22001822901889684,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Milo",
+    "turn": 1872,
+    "t": 1792830882105,
+    "input": 202931,
+    "cached": 195314,
+    "hit": 0.9624660596689208,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1873,
+    "t": 1792831564211,
+    "input": 210490,
+    "cached": 206113,
+    "hit": 0.9792052008956671,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1874,
+    "t": 1792832246316,
+    "input": 214258,
+    "cached": 211872,
+    "hit": 0.9888620335096493,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1875,
+    "t": 1792832928421,
+    "input": 218902,
+    "cached": 210918,
+    "hit": 0.9635254815015941,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1876,
+    "t": 1792833610526,
+    "input": 225288,
+    "cached": 219437,
+    "hit": 0.974030278894119,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1877,
+    "t": 1792834292632,
+    "input": 226344,
+    "cached": 223927,
+    "hit": 0.9893209261931478,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1878,
+    "t": 1792834974737,
+    "input": 234568,
+    "cached": 229141,
+    "hit": 0.9768626744272187,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1879,
+    "t": 1792835656842,
+    "input": 241101,
+    "cached": 237145,
+    "hit": 0.983593921540305,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1880,
+    "t": 1792836338947,
+    "input": 247349,
+    "cached": 243817,
+    "hit": 0.9857210465287789,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1881,
+    "t": 1792837021053,
+    "input": 251873,
+    "cached": 244312,
+    "hit": 0.96997897233814,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1882,
+    "t": 1792837703158,
+    "input": 259533,
+    "cached": 256274,
+    "hit": 0.9874436391601339,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1883,
+    "t": 1792838385263,
+    "input": 265255,
+    "cached": 258149,
+    "hit": 0.9732110853958874,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1884,
+    "t": 1792839067368,
+    "input": 266016,
+    "cached": 264919,
+    "hit": 0.9958769741756841,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1885,
+    "t": 1792839749474,
+    "input": 273381,
+    "cached": 269386,
+    "hit": 0.9853851689510047,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1886,
+    "t": 1792840431579,
+    "input": 276913,
+    "cached": 272230,
+    "hit": 0.9830893522994593,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1887,
+    "t": 1792841113684,
+    "input": 286598,
+    "cached": 279551,
+    "hit": 0.9754126977082341,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1888,
+    "t": 1792841795789,
+    "input": 291903,
+    "cached": 283415,
+    "hit": 0.9709222447266802,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1889,
+    "t": 1792842477895,
+    "input": 294785,
+    "cached": 284639,
+    "hit": 0.9655818935036659,
+    "bust": null
+   },
+   {
+    "agent": "Milo",
+    "turn": 1890,
+    "t": 1792843160000,
+    "input": 302777,
+    "cached": 297724,
+    "hit": 0.9833105005989782,
+    "bust": null
+   }
+  ],
+  "Stella": [
+   {
+    "agent": "Stella",
+    "turn": 2671,
+    "t": 1792802880000,
+    "input": 236722,
+    "cached": 230662,
+    "hit": 0.9744016192485578,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2672,
+    "t": 1792804152857,
+    "input": 248098,
+    "cached": 243050,
+    "hit": 0.9796542726657353,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2673,
+    "t": 1792805425714,
+    "input": 258229,
+    "cached": 255608,
+    "hit": 0.9898513526269235,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2674,
+    "t": 1792806698571,
+    "input": 264158,
+    "cached": 260511,
+    "hit": 0.9861928268144838,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2675,
+    "t": 1792807971429,
+    "input": 272928,
+    "cached": 270937,
+    "hit": 0.9927058385279961,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2676,
+    "t": 1792809244286,
+    "input": 282213,
+    "cached": 276174,
+    "hit": 0.9786003470956347,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2677,
+    "t": 1792810517143,
+    "input": 290274,
+    "cached": 286911,
+    "hit": 0.9884153261468746,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2678,
+    "t": 1792811790000,
+    "input": 300626,
+    "cached": 291604,
+    "hit": 0.9699879904496483,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2679,
+    "t": 1792813062857,
+    "input": 309546,
+    "cached": 304743,
+    "hit": 0.9844836001400835,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2680,
+    "t": 1792814335714,
+    "input": 318810,
+    "cached": 137088,
+    "hit": 0.43,
+    "bust": {
+     "kind": "prefix",
+     "cause": "The tool list changed in the system prompt"
+    }
+   },
+   {
+    "agent": "Stella",
+    "turn": 2681,
+    "t": 1792815608571,
+    "input": 329105,
+    "cached": 322046,
+    "hit": 0.978550133945886,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2682,
+    "t": 1792816881429,
+    "input": 340991,
+    "cached": 338427,
+    "hit": 0.9924805876757018,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2683,
+    "t": 1792818154286,
+    "input": 349385,
+    "cached": 341182,
+    "hit": 0.9765210712295956,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2684,
+    "t": 1792819427143,
+    "input": 358890,
+    "cached": 348363,
+    "hit": 0.9706688554896973,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2685,
+    "t": 1792820700000,
+    "input": 363187,
+    "cached": 353483,
+    "hit": 0.9732802854538894,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2686,
+    "t": 1792822320000,
+    "input": 195057,
+    "cached": 41489,
+    "hit": 0.2127024278882891,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Stella",
+    "turn": 2687,
+    "t": 1792822860000,
+    "input": 197232,
+    "cached": 190614,
+    "hit": 0.9664476236905902,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2688,
+    "t": 1792823400000,
+    "input": 206818,
+    "cached": 201144,
+    "hit": 0.9725655346950516,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2689,
+    "t": 1792823940000,
+    "input": 207340,
+    "cached": 203979,
+    "hit": 0.9837897957414389,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2690,
+    "t": 1792824480000,
+    "input": 219249,
+    "cached": 211460,
+    "hit": 0.9644738700622693,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2691,
+    "t": 1792825020000,
+    "input": 222447,
+    "cached": 217517,
+    "hit": 0.9778378461990506,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2692,
+    "t": 1792825560000,
+    "input": 228850,
+    "cached": 227722,
+    "hit": 0.9950707672564313,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2693,
+    "t": 1792826100000,
+    "input": 231454,
+    "cached": 224437,
+    "hit": 0.969682868603617,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2694,
+    "t": 1792826640000,
+    "input": 239837,
+    "cached": 231907,
+    "hit": 0.9669360931636766,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2695,
+    "t": 1792827180000,
+    "input": 246906,
+    "cached": 242239,
+    "hit": 0.9810972690563649,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2696,
+    "t": 1792827720000,
+    "input": 254735,
+    "cached": 245581,
+    "hit": 0.9640649749850854,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2697,
+    "t": 1792828260000,
+    "input": 257089,
+    "cached": 249696,
+    "hit": 0.9712433843836188,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2698,
+    "t": 1792828800000,
+    "input": 260512,
+    "cached": 256083,
+    "hit": 0.982999269963242,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2699,
+    "t": 1792829340000,
+    "input": 269194,
+    "cached": 259575,
+    "hit": 0.9642668659258633,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2700,
+    "t": 1792829880000,
+    "input": 274113,
+    "cached": 264104,
+    "hit": 0.9634844257337972,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2701,
+    "t": 1792830420000,
+    "input": 282649,
+    "cached": 273231,
+    "hit": 0.9666810789518058,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2702,
+    "t": 1792830960000,
+    "input": 283868,
+    "cached": 282110,
+    "hit": 0.9938079813020304,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2703,
+    "t": 1792831500000,
+    "input": 292486,
+    "cached": 291301,
+    "hit": 0.9959487676974386,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2704,
+    "t": 1792832040000,
+    "input": 296027,
+    "cached": 284919,
+    "hit": 0.9624759586444124,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2705,
+    "t": 1792832580000,
+    "input": 305340,
+    "cached": 296842,
+    "hit": 0.9721672360301017,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2706,
+    "t": 1792833120000,
+    "input": 312384,
+    "cached": 305007,
+    "hit": 0.9763833949351683,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2707,
+    "t": 1792833660000,
+    "input": 317454,
+    "cached": 311506,
+    "hit": 0.9812632937375456,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2708,
+    "t": 1792834200000,
+    "input": 325746,
+    "cached": 320578,
+    "hit": 0.9841352653978392,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2709,
+    "t": 1792834740000,
+    "input": 331789,
+    "cached": 320045,
+    "hit": 0.964604218441993,
+    "bust": null
+   },
+   {
+    "agent": "Stella",
+    "turn": 2710,
+    "t": 1792835280000,
+    "input": 334478,
+    "cached": 332715,
+    "hit": 0.9947284694719128,
+    "bust": null
+   }
+  ],
+  "Abel": [
+   {
+    "agent": "Abel",
+    "turn": 6063,
+    "t": 1792791000000,
+    "input": 233722,
+    "cached": 232064,
+    "hit": 0.9929051873418502,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6064,
+    "t": 1792791712800,
+    "input": 241507,
+    "cached": 238417,
+    "hit": 0.9872056113113649,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6065,
+    "t": 1792792425600,
+    "input": 246540,
+    "cached": 239732,
+    "hit": 0.9723843695125542,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6066,
+    "t": 1792793138400,
+    "input": 252250,
+    "cached": 244452,
+    "hit": 0.9690880310186185,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6067,
+    "t": 1792793851200,
+    "input": 252951,
+    "cached": 245470,
+    "hit": 0.9704253312121145,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6068,
+    "t": 1792794564000,
+    "input": 262595,
+    "cached": 257948,
+    "hit": 0.9823020297256299,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6069,
+    "t": 1792795276800,
+    "input": 267296,
+    "cached": 261572,
+    "hit": 0.9785861211656592,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6070,
+    "t": 1792795989600,
+    "input": 269878,
+    "cached": 259912,
+    "hit": 0.9630714161978103,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6071,
+    "t": 1792796702400,
+    "input": 271309,
+    "cached": 267941,
+    "hit": 0.9875844636964611,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6072,
+    "t": 1792797415200,
+    "input": 275350,
+    "cached": 268269,
+    "hit": 0.9742848627869971,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6073,
+    "t": 1792798128000,
+    "input": 283798,
+    "cached": 281348,
+    "hit": 0.99136721673375,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6074,
+    "t": 1792798840800,
+    "input": 290477,
+    "cached": 282666,
+    "hit": 0.9731093087517656,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6075,
+    "t": 1792799553600,
+    "input": 292321,
+    "cached": 281988,
+    "hit": 0.9646505329455248,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6076,
+    "t": 1792800266400,
+    "input": 296735,
+    "cached": 294110,
+    "hit": 0.991152191702742,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6077,
+    "t": 1792800979200,
+    "input": 305543,
+    "cached": 294303,
+    "hit": 0.9632119739963673,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6078,
+    "t": 1792801692000,
+    "input": 306440,
+    "cached": 300220,
+    "hit": 0.979703757172916,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6079,
+    "t": 1792802404800,
+    "input": 310688,
+    "cached": 309046,
+    "hit": 0.9947158279302529,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6080,
+    "t": 1792803117600,
+    "input": 316929,
+    "cached": 309035,
+    "hit": 0.9750906963129528,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6081,
+    "t": 1792803830400,
+    "input": 321259,
+    "cached": 309165,
+    "hit": 0.9623528796783648,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6082,
+    "t": 1792804543200,
+    "input": 323113,
+    "cached": 319776,
+    "hit": 0.9896723617115057,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6083,
+    "t": 1792805256000,
+    "input": 330951,
+    "cached": 328329,
+    "hit": 0.9920758846919052,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6084,
+    "t": 1792805968800,
+    "input": 338224,
+    "cached": 336367,
+    "hit": 0.9945108113405294,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6085,
+    "t": 1792806681600,
+    "input": 341419,
+    "cached": 330054,
+    "hit": 0.9667119956999085,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6086,
+    "t": 1792807394400,
+    "input": 346285,
+    "cached": 344292,
+    "hit": 0.9942459306255914,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6087,
+    "t": 1792808107200,
+    "input": 353341,
+    "cached": 349360,
+    "hit": 0.9887333925920538,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6088,
+    "t": 1792808820000,
+    "input": 356607,
+    "cached": 344200,
+    "hit": 0.965206882641185,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6089,
+    "t": 1792810440000,
+    "input": 146148,
+    "cached": 23798,
+    "hit": 0.1628318169992417,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Abel",
+    "turn": 6090,
+    "t": 1792810858065,
+    "input": 151400,
+    "cached": 147750,
+    "hit": 0.9758941914364695,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6091,
+    "t": 1792811276129,
+    "input": 157640,
+    "cached": 156472,
+    "hit": 0.9925902456352487,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6092,
+    "t": 1792811694194,
+    "input": 157061,
+    "cached": 156036,
+    "hit": 0.9934726565945893,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6093,
+    "t": 1792812112258,
+    "input": 160083,
+    "cached": 154735,
+    "hit": 0.9665917535824701,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6094,
+    "t": 1792812530323,
+    "input": 170477,
+    "cached": 169118,
+    "hit": 0.9920268523208796,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6095,
+    "t": 1792812948387,
+    "input": 170333,
+    "cached": 165938,
+    "hit": 0.9741949441032484,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6096,
+    "t": 1792813366452,
+    "input": 174975,
+    "cached": 172222,
+    "hit": 0.9842652503903955,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6097,
+    "t": 1792813784516,
+    "input": 179947,
+    "cached": 175234,
+    "hit": 0.973808793275617,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6098,
+    "t": 1792814202581,
+    "input": 185566,
+    "cached": 181903,
+    "hit": 0.9802593978345394,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6099,
+    "t": 1792814620645,
+    "input": 188063,
+    "cached": 181923,
+    "hit": 0.9673504330003634,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6100,
+    "t": 1792815038710,
+    "input": 190303,
+    "cached": 185935,
+    "hit": 0.9770451132301241,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6101,
+    "t": 1792815456774,
+    "input": 192606,
+    "cached": 186100,
+    "hit": 0.9662223238525912,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6102,
+    "t": 1792815874839,
+    "input": 202505,
+    "cached": 201521,
+    "hit": 0.995139698613435,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6103,
+    "t": 1792816292903,
+    "input": 205552,
+    "cached": 198172,
+    "hit": 0.9640960685582831,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6104,
+    "t": 1792816710968,
+    "input": 208693,
+    "cached": 203138,
+    "hit": 0.9733814170192927,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6105,
+    "t": 1792817129032,
+    "input": 214503,
+    "cached": 208102,
+    "hit": 0.9701591160958632,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6106,
+    "t": 1792817547097,
+    "input": 218853,
+    "cached": 216226,
+    "hit": 0.9879974856451154,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6107,
+    "t": 1792817965161,
+    "input": 217545,
+    "cached": 216453,
+    "hit": 0.9949806064227595,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6108,
+    "t": 1792818383226,
+    "input": 221392,
+    "cached": 216589,
+    "hit": 0.9783068346399814,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6109,
+    "t": 1792818801290,
+    "input": 229133,
+    "cached": 227220,
+    "hit": 0.9916526058269665,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6110,
+    "t": 1792819219355,
+    "input": 231883,
+    "cached": 225382,
+    "hit": 0.9719638815186917,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6111,
+    "t": 1792819637419,
+    "input": 233477,
+    "cached": 225857,
+    "hit": 0.9673629829036071,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6112,
+    "t": 1792820055484,
+    "input": 241467,
+    "cached": 235466,
+    "hit": 0.9751495712008327,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6113,
+    "t": 1792820473548,
+    "input": 245679,
+    "cached": 240534,
+    "hit": 0.9790561751564965,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6114,
+    "t": 1792820891613,
+    "input": 250522,
+    "cached": 248923,
+    "hit": 0.9936159316748381,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6115,
+    "t": 1792821309677,
+    "input": 250582,
+    "cached": 243901,
+    "hit": 0.9733380962247029,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6116,
+    "t": 1792821727742,
+    "input": 252954,
+    "cached": 247640,
+    "hit": 0.9789903952870518,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6117,
+    "t": 1792822145806,
+    "input": 260092,
+    "cached": 255744,
+    "hit": 0.9832814337341115,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6118,
+    "t": 1792822563871,
+    "input": 262222,
+    "cached": 256780,
+    "hit": 0.9792461356557906,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6119,
+    "t": 1792822981935,
+    "input": 269436,
+    "cached": 263855,
+    "hit": 0.9792875877739862,
+    "bust": null
+   },
+   {
+    "agent": "Abel",
+    "turn": 6120,
+    "t": 1792823400000,
+    "input": 272029,
+    "cached": 262254,
+    "hit": 0.9640658053909428,
+    "bust": null
+   }
+  ],
+  "Theodore": [
+   {
+    "agent": "Theodore",
+    "turn": 947,
+    "t": 1792805760000,
+    "input": 172722,
+    "cached": 166689,
+    "hit": 0.9650730433729476,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 948,
+    "t": 1792806948000,
+    "input": 181766,
+    "cached": 179898,
+    "hit": 0.9897227241932414,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 949,
+    "t": 1792808136000,
+    "input": 192222,
+    "cached": 190152,
+    "hit": 0.9892287084744311,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 950,
+    "t": 1792809324000,
+    "input": 207313,
+    "cached": 199723,
+    "hit": 0.9633864324199967,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 951,
+    "t": 1792810512000,
+    "input": 214780,
+    "cached": 209267,
+    "hit": 0.9743318287734873,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 952,
+    "t": 1792811700000,
+    "input": 229333,
+    "cached": 228156,
+    "hit": 0.9948692572689615,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 953,
+    "t": 1792812888000,
+    "input": 240035,
+    "cached": 234108,
+    "hit": 0.9753097195052541,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 954,
+    "t": 1792814076000,
+    "input": 244816,
+    "cached": 243535,
+    "hit": 0.9947658914471976,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 955,
+    "t": 1792815264000,
+    "input": 257873,
+    "cached": 254938,
+    "hit": 0.9886180848819204,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 956,
+    "t": 1792816452000,
+    "input": 269628,
+    "cached": 260619,
+    "hit": 0.9665859522833489,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 957,
+    "t": 1792817640000,
+    "input": 282249,
+    "cached": 281018,
+    "hit": 0.9956395776630379,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 958,
+    "t": 1792818828000,
+    "input": 287314,
+    "cached": 280989,
+    "hit": 0.9779855491104535,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 959,
+    "t": 1792820016000,
+    "input": 301096,
+    "cached": 299498,
+    "hit": 0.9946936868508346,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 960,
+    "t": 1792821204000,
+    "input": 310935,
+    "cached": 303259,
+    "hit": 0.975313303773757,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 961,
+    "t": 1792822392000,
+    "input": 321369,
+    "cached": 312110,
+    "hit": 0.9711892035105265,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 962,
+    "t": 1792823580000,
+    "input": 331833,
+    "cached": 328598,
+    "hit": 0.9902520742635242,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 963,
+    "t": 1792825200000,
+    "input": 183423,
+    "cached": 35030,
+    "hit": 0.19098042951896788,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Theodore",
+    "turn": 964,
+    "t": 1792825962353,
+    "input": 187672,
+    "cached": 181583,
+    "hit": 0.9675536601869389,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 965,
+    "t": 1792826724706,
+    "input": 194909,
+    "cached": 192993,
+    "hit": 0.9901673231758177,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 966,
+    "t": 1792827487059,
+    "input": 195347,
+    "cached": 194119,
+    "hit": 0.9937142503382638,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 967,
+    "t": 1792828249412,
+    "input": 203516,
+    "cached": 202304,
+    "hit": 0.9940448574405163,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 968,
+    "t": 1792829011765,
+    "input": 203624,
+    "cached": 201453,
+    "hit": 0.9893402854418382,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 969,
+    "t": 1792829774118,
+    "input": 208366,
+    "cached": 203295,
+    "hit": 0.9756639790162444,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 970,
+    "t": 1792830536471,
+    "input": 214705,
+    "cached": 210401,
+    "hit": 0.9799558004746213,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 971,
+    "t": 1792831298824,
+    "input": 219410,
+    "cached": 211820,
+    "hit": 0.9654083763528615,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 972,
+    "t": 1792832061176,
+    "input": 225917,
+    "cached": 220898,
+    "hit": 0.9777845145566388,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 973,
+    "t": 1792832823529,
+    "input": 229249,
+    "cached": 225322,
+    "hit": 0.9828692955784499,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 974,
+    "t": 1792833585882,
+    "input": 231281,
+    "cached": 225158,
+    "hit": 0.9735258319275454,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 975,
+    "t": 1792834348235,
+    "input": 239909,
+    "cached": 234958,
+    "hit": 0.9793647055383772,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 976,
+    "t": 1792835110588,
+    "input": 240699,
+    "cached": 233350,
+    "hit": 0.9694687335481866,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 977,
+    "t": 1792835872941,
+    "input": 242750,
+    "cached": 234633,
+    "hit": 0.9665619784593582,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 978,
+    "t": 1792836635294,
+    "input": 247737,
+    "cached": 242807,
+    "hit": 0.9800998093271628,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 979,
+    "t": 1792837397647,
+    "input": 254874,
+    "cached": 252226,
+    "hit": 0.9896103362385184,
+    "bust": null
+   },
+   {
+    "agent": "Theodore",
+    "turn": 980,
+    "t": 1792838160000,
+    "input": 257879,
+    "cached": 256062,
+    "hit": 0.9929537308453582,
+    "bust": null
+   }
+  ],
+  "Conrad": [
+   {
+    "agent": "Conrad",
+    "turn": 731,
+    "t": 1792551600000,
+    "input": 169721,
+    "cached": 166934,
+    "hit": 0.9835766114662401,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 732,
+    "t": 1792552788000,
+    "input": 178973,
+    "cached": 172400,
+    "hit": 0.963274062838871,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 733,
+    "t": 1792553976000,
+    "input": 188128,
+    "cached": 182816,
+    "hit": 0.9717617253600619,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 734,
+    "t": 1792555164000,
+    "input": 199797,
+    "cached": 195857,
+    "hit": 0.9802816366241314,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 735,
+    "t": 1792556352000,
+    "input": 209992,
+    "cached": 207063,
+    "hit": 0.9860513214576058,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 736,
+    "t": 1792557540000,
+    "input": 221701,
+    "cached": 213846,
+    "hit": 0.9645709398989565,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 737,
+    "t": 1792558728000,
+    "input": 232841,
+    "cached": 224803,
+    "hit": 0.9654805145240388,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 738,
+    "t": 1792559916000,
+    "input": 240649,
+    "cached": 237725,
+    "hit": 0.9878493171953596,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 739,
+    "t": 1792561104000,
+    "input": 250014,
+    "cached": 247944,
+    "hit": 0.9917189484382979,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 740,
+    "t": 1792562292000,
+    "input": 260343,
+    "cached": 254482,
+    "hit": 0.9774892207724042,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 741,
+    "t": 1792563480000,
+    "input": 267915,
+    "cached": 261072,
+    "hit": 0.9744566604509018,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 742,
+    "t": 1792564668000,
+    "input": 278570,
+    "cached": 276513,
+    "hit": 0.9926142701865174,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 743,
+    "t": 1792565856000,
+    "input": 289599,
+    "cached": 284625,
+    "hit": 0.9828231485667638,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 744,
+    "t": 1792567044000,
+    "input": 298144,
+    "cached": 296891,
+    "hit": 0.9957966399868019,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 745,
+    "t": 1792568232000,
+    "input": 309886,
+    "cached": 308374,
+    "hit": 0.9951208920530044,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 746,
+    "t": 1792569420000,
+    "input": 317481,
+    "cached": 313639,
+    "hit": 0.9878970255353487,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 747,
+    "t": 1792571040000,
+    "input": 216436,
+    "cached": 49651,
+    "hit": 0.2294048170465976,
+    "bust": {
+     "kind": "compaction",
+     "cause": "Historian compaction rewrote the prefix"
+    }
+   },
+   {
+    "agent": "Conrad",
+    "turn": 748,
+    "t": 1792572036923,
+    "input": 236756,
+    "cached": 230197,
+    "hit": 0.9722947543058544,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 749,
+    "t": 1792573033846,
+    "input": 250537,
+    "cached": 242883,
+    "hit": 0.9694504687516018,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 750,
+    "t": 1792574030769,
+    "input": 268380,
+    "cached": 261173,
+    "hit": 0.9731445355452597,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 751,
+    "t": 1792575027692,
+    "input": 276534,
+    "cached": 268846,
+    "hit": 0.9722001158716157,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 752,
+    "t": 1792576024615,
+    "input": 294429,
+    "cached": 287522,
+    "hit": 0.9765424240808933,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 753,
+    "t": 1792577021538,
+    "input": 307533,
+    "cached": 304042,
+    "hit": 0.988649811825715,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 754,
+    "t": 1792578018462,
+    "input": 327846,
+    "cached": 318903,
+    "hit": 0.9727205809578299,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 755,
+    "t": 1792579015385,
+    "input": 341037,
+    "cached": 331025,
+    "hit": 0.970641706825234,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 756,
+    "t": 1792580012308,
+    "input": 358559,
+    "cached": 354283,
+    "hit": 0.988074169235304,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 757,
+    "t": 1792581009231,
+    "input": 369383,
+    "cached": 359997,
+    "hit": 0.9745887289745733,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 758,
+    "t": 1792582006154,
+    "input": 387629,
+    "cached": 374613,
+    "hit": 0.9664207534007728,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 759,
+    "t": 1792583003077,
+    "input": 399475,
+    "cached": 388964,
+    "hit": 0.9736880852477625,
+    "bust": null
+   },
+   {
+    "agent": "Conrad",
+    "turn": 760,
+    "t": 1792584000000,
+    "input": 415430,
+    "cached": 404680,
+    "hit": 0.974123342954088,
+    "bust": null
+   }
+  ]
+ },
+ "context": {
+  "Clio": {
+   "used": 326000,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792843175000,
+   "version": "0.49.2",
+   "historian": 127,
+   "pending": 164,
+   "tagsActive": 1218,
+   "tagsDropped": 9640,
+   "hygiene": 0.436,
+   "protectedTags": 110,
+   "reduceAt": 300000,
+   "parts": [
+    [
+     "System",
+     34000,
+     "system"
+    ],
+    [
+     "Compartments",
+     52000,
+     "compart",
+     131
+    ],
+    [
+     "Memories",
+     5000,
+     "memory",
+     38
+    ],
+    [
+     "User profile",
+     3000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     141000,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     78000,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     13000,
+     "defs"
+    ]
+   ]
+  },
+  "Celia": {
+   "used": 253526,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792840080000,
+   "version": "0.49.2",
+   "historian": 78,
+   "pending": 101,
+   "tagsActive": 1386,
+   "tagsDropped": 5313,
+   "hygiene": 0.47320573893375695,
+   "protectedTags": 110,
+   "reduceAt": 233243.92,
+   "parts": [
+    [
+     "System",
+     35763.60626704991,
+     "system"
+    ],
+    [
+     "Compartments",
+     50391.72146655619,
+     "compart",
+     122
+    ],
+    [
+     "Memories",
+     5666.8949369341135,
+     "memory",
+     13
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     99086.7703482839,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     46875.80631313709,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     11741.2006680388,
+     "defs"
+    ]
+   ]
+  },
+  "Mae": {
+   "used": 379377,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792840920000,
+   "version": "0.49.2",
+   "historian": 68,
+   "pending": 22,
+   "tagsActive": 1438,
+   "tagsDropped": 9397,
+   "hygiene": 0.4101681728847325,
+   "protectedTags": 110,
+   "reduceAt": 349026.84,
+   "parts": [
+    [
+     "System",
+     35765.54402918555,
+     "system"
+    ],
+    [
+     "Compartments",
+     51872.37610295415,
+     "compart",
+     92
+    ],
+    [
+     "Memories",
+     4405.728026293218,
+     "memory",
+     31
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     173326.4222322087,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     97993.61764583,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     12013.311963528395,
+     "defs"
+    ]
+   ]
+  },
+  "Colin": {
+   "used": 285227,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792843180000,
+   "version": "0.49.2",
+   "historian": 58,
+   "pending": 104,
+   "tagsActive": 1490,
+   "tagsDropped": 4480,
+   "hygiene": 0.347130606835708,
+   "protectedTags": 110,
+   "reduceAt": 262408.84,
+   "parts": [
+    [
+     "System",
+     35767.48179132119,
+     "system"
+    ],
+    [
+     "Compartments",
+     53353.03073935211,
+     "compart",
+     61
+    ],
+    [
+     "Memories",
+     3144.5611156523228,
+     "memory",
+     48
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     105794.31706946193,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     70882.18602519446,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     12285.423259017989,
+     "defs"
+    ]
+   ]
+  },
+  "Alma": {
+   "used": 316927,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792843185000,
+   "version": "0.49.2",
+   "historian": 48,
+   "pending": 25,
+   "tagsActive": 642,
+   "tagsDropped": 8564,
+   "hygiene": 0.4840930407866836,
+   "protectedTags": 110,
+   "reduceAt": 291572.84,
+   "parts": [
+    [
+     "System",
+     35769.41955345683,
+     "system"
+    ],
+    [
+     "Compartments",
+     54833.685375750065,
+     "compart",
+     151
+    ],
+    [
+     "Memories",
+     5883.394205011427,
+     "memory",
+     25
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     138391.34710955006,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     65491.61920172404,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     12557.534554507583,
+     "defs"
+    ]
+   ]
+  },
+  "Milo": {
+   "used": 302777,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792843160000,
+   "version": "0.49.2",
+   "historian": 38,
+   "pending": 107,
+   "tagsActive": 693,
+   "tagsDropped": 3647,
+   "hygiene": 0.4210554747376591,
+   "protectedTags": 110,
+   "reduceAt": 278554.84,
+   "parts": [
+    [
+     "System",
+     35771.35731559247,
+     "system"
+    ],
+    [
+     "Compartments",
+     56314.34001214802,
+     "compart",
+     121
+    ],
+    [
+     "Memories",
+     4622.227294370532,
+     "memory",
+     42
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     120877.50289886071,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     68361.92662903109,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     12829.645849997178,
+     "defs"
+    ]
+   ]
+  },
+  "Stella": {
+   "used": 334478,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792835280000,
+   "version": "0.49.2",
+   "historian": 148,
+   "pending": 28,
+   "tagsActive": 745,
+   "tagsDropped": 7731,
+   "hygiene": 0.35801790868863465,
+   "protectedTags": 110,
+   "reduceAt": 307719.76,
+   "parts": [
+    [
+     "System",
+     35773.29507772811,
+     "system"
+    ],
+    [
+     "Compartments",
+     57794.99464854598,
+     "compart",
+     91
+    ],
+    [
+     "Memories",
+     3361.0603837296367,
+     "memory",
+     20
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     133784.41836451954,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     89662.47437998996,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     10101.757145486772,
+     "defs"
+    ]
+   ]
+  },
+  "Abel": {
+   "used": 272029,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792823400000,
+   "version": "0.49.2",
+   "historian": 138,
+   "pending": 109,
+   "tagsActive": 797,
+   "tagsDropped": 2814,
+   "hygiene": 0.49498034263961016,
+   "protectedTags": 110,
+   "reduceAt": 250266.68000000002,
+   "parts": [
+    [
+     "System",
+     35775.23283986375,
+     "system"
+    ],
+    [
+     "Compartments",
+     19275.64928494394,
+     "compart",
+     60
+    ],
+    [
+     "Memories",
+     2099.8934730887413,
+     "memory",
+     37
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     136083.55366180977,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     64420.80229931744,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     10373.868440976366,
+     "defs"
+    ]
+   ]
+  },
+  "Theodore": {
+   "used": 257879,
+   "window": 1000000,
+   "threshold": 0.477,
+   "ttl": 300000,
+   "last": 1792838160000,
+   "version": "0.49.2",
+   "historian": 128,
+   "pending": 31,
+   "tagsActive": 848,
+   "tagsDropped": 6898,
+   "hygiene": 0.43194277659058566,
+   "protectedTags": 110,
+   "reduceAt": 237248.68000000002,
+   "parts": [
+    [
+     "System",
+     35777.17060199939,
+     "system"
+    ],
+    [
+     "Compartments",
+     20756.303921341896,
+     "compart",
+     150
+    ],
+    [
+     "Memories",
+     4838.726562447846,
+     "memory",
+     14
+    ],
+    [
+     "User profile",
+     4000,
+     "profile"
+    ],
+    [
+     "Conversation",
+     116151.26292138605,
+     "conv"
+    ],
+    [
+     "Tool calls",
+     65709.55625635886,
+     "tools"
+    ],
+    [
+     "Tool defs",
+     10645.97973646596,
+     "defs"
+    ]
+   ]
+  }
+ },
+ "transcripts": {
+  "Clio": [
+   {
+    "kind": "compartment",
+    "id": 212,
+    "title": "Other order pages tried",
+    "from": 2318,
+    "to": 2342,
+    "at": 1792663200000,
+    "msgs": 88,
+    "tokens": 1900,
+    "summary": "Tried the order pages of two bakeries, a florist and a butcher. All four ask for the pickup day first, so the calendar matters most. A photo helps only when it loads fast, or when the cake is shown at the size people order.",
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792648800000,
+      "text": "Can you try the two bakeries’ pages and the florist’s order form first? Then ask Colin for a few pictures of walk sign-ups."
+     },
+     {
+      "kind": "agent",
+      "at": 1792648800000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Three things are running at once. Colin has my request for pictures, the four pages are saved in `~/Work/pages`, and a sidekick is reading the calendar tool’s docs."
+       },
+       {
+        "type": "tool",
+        "tool": "sidekick",
+        "label": "Calendar tool docs",
+        "size": 4200
+       },
+       {
+        "type": "tool",
+        "tool": "bash",
+        "label": "git clone order-emails",
+        "size": 1100,
+        "dropped": true
+       }
+      ]
+     },
+     {
+      "kind": "agent",
+      "at": 1792666800000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "The calendar tool draws one month at a time. The opening hours come from the shop’s own list, so a closed day can be greyed out or left out entirely, never booked by mistake."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "compartment",
+    "id": 213,
+    "title": "Slow loading on phones",
+    "from": 2343,
+    "to": 2361,
+    "at": 1792746000000,
+    "msgs": 52,
+    "tokens": 1200,
+    "summary": "The new page stayed quick in every case we tried, including an old phone on a slow network. The old page stalls when all 23 photos load at once, which we left as it is.",
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792738800000,
+      "text": "Can you test whether the new page has the old one’s slow start?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792753200000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "A new phone and an old one both showed the page within two seconds, including on a slow network. With pictures turned off there is no difference, which is expected."
+       },
+       {
+        "type": "tool",
+        "tool": "bash",
+        "label": "node load-time-probe.js",
+        "size": 1100,
+        "dropped": true
+       },
+       {
+        "type": "tool",
+        "tool": "bash",
+        "label": "./script/run-tests",
+        "size": 3400,
+        "dropped": true
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "compartment",
+    "id": 214,
+    "title": "Tablet and counter tests",
+    "from": 2362,
+    "to": 2389,
+    "at": 1792825200000,
+    "msgs": 61,
+    "tokens": 2300,
+    "summary": "The page works on all three devices. A test order on the tablet found an error at the start: the shop’s time zone was missing. The fix is committed as 4c1d7e2.",
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792818000000,
+      "text": "Customers order from phones, tablets and computers equally."
+     },
+     {
+      "kind": "agent",
+      "at": 1792834920000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "The page works on all three devices. A test order on the tablet found an error at the start: the shop’s time zone was missing. That fix is committed as `4c1d7e2`."
+       },
+       {
+        "type": "tool",
+        "tool": "bash",
+        "label": "runon windows · npm run build --silent",
+        "size": 2900,
+        "dropped": true,
+        "dur": "9m 53s"
+       },
+       {
+        "type": "tool",
+        "tool": "bash",
+        "label": "runon linux,4c · npm run build --silent",
+        "size": 2100,
+        "dropped": true,
+        "dur": "6m 19s"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 142000,
+    "msgs": 38
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     2390,
+     2393
+    ],
+    "at": 1792836120000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Here is where each device stands after the test with real orders."
+     },
+     {
+      "type": "rich",
+      "kind": "buildMatrix",
+      "title": "Where each device stands",
+      "columns": [
+       "System",
+       "Opens",
+       "Orders",
+       "Pays"
+      ],
+      "rows": [
+       {
+        "name": "Phone",
+        "detail": "small",
+        "cells": [
+         "ok",
+         "ok",
+         "ok"
+        ]
+       },
+       {
+        "name": "Tablet",
+        "detail": "medium",
+        "cells": [
+         "ok",
+         "ok",
+         "unknown"
+        ]
+       },
+       {
+        "name": "Laptop",
+        "detail": "big",
+        "cells": [
+         "ok",
+         "none",
+         "none"
+        ]
+       },
+       {
+        "name": "Laptop",
+        "detail": "touch",
+        "cells": [
+         "waiting",
+         "none",
+         "none"
+        ]
+       }
+      ]
+     },
+     {
+      "type": "text",
+      "text": "On the tablet the page opens and stays open, and the shop’s hours are right. The payment step still shows a blank page, so paying is not confirmed."
+     },
+     {
+      "type": "tool",
+      "tool": "bash",
+      "label": "runon linux,4c,net · order test",
+      "size": 2400,
+      "dur": "3m 12s",
+      "dropped": true
+     },
+     {
+      "type": "tool",
+      "tool": "read",
+      "label": "bakery_page/src/client/calendar.ts",
+      "size": 9800,
+      "dropped": true
+     }
+    ]
+   },
+   {
+    "kind": "user",
+    "at": 1792836480000,
+    "text": "Right, let’s begin with the pickup times. First I’ll describe how a busy Saturday goes here.\n\nMost people come before ten. Cakes need two days’ notice. And the kitchen can hand out about twelve orders an hour, not forty at once, so the page has to spread people over the whole morning."
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     2394,
+     2395
+    ],
+    "at": 1792836720000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Thanks, that helps a lot. Here’s what I took from it:\n\n- **Orders are spread out.** Every hour takes a fixed number of orders.\n- **Cakes have their own rule**, including the ones people describe in words.\n- **The pickup time comes first, not the basket.** A basket is a list of items tied to one or more pickup times."
+     },
+     {
+      "type": "tool",
+      "tool": "peer",
+      "label": "peer_send · Mae · menu texts for the order page",
+      "size": 600
+     }
+    ]
+   },
+   {
+    "kind": "user",
+    "at": 1792837680000,
+    "attach": 2,
+    "text": "Every hour should look different depending on how full it is, something like a traffic light. A quiet hour can be a small bar that shows green, yellow and red for free, nearly full and full."
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     2396,
+     2397
+    ],
+    "at": 1792838040000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "I think that works; we just need the same words for all of it.\n\n- **Slot:** one hour on one day.\n- **Limit:** how many orders the kitchen takes in it.\n- **Closed days:** the shop’s own calendar picks them.\n- **Order:** a saved list of breads and cakes, each with its pickup slot."
+     },
+     {
+      "type": "tool",
+      "tool": "read",
+      "label": "order/src/calendar/day.ts",
+      "size": 9800,
+      "stamp": "queued"
+     }
+    ]
+   },
+   {
+    "kind": "user",
+    "at": 1792839000000,
+    "text": "Before we go on, can you look at example.com/calendar and example.com/calendar/hours?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     2398,
+     2400
+    ],
+    "at": 1792839360000,
+    "parts": [
+     {
+      "type": "tool",
+      "tool": "web",
+      "label": "outline example.com/calendar",
+      "size": 800,
+      "dropped": true
+     },
+     {
+      "type": "tool",
+      "tool": "web",
+      "label": "zoom · Month view",
+      "size": 14600,
+      "stamp": "queued"
+     },
+     {
+      "type": "tool",
+      "tool": "web",
+      "label": "zoom · Hours",
+      "size": 16100,
+      "stamp": "queued"
+     },
+     {
+      "type": "tool",
+      "tool": "read",
+      "label": "bakery-orders-opening-hours/README.md",
+      "size": 11300,
+      "stamp": "published"
+     },
+     {
+      "type": "text",
+      "text": "Both help. The calendar covers about half of what we need. The hours page solves closed days in a way I’d copy by hand rather than add another package to the page."
+     }
+    ]
+   },
+   {
+    "kind": "user",
+    "at": 1792842480000,
+    "text": "Yes, let’s try it out. Do you want to start with a paper sketch, or with a small test page that people can click?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     2401,
+     2403
+    ],
+    "at": 1792842660000,
+    "working": true,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Paper first. Most open questions now are about the order of the steps, and a sketch shows that in minutes. I’ll keep it honest: it only shows what the page can do."
+     },
+     {
+      "type": "tool",
+      "tool": "read",
+      "label": "notes/pickup-time-questions.md",
+      "size": 6200
+     },
+     {
+      "type": "tool",
+      "tool": "peer",
+      "label": "peer_send · Ava · cake photos",
+      "size": 400
+     },
+     {
+      "type": "tool",
+      "tool": "write",
+      "label": "order-sketch/week.js",
+      "size": 14100
+     },
+     {
+      "type": "tool",
+      "tool": "write",
+      "label": "order-sketch/components.js",
+      "size": 31800
+     }
+    ]
+   }
+  ],
+  "Celia": [
+   {
+    "kind": "compartment",
+    "id": 61,
+    "title": "Rules for turning things back on",
+    "summary": "One press turns everything off and two turn it on. Turning on needs a person, so only off works from any page.",
+    "from": 1135,
+    "to": 1174,
+    "at": 1792822080000,
+    "msgs": 50,
+    "tokens": 1240,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "How should the switch turn back on?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Off is safe from any page: at worst the lamps go dark. On is not, so it stays on the settings page behind a question."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 86000,
+    "msgs": 11
+   },
+   {
+    "kind": "user",
+    "at": 1792839660000,
+    "text": "What happens to a washing cycle when I press the switch?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     1175,
+     1178
+    ],
+    "at": 1792839840000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "It finishes the step it is in, which takes ten minutes at most. Nothing new starts after the press, and turning on again needs a person at the settings page."
+     },
+     {
+      "type": "tool",
+      "tool": "read",
+      "label": "home-energy/src/switch.rs",
+      "size": 6400
+     },
+     {
+      "type": "tool",
+      "tool": "bash",
+      "label": "cargo test plug",
+      "size": 3100,
+      "dur": "41s"
+     }
+    ]
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     1179,
+     1180
+    ],
+    "at": 1792840080000,
+    "working": false,
+    "parts": [
+     {
+      "type": "text",
+      "text": "I sent you the heating question as an ask, and I need one approval to read the supplier’s page."
+     },
+     {
+      "type": "tool",
+      "tool": "ask",
+      "label": "ask · heating too",
+      "size": 300
+     }
+    ]
+   }
+  ],
+  "Mae": [
+   {
+    "kind": "compartment",
+    "id": 140,
+    "title": "Side-by-side reader",
+    "summary": "Sentence pairs, the original text, missing parts and now changed words, sent page by page so each line is drawn once.",
+    "from": 2961,
+    "to": 3014,
+    "at": 1792822920000,
+    "msgs": 50,
+    "tokens": 1800,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "Can the reader load the word marks page by page?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Yes. Each page of sentences comes with its marks, so the browser draws them together with the lines."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 77000,
+    "msgs": 15
+   },
+   {
+    "kind": "user",
+    "at": 1792840500000,
+    "text": "Can the reader show words that are changed but not yet approved?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     3015,
+     3018
+    ],
+    "at": 1792840680000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Yes. A sentence with changed words stays as it was, `changed` counts them, and `changed_words[]` holds each one’s old form and the one that replaces it."
+     },
+     {
+      "type": "tool",
+      "tool": "write",
+      "label": "designs/reader-page.md",
+      "size": 18400
+     },
+     {
+      "type": "tool",
+      "tool": "peer",
+      "label": "peer_send · Clio",
+      "size": 700
+     }
+    ]
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     3019,
+     3020
+    ],
+    "at": 1792840920000,
+    "working": false,
+    "parts": [
+     {
+      "type": "text",
+      "text": "The work plan is ready as an ask. Four steps, each with a small text to test it."
+     },
+     {
+      "type": "tool",
+      "tool": "ask",
+      "label": "ask · work plan",
+      "size": 300
+     }
+    ]
+   }
+  ],
+  "Colin": [
+   {
+    "kind": "compartment",
+    "id": 302,
+    "title": "Build 113 screenshots",
+    "summary": "36 pictures taken for Clio, the sign-up pages first, with a short note on what each one shows.",
+    "from": 4339,
+    "to": 4404,
+    "at": 1792824360000,
+    "msgs": 40,
+    "tokens": 1100,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "Can you send Clio pictures of the sign-ups?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Taking all 36 pictures now, sign-up pages first, with notes."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 50000,
+    "msgs": 10
+   },
+   {
+    "kind": "user",
+    "at": 1792841940000,
+    "text": "How is build 114 going?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     4405,
+     4408
+    ],
+    "at": 1792842120000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "The map in parts is in. The walk details are next; I’m laying out their sections now."
+     },
+     {
+      "type": "tool",
+      "tool": "write",
+      "label": "WalkDetailPage.swift",
+      "size": 9200
+     },
+     {
+      "type": "tool",
+      "tool": "bash",
+      "label": "xcodebuild test",
+      "size": 4400,
+      "dur": "3m 05s"
+     }
+    ]
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     4409,
+     4410
+    ],
+    "at": 1792842360000,
+    "working": true,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Each section now loads on its own, so a slow photo no longer keeps the start time waiting."
+     },
+     {
+      "type": "tool",
+      "tool": "write",
+      "label": "WalkSections.swift",
+      "size": 6100
+     }
+    ]
+   }
+  ],
+  "Alma": [
+   {
+    "kind": "compartment",
+    "id": 905,
+    "title": "Calendar past walks",
+    "summary": "The calendar now reads the walk’s end time, the same one the walk page shows, and a shared file tests it.",
+    "from": 5581,
+    "to": 5654,
+    "at": 1792825020000,
+    "msgs": 50,
+    "tokens": 2220,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "Why are today’s walks greyed out at once?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "The calendar looked at the start date alone. It now reads the end time."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 86000,
+    "msgs": 18
+   },
+   {
+    "kind": "user",
+    "at": 1792842600000,
+    "text": "Why did the waiting list skip Robin for Saturday’s walk?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     5655,
+     5658
+    ],
+    "at": 1792842780000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "The list was sorted again after each change but kept the old numbers. The fix takes the numbers from the sorted list."
+     },
+     {
+      "type": "tool",
+      "tool": "read",
+      "label": "signup/src/waiting-list.ts",
+      "size": 7700
+     }
+    ]
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     5659,
+     5660
+    ],
+    "at": 1792843020000,
+    "working": true,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Running the test now: a free seat must go to the first in line."
+     },
+     {
+      "type": "tool",
+      "tool": "bash",
+      "label": "bun test waiting-list",
+      "size": 2400
+     }
+    ]
+   }
+  ],
+  "Milo": [
+   {
+    "kind": "compartment",
+    "id": 77,
+    "title": "Spare box for the shop",
+    "summary": "Installed the printer software and the network settings, then a test page, so the kitchen can print from either box.",
+    "from": 1837,
+    "to": 1884,
+    "at": 1792824540000,
+    "msgs": 40,
+    "tokens": 1100,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "Can the spare box print without a screen?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Yes, with the printer set up over the network. It is now the default."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 50000,
+    "msgs": 10
+   },
+   {
+    "kind": "user",
+    "at": 1792842120000,
+    "text": "Can the printer use 80 mm paper?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     1885,
+     1888
+    ],
+    "at": 1792842300000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Not yet. The driver lacks the 80 mm size and probably the cutter command. I’m adding both, with a real test page each time the kitchen box starts."
+     },
+     {
+      "type": "tool",
+      "tool": "read",
+      "label": "kitchen-box/printer/setup.sh",
+      "size": 3300
+     }
+    ]
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     1889,
+     1890
+    ],
+    "at": 1792842540000,
+    "working": true,
+    "parts": [
+     {
+      "type": "text",
+      "text": "The setup is running. The test page prints an order with a long cake message, so the line breaks are tested as well."
+     },
+     {
+      "type": "tool",
+      "tool": "bash",
+      "label": "setup.sh --test-page",
+      "size": 3200,
+      "dur": "11m"
+     }
+    ]
+   }
+  ],
+  "Stella": [
+   {
+    "kind": "compartment",
+    "id": 410,
+    "title": "Email delay",
+    "summary": "The order emails stopped for 40 minutes. They all went out in order once the mail service was back.",
+    "from": 2671,
+    "to": 2704,
+    "at": 1792817280000,
+    "msgs": 60,
+    "tokens": 1240,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "Are emails down?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Yes. The last one left at 07:10. Nothing is lost: they wait until the service is back."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 59000,
+    "msgs": 11
+   },
+   {
+    "kind": "user",
+    "at": 1792834860000,
+    "text": "Did the email delay lose any orders?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     2705,
+     2708
+    ],
+    "at": 1792835040000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "No. The queued emails went out in order, and every customer got a confirmation. The write-up is in the bakery’s own room now."
+     },
+     {
+      "type": "tool",
+      "tool": "peer",
+      "label": "room post · #shop-notices",
+      "size": 900
+     }
+    ]
+   }
+  ],
+  "Abel": [
+   {
+    "kind": "compartment",
+    "id": 233,
+    "title": "Better sorting",
+    "summary": "Exact matches now come above similar words when you search a phrase.",
+    "from": 6063,
+    "to": 6114,
+    "at": 1792805400000,
+    "msgs": 30,
+    "tokens": 1100,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "Can exact phrase matches come first?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Yes, when you search a whole phrase. It is a small change with ten tests."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 68000,
+    "msgs": 10
+   },
+   {
+    "kind": "user",
+    "at": 1792822980000,
+    "text": "Ship the better sorting?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     6115,
+     6118
+    ],
+    "at": 1792823160000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Shipped in 0.32. I’ll look at the searches for a week and report any wrong results."
+     },
+     {
+      "type": "tool",
+      "tool": "bash",
+      "label": "release 0.32",
+      "size": 2600,
+      "dur": "4m"
+     }
+    ]
+   }
+  ],
+  "Theodore": [
+   {
+    "kind": "compartment",
+    "id": 58,
+    "title": "Disk full",
+    "summary": "The club’s disk was full. Old walk photos moved to the spare disk.",
+    "from": 947,
+    "to": 974,
+    "at": 1792820160000,
+    "msgs": 50,
+    "tokens": 2220,
+    "original": [
+     {
+      "kind": "user",
+      "at": 1792814400000,
+      "text": "The disk is full. Can we make room somewhere?"
+     },
+     {
+      "kind": "agent",
+      "at": 1792814400000,
+      "parts": [
+       {
+        "type": "text",
+        "text": "Asked every album’s owner. Old photos move to a spare disk."
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "kind": "tail",
+    "tokens": 50000,
+    "msgs": 18
+   },
+   {
+    "kind": "user",
+    "at": 1792837740000,
+    "text": "How much room did the cleanup make?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     975,
+     978
+    ],
+    "at": 1792837920000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "The club’s disk has 412 GiB free. Photos before 2024 now live on the spare disk."
+     },
+     {
+      "type": "tool",
+      "tool": "bash",
+      "label": "du -sh per album",
+      "size": 1800
+     }
+    ]
+   }
+  ],
+  "Conrad": [
+   {
+    "kind": "user",
+    "at": 1792583580000,
+    "text": "Is the export of old routes merged?"
+   },
+   {
+    "kind": "agent",
+    "turns": [
+     755,
+     758
+    ],
+    "at": 1792583760000,
+    "parts": [
+     {
+      "type": "text",
+      "text": "Yes, since September. Routes with up to 4,000 points export in a second without losing the heights."
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -1,0 +1,443 @@
+use serde_json::{Value, json};
+use subc_client_rs::PermissionSetupPermission as P;
+
+use super::test_support::requests;
+use super::*;
+
+/// The program behind each feature's permissions, as Subconscious lists it.
+fn program(feature: &str) -> &'static str {
+    match feature {
+        "computer-use" => "ck-cerebellum",
+        "mail" | "messages" => "ck-cerebellum-fda",
+        _ => "ck-cerebellum-pim",
+    }
+}
+
+/// One row of the sample: its feature, its permission, whether its program
+/// is verified, and what the module answered for it, if it did.
+type Sample<'a> = (&'a str, &'a str, bool, Option<Value>);
+
+fn state(state: &str) -> Option<Value> {
+    Some(json!({ "state": state }))
+}
+
+fn inventory(rows: &[Sample<'_>]) -> Value {
+    json!({
+        "module_id": "cerebellum",
+        "target": {"incarnation": "d1", "spawn": 7},
+        "rows": rows.iter().map(|(feature, permission, verified, _)| json!({
+            "feature": feature, "permission": permission, "program": program(feature),
+            "install_id": verified.then(|| program(feature)),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn listed(modules: &[Value]) -> Reading {
+    let body = json!({"op": "permission.setup_inventory", "modules": modules});
+    Reading::listed(serde_json::from_value(body).unwrap())
+}
+
+/// What a check found of `rows`, as the client library reads both replies.
+fn checked(rows: &[Sample<'_>]) -> Reading {
+    let body = json!({"op": "permission.setup_inventory", "modules": [inventory(rows)]});
+    let inventory: subc_client_rs::PermissionSetupInventoryReply =
+        serde_json::from_value(body).unwrap();
+    let answers = rows
+        .iter()
+        .filter_map(|(feature, permission, _, answer)| {
+            let mut answer = answer.clone()?;
+            answer["feature"] = json!(feature);
+            answer["permission"] = json!(permission);
+            Some(serde_json::from_value(answer).unwrap())
+        })
+        .collect();
+    let module = &inventory.modules[0];
+    let answers = vec![(module.module_id, module.target.clone(), answers)];
+    Reading::checked(inventory, answers)
+}
+
+/// The one row of a page about `rows`, on macOS 27.
+fn only(rows: &[Sample<'_>]) -> Row {
+    let mut page = super::rows(&checked(rows), &Presses::default(), 27);
+    assert_eq!(page.len(), 1);
+    page.remove(0)
+}
+
+fn computer_use(states: [Option<Value>; 3]) -> Row {
+    let [a, b, c] = states;
+    only(&[
+        ("computer-use", "accessibility", true, a),
+        ("computer-use", "screen-recording", true, b),
+        ("computer-use", "input-monitoring", true, c),
+    ])
+}
+
+/// The rows, the answer for them, the state it reads as, and its note.
+type Case<'a> = (
+    &'a [(&'a str, &'a str)],
+    Option<Value>,
+    State,
+    Option<&'a str>,
+);
+
+/// Each answer a module can give for each permission, and what the page
+/// makes of it: the word, its colour, its note, and whether the row offers
+/// its buttons.
+#[test]
+fn each_answer_reads_as_its_state() {
+    let pim = [
+        ("calendar", "calendars"),
+        ("reminders", "reminders"),
+        ("contacts", "contacts"),
+    ];
+    let controls = [
+        ("computer-use", "accessibility"),
+        ("computer-use", "screen-recording"),
+        ("computer-use", "input-monitoring"),
+    ];
+    let disk = [
+        ("mail", "full-disk-access"),
+        ("messages", "full-disk-access"),
+    ];
+    let after_restart = Some(json!({"state": "granted", "relaunch_required": true}));
+    let running = Some(json!({"state": "granted", "relaunch_required": false}));
+    let restarts = "Browser and Computer Use restarts by itself when no Fonso is using it.";
+    let rule = "A rule on this Mac doesn\u{2019}t allow it.";
+    let cases: Vec<Case<'_>> = vec![
+        (&controls, state("granted"), State::Allowed, None),
+        (&pim, state("granted"), State::Allowed, None),
+        (&controls, running, State::Allowed, None),
+        (
+            &controls,
+            after_restart,
+            State::AfterRestart,
+            Some(restarts),
+        ),
+        (&controls, state("denied"), State::Off, None),
+        (&pim, state("denied"), State::Off, None),
+        (&controls, state("not_requested"), State::Off, None),
+        (&pim, state("not_requested"), State::NotAsked, None),
+        (
+            &controls,
+            state("unavailable"),
+            State::NotAvailable,
+            Some(rule),
+        ),
+        (&pim, state("unavailable"), State::NotAvailable, Some(rule)),
+        (&controls, state("unknown"), State::NotKnown, None),
+        (&pim, state("unknown"), State::CheckedWhenUsed, None),
+        (&disk, state("unknown"), State::CheckedWhenUsed, None),
+        (&controls, None, State::NotKnown, None),
+        (&pim, None, State::NotKnown, None),
+        (&disk, None, State::NotKnown, None),
+    ];
+    for (rows, answer, expected, note) in cases {
+        for (feature, permission) in rows {
+            let row = only(&[(feature, permission, true, answer.clone())]);
+            let line = &row.lines[0];
+            let what = format!("{feature} {permission} {answer:?}");
+            assert_eq!(line.state, expected, "{what}");
+            assert_eq!(line.note.as_deref(), note, "{what}");
+            // One permission: the row's own state is that permission's.
+            assert_eq!(row.words, expected.words(), "{what}");
+            assert_eq!(row.tone, expected.tone(), "{what}");
+            let settings = matches!(
+                expected,
+                State::Off | State::CheckedWhenUsed | State::NotKnown
+            );
+            assert_eq!(line.press.is_some(), settings, "{what}");
+            // Only a list with a + takes the file from Finder.
+            let takes = !pim.contains(&(feature, permission));
+            assert_eq!(line.finder.is_some(), settings && takes, "{what}");
+        }
+    }
+    let words = [
+        (State::Allowed, "Allowed", Tone::Good),
+        (
+            State::AfterRestart,
+            "Allowed after a restart",
+            Tone::Neutral,
+        ),
+        (State::Off, "Off", Tone::Warning),
+        (State::NotAsked, "Not asked yet", Tone::Neutral),
+        (
+            State::NotAvailable,
+            "Not available on this Mac",
+            Tone::Neutral,
+        ),
+        (State::CheckedWhenUsed, "Checked when used", Tone::Neutral),
+        (State::NotKnown, "Not known", Tone::Neutral),
+        (State::CantBeSetUp, "Can\u{2019}t be set up", Tone::Danger),
+        (State::Checking, "Checking\u{2026}", Tone::Neutral),
+    ];
+    for (state, said, tone) in words {
+        assert_eq!((state.words(), state.tone()), (said, tone));
+    }
+}
+
+/// The program macOS lists is the file the person looks for in that list.
+#[test]
+fn a_program_that_is_not_verified_offers_nothing_to_press() {
+    let row = only(&[("mail", "full-disk-access", false, None)]);
+    let line = &row.lines[0];
+    assert_eq!(line.state, State::CantBeSetUp);
+    assert_eq!((&line.press, &line.finder), (&None, &None));
+    assert_eq!(
+        line.note.as_deref(),
+        Some(
+            "CortexKit couldn\u{2019}t verify ck-cerebellum-fda on this Mac. Run the check on the CortexKit page."
+        )
+    );
+    assert!(row.needs);
+    let row = only(&[("mail", "full-disk-access", true, state("unknown"))]);
+    assert_eq!(
+        row.lines[0].finder.as_deref(),
+        Some("Or press + in that list and choose ck-cerebellum-fda.")
+    );
+}
+
+/// A row says Allowed only when every one of its permissions was just
+/// answered granted.
+#[test]
+fn a_row_never_says_allowed_while_one_of_its_permissions_is_not_known() {
+    let granted = || state("granted");
+    let said = |states| {
+        let row = computer_use(states);
+        (row.words, row.tone, row.needs)
+    };
+    assert_eq!(
+        said([granted(), granted(), granted()]),
+        ("Allowed".into(), Tone::Good, false)
+    );
+    assert_eq!(
+        said([granted(), granted(), None]),
+        ("Not known".into(), Tone::Neutral, false)
+    );
+    assert_eq!(
+        said([granted(), state("unknown"), granted()]),
+        ("Not known".into(), Tone::Neutral, false)
+    );
+    assert_eq!(
+        said([state("denied"), granted(), granted()]),
+        ("1 of 3 off".into(), Tone::Warning, true)
+    );
+    assert_eq!(
+        said([state("denied"), state("not_requested"), None]),
+        ("2 of 3 off".into(), Tone::Warning, true)
+    );
+    // Without one that is off, the first in the table's order that isn't
+    // allowed.
+    let restart = Some(json!({"state": "granted", "relaunch_required": true}));
+    assert_eq!(
+        said([None, state("unavailable"), restart]),
+        ("Allowed after a restart".into(), Tone::Neutral, false)
+    );
+    assert_eq!(
+        said([None, state("unavailable"), granted()]),
+        ("Not available on this Mac".into(), Tone::Neutral, false)
+    );
+}
+
+/// The inventory alone says which rows there are and nothing of their
+/// states, whatever an earlier check said.
+#[test]
+fn before_a_check_answers_no_state_is_claimed() {
+    let sample = [
+        ("computer-use", "accessibility", true, state("granted")),
+        ("calendar", "calendars", true, state("denied")),
+        ("mail", "full-disk-access", false, None),
+    ];
+    let reading = checked(&sample).without_states();
+    let rows = super::rows(&reading, &Presses::default(), 27);
+    let said: Vec<_> = rows.iter().map(|row| row.words.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            "Checking\u{2026}",
+            "Checking\u{2026}",
+            "Can\u{2019}t be set up"
+        ]
+    );
+    assert!(rows.iter().all(|row| row.lines[0].press.is_none()));
+}
+
+/// The rows stand in the page's order, with Mail and Messages as one, and a
+/// feature that isn't served has none.
+#[test]
+fn the_rows_keep_the_pages_order_and_leave_out_what_is_not_served() {
+    let unknown = || state("unknown");
+    let page = super::rows(
+        &checked(&[
+            ("messages", "full-disk-access", true, unknown()),
+            ("mail", "full-disk-access", true, unknown()),
+            ("contacts", "contacts", true, unknown()),
+            ("computer-use", "accessibility", true, unknown()),
+        ]),
+        &Presses::default(),
+        27,
+    );
+    let names: Vec<_> = page.iter().map(|row| row.feature.name()).collect();
+    assert_eq!(names, ["Computer Use", "Contacts", "Mail and Messages"]);
+    assert_eq!(page[2].lines.len(), 1, "one permission for both");
+    assert_eq!(page[2].spoken(), "Mail and Messages, Checked when used");
+    let served: Vec<_> = Feature::ALL.map(|feature| feature.about()).into();
+    assert_eq!(served.len(), 5);
+}
+
+/// While a module is replaced, two of its processes can list the same
+/// permission. It is allowed only when both say so, and a press acts on the
+/// one that isn't.
+#[test]
+fn two_processes_of_one_program_must_agree() {
+    let sample = ("computer-use", "accessibility", true, None);
+    let mut newer = inventory(std::slice::from_ref(&sample));
+    newer["target"]["spawn"] = json!(8);
+    let body = json!({
+        "op": "permission.setup_inventory",
+        "modules": [inventory(&[sample]), newer],
+    });
+    let inventory: subc_client_rs::PermissionSetupInventoryReply =
+        serde_json::from_value(body).unwrap();
+    let answer = |state: &str| {
+        serde_json::from_value(
+            json!({"feature": "computer-use", "permission": "accessibility", "state": state}),
+        )
+        .unwrap()
+    };
+    let page = |states: [&str; 2]| {
+        let answers = inventory
+            .modules
+            .iter()
+            .zip(states)
+            .map(|(module, state)| {
+                let rows = vec![answer(state)];
+                (module.module_id, module.target.clone(), rows)
+            })
+            .collect();
+        let reading = Reading::checked(inventory.clone(), answers);
+        super::rows(&reading, &Presses::default(), 27).remove(0)
+    };
+    assert_eq!(page(["granted", "granted"]).words, "Allowed");
+    for states in [["granted", "denied"], ["denied", "granted"]] {
+        let row = page(states);
+        assert_eq!((row.words.as_str(), row.lines.len()), ("Off", 1));
+        let at = states.iter().position(|state| *state == "denied").unwrap();
+        let module = &inventory.modules[at];
+        assert_eq!(row.lines[0].press, VerifiedRow::of(module, &module.rows[0]));
+    }
+}
+
+/// What a press came to shows on its own permission only.
+#[test]
+fn a_press_that_did_nothing_shows_where_it_was_made() {
+    let reading = checked(&[
+        ("computer-use", "accessibility", true, state("denied")),
+        ("computer-use", "screen-recording", true, state("denied")),
+    ]);
+    let page = super::rows(&reading, &Presses::default(), 27);
+    let pressed = page[0].lines[1].press.clone().unwrap();
+    let failed = Presses {
+        failed: Some(pressed.clone()),
+        ..Presses::default()
+    };
+    let lines = super::rows(&reading, &failed, 27).remove(0).lines;
+    assert_eq!([lines[0].failed, lines[1].failed], [false, true]);
+    let unverified = Presses {
+        unverified: vec![pressed],
+        ..Presses::default()
+    };
+    let lines = super::rows(&reading, &unverified, 27).remove(0).lines;
+    assert_eq!(
+        [lines[0].state, lines[1].state],
+        [State::Off, State::CantBeSetUp]
+    );
+}
+
+#[test]
+fn the_names_are_the_ones_this_macos_uses() {
+    let names = |permission| [14, 15, 26, 27, 28].map(|major| permission_name(permission, major));
+    let (old, new) = ("Accessibility", "Device Control and Data Access");
+    assert_eq!(names(P::Accessibility), [old, old, old, new, new]);
+    let (old, new) = ("Screen Recording", "Screen & System Audio Recording");
+    assert_eq!(names(P::ScreenRecording), [old, new, new, new, new]);
+    assert_eq!(names(P::FullDiskAccess), ["Full Disk Access"; 5]);
+}
+
+fn words(hints: &Hints) -> Vec<String> {
+    hints.shown().iter().map(Hint::words).collect()
+}
+
+#[test]
+fn requests_for_the_same_feature_show_once() {
+    let mut hints = Hints::default();
+    assert!(!hints.known());
+    let open = requests(&[
+        ("r1", "messages", &["full-disk-access"]),
+        ("r2", "mail", &["full-disk-access"]),
+        ("r3", "computer-use", &["accessibility"]),
+    ]);
+    assert!(hints.take(Some(&open)));
+    assert!(
+        !hints.take(Some(&open)),
+        "the same list again changes nothing"
+    );
+    assert_eq!(
+        words(&hints),
+        [
+            "Computer Use needs a permission on this Mac",
+            "Mail and Messages need a permission on this Mac"
+        ]
+    );
+    // The permissions of every request count, each once.
+    hints.take(Some(&requests(&[
+        ("r3", "computer-use", &["accessibility"]),
+        ("r4", "computer-use", &["screen-recording", "accessibility"]),
+    ])));
+    assert_eq!(
+        words(&hints),
+        ["Computer Use needs 2 permissions on this Mac"]
+    );
+}
+
+/// A closed hint stays closed for its requests, through a lost watch too,
+/// and comes back only for a new one.
+#[test]
+fn a_closed_hint_comes_back_only_for_a_new_request() {
+    let first = ("r1", "computer-use", ["accessibility"].as_slice());
+    let again = ("r2", "computer-use", ["accessibility"].as_slice());
+    let mut hints = Hints::default();
+    assert!(!hints.close(Feature::ComputerUse), "nothing to close");
+    hints.take(Some(&requests(&[first])));
+    assert!(hints.close(Feature::ComputerUse));
+    assert!(hints.shown().is_empty());
+    assert!(!hints.take(Some(&requests(&[first]))), "still closed");
+    // The watch is lost: nothing is known, and nothing shows.
+    hints.take(None);
+    assert!(!hints.known() && hints.shown().is_empty());
+    hints.take(Some(&requests(&[first])));
+    assert!(hints.shown().is_empty(), "the same request stays closed");
+    assert!(hints.take(Some(&requests(&[first, again]))));
+    assert_eq!(hints.shown().len(), 1);
+    // The service withdraws both: the hint goes.
+    assert!(hints.take(Some(&requests(&[]))));
+    assert!(hints.known() && hints.shown().is_empty());
+}
+
+/// A lost watch takes a hint away, rather than leaving one the service may
+/// no longer list.
+#[test]
+fn a_lost_watch_shows_no_hint() {
+    let mut hints = Hints::default();
+    hints.take(Some(&requests(&[("r1", "calendar", &["calendars"])])));
+    assert_eq!(words(&hints), ["Calendar needs a permission on this Mac"]);
+    assert!(hints.take(None));
+    assert!(hints.shown().is_empty());
+}
+
+#[test]
+fn every_reason_for_no_rows_has_its_line() {
+    let lines = [Gone::NoLink, Gone::TooOld, Gone::Unreadable, Gone::Empty].map(gone);
+    let one: std::collections::HashSet<_> = lines.iter().collect();
+    assert_eq!(one.len(), 4);
+    assert_eq!(listed(&[]).rows().count(), 0);
+}

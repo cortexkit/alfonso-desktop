@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "unknown_member",
+    "message": "You have already left this room."
+  },
+  "request": {
+    "method": "rooms.leave",
+    "params": {
+      "roomId": "<local-room-id>",
+      "sendId": "local-leave-after-leaving"
+    }
+  }
+}

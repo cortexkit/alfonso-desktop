@@ -1,0 +1,15 @@
+{
+  "error": {
+    "code": "member_limit",
+    "message": "channel member limit of 2 reached"
+  },
+  "request": {
+    "method": "rooms.invite",
+    "params": {
+      "invitee": {
+        "agent": "Scout"
+      },
+      "roomId": "rm_operator_invite_vector_full"
+    }
+  }
+}

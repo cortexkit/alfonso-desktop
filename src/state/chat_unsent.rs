@@ -1,0 +1,167 @@
+//! The person's chat messages Occipital hasn't taken. Each stays in its
+//! chat, and in the drafts file, from before its first request leaves
+//! until Occipital takes it, or the person deletes it or takes it back to
+//! edit, so a restart loses none of its words. One Occipital couldn't take
+//! for now goes again by itself under its first `clientMessageId`, so
+//! Occipital takes it at most once (`Outbox::due_retries`), unless it is
+//! refused for ten minutes; the line under it says how it stands and what
+//! the person can do (`outbox::standing`).
+
+use alfonso_core::wire::{
+    outbox::{self, Outbox, SendState, Sent},
+    unsent,
+};
+use rune::{Tx, WakeKey};
+
+use super::App;
+use crate::shown::Shown;
+use crate::source::{Data, reach::WritePlace};
+
+/// Each window's one wake for the next waiting message's try or line. Any
+/// number no other wake in the window uses.
+const WAKE: WakeKey = WakeKey::new(0x4348_4154_5741_4954);
+
+/// Takes back, at the app's start, the messages the drafts file kept
+/// because Occipital hadn't taken them, after the sends a move deferred.
+pub(super) fn restore(outbox: &mut Outbox, drafts: &crate::drafts::DraftsFile) {
+    let mut agents: Vec<_> = drafts.sent().iter().collect();
+    agents.sort_by_key(|(agent, _)| *agent);
+    for (agent, sent) in agents {
+        outbox.restore_kept(agent, sent, unsent::CLOSED_WHILE_SENDING);
+    }
+}
+
+/// Sends every waiting message at the next frame: the link to Occipital
+/// came back, or the person came back to a window.
+pub(crate) fn try_waiting_now(data: &mut Data) {
+    Shown::quiet(&mut data.outbox).retry_waiting_now();
+}
+
+/// Where a waiting message would go if the app sent it again now.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Onward {
+    /// To the computer, session and runner the person sent it to, over the
+    /// link of that number; none for this computer.
+    Same(Option<u64>),
+    /// It isn't known yet: the computer's link or its list of sessions
+    /// hasn't answered. The message waits on.
+    Unknown,
+    /// Somewhere else, so only the person can send it. How it then stands.
+    Changed(SendState),
+}
+
+impl Data {
+    /// Where waiting message `sent` would go now. A link's number changes
+    /// with every restart of the app and every new link, so for a paired
+    /// computer it says nothing of where the message was meant to go: the
+    /// computer, the session and the runner do.
+    pub(crate) fn onward(&self, sent: &Sent) -> Onward {
+        let agent = sent.agent.as_str();
+        let to = self.write_place(agent);
+        let same_computer = to.computer() == sent.computer.as_deref();
+        if same_computer && !matches!(to, WritePlace::Waiting(_)) && to.number() == sent.binding {
+            return Onward::Same(sent.binding);
+        }
+        let place = self.place_of(agent).filter(|place| !place.stale);
+        if place.is_some_and(|place| place.is_archived()) {
+            return Onward::Changed(SendState::Archived);
+        }
+        let changed = |why: &str| Onward::Changed(SendState::NotSent(why.into()));
+        let number = match to {
+            WritePlace::Paired { number, .. } if same_computer => number,
+            WritePlace::Waiting(_) if same_computer => return Onward::Unknown,
+            // Without a link to give, an Alfonso held elsewhere reads as one
+            // of this computer. Only its confirmed place says that it is.
+            WritePlace::Here if place.is_none_or(|place| place.status != "held_here") => {
+                return Onward::Unknown;
+            }
+            _ if place.is_none() => return Onward::Unknown,
+            _ => return changed(outbox::MOVED_SINCE),
+        };
+        let Some(key) = self.chat_of(agent) else {
+            return Onward::Unknown;
+        };
+        if (&key.0, &key.1) != (&sent.harness, &sent.session)
+            || self.chat_runner(agent, &key).as_deref() != sent.runner()
+        {
+            return changed(outbox::CHAT_CHANGED_SINCE);
+        }
+        Onward::Same(Some(number))
+    }
+}
+
+impl App {
+    /// Makes the drafts file hold every Alfonso's messages Occipital hasn't
+    /// taken yet, as they stand now; the file saves a change at once.
+    pub(crate) fn keep_chat_sent(&mut self) {
+        let kept = self.data.outbox.kept();
+        let drafts = Shown::quiet(&mut self.drafts);
+        let gone: Vec<String> = drafts
+            .sent()
+            .keys()
+            .filter(|agent| !kept.contains_key(*agent))
+            .cloned()
+            .collect();
+        for agent in gone {
+            drafts.set_sent(&agent, Vec::new());
+        }
+        for (agent, sent) in kept {
+            drafts.set_sent(&agent, sent);
+        }
+    }
+
+    /// At each frame of a window no script drives: readies each waiting
+    /// message whose wait is over to go again, under its first id, for the
+    /// advance that follows to hand on, marks the line of each that has
+    /// waited long enough, and wakes the window for the next, or for when
+    /// Send again on a refused placement stops being offered, so an idle
+    /// chat takes it away on time. Returns whether a line changed or a
+    /// message went again.
+    pub(super) fn due_chat_retries(&mut self, tx: &mut Tx) -> bool {
+        let now = tx.clock();
+        let mut retries = None;
+        Shown::apply(&mut self.data.outbox, |held| {
+            let due = held.due_retries(now);
+            let changed = due.marked || !due.due.is_empty();
+            retries = Some(due);
+            changed
+        });
+        let retries = retries.expect("the retries were taken");
+        for id in &retries.due {
+            self.send_on(id);
+        }
+        let wall = self.clock.now();
+        let offer_ends = self
+            .data
+            .outbox
+            .placement_deadline(wall)
+            .map(|until| now + (until - wall) as f64 / 1000.);
+        let next = [retries.next, offer_ends]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
+        tx.wake_at_key(WAKE, next.unwrap_or(f64::INFINITY));
+        retries.marked || !retries.due.is_empty()
+    }
+
+    /// Readies message `id`, which the app is about to send again by itself,
+    /// for where it goes now, or leaves it to the person when that is no
+    /// longer where they sent it.
+    fn send_on(&mut self, id: &str) {
+        let Some(sent) = self.data.outbox.get(id) else {
+            return;
+        };
+        match self.data.onward(&sent) {
+            // Without a link the dispatch puts it back to wait.
+            Onward::Unknown => {}
+            Onward::Same(binding) if binding == sent.binding => {}
+            Onward::Same(binding) => {
+                Shown::quiet(&mut self.data.outbox).resend_over(id, binding);
+            }
+            Onward::Changed(state) => {
+                alfonso_core::log_line!("message {id}: not sent again by itself: {state:?}");
+                self.data.outbox.set_state(id, state);
+            }
+        }
+    }
+}

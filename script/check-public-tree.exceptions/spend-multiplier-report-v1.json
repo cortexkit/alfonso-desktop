@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/spend-multiplier-report-v1/low-resolution.json",
+    "category": "account-id",
+    "sha256": "8f98c2b2cdb63b085450e263283934c47ee19c561ada864d16d540dba2f21909",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v1/narrow-range.json",
+    "category": "account-id",
+    "sha256": "911cbb6560ccd9abdd09f691df326489d584296db74c314625b59e5198c34a97",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v1/quota-unestablished.json",
+    "category": "account-id",
+    "sha256": "159e218f79d9bd9f56b40fe985c697d7db858284f44c7188bf854e1eccdfe9d7",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v1/routing-eligible.json",
+    "category": "account-id",
+    "sha256": "c1c48fbdc13653b4f0fa73471e31a3cb1e3e4883e2a1c8d5f35e9cba1ff8eeb8",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  }
+]

@@ -1,0 +1,218 @@
+//! What the drafts file keeps of the messages Occipital hasn't taken, so a
+//! restart loses none of their words and sends none of them as a new
+//! message. A message is kept from before its first request leaves until
+//! Occipital takes it, or the person deletes it or takes it back to edit.
+//! Sends a move deferred keep their own file and rules ([`super::MovingSends`]).
+
+use std::collections::BTreeMap;
+use std::ops::Not;
+
+use serde::{Deserialize, Serialize};
+
+use super::moving::file::files;
+use super::waiting::Waiting;
+use super::{Key, Outbox, Promote, Readable, SendState, Sent, Upload};
+use crate::attachments::Staged;
+use crate::wire::transcript::ModelList;
+
+/// One message as the drafts file keeps it: its words, files and how far
+/// their uploads got, where it went and how, and how far it got.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedMessage {
+    /// Its `clientMessageId`, which Occipital tells a second try from a new
+    /// message by.
+    id: String,
+    /// The session it went to, by harness and id.
+    chat: Key,
+    /// The paired computer it went to, by fingerprint; none for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    computer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment_model: Option<String>,
+    /// The words, quotes included, as they were sent.
+    text: String,
+    #[serde(default, with = "files", skip_serializing_if = "Vec::is_empty")]
+    files: Vec<Staged>,
+    /// How far each file's upload got, so a file Occipital already holds
+    /// is not sent again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uploads: Vec<Upload>,
+    /// It goes into the running turn rather than after it.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    steer: bool,
+    #[serde(default, skip_serializing_if = "Not::not")]
+    into_turn: bool,
+    at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<u64>,
+    state: SendState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    not_before: Option<i64>,
+    /// A try under its id is over for good: Send again sends a new message.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    renew: bool,
+    /// It waits for Occipital, which couldn't take it for now, and whether
+    /// Occipital or this computer couldn't be reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waits: Option<bool>,
+    /// The last try was refused for now, for the reason `state` gives,
+    /// rather than never reaching Occipital.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    refused: bool,
+    /// That refusal was about the model's accounts.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    account: bool,
+    /// The wait before the next try is the app's own, since the refusal
+    /// named no time.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    own_wait: bool,
+    /// When the time the app keeps trying began to count, in Unix
+    /// milliseconds, so it goes on counting while the app is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counts_from: Option<i64>,
+    /// What was wrong with the list of AI models, when that is why it
+    /// wasn't taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_list: Option<ModelList>,
+    #[serde(default, skip_serializing_if = "Not::not")]
+    uncertain: bool,
+}
+
+impl SavedMessage {
+    /// What the file keeps of `sent`: none once Occipital took it, for a
+    /// send a move deferred, or for one refused for its files, whose words
+    /// went back to the message box.
+    fn of(sent: &Sent) -> Option<Self> {
+        if sent.movement.is_some()
+            || matches!(
+                sent.state,
+                SendState::Taken | SendState::Held | SendState::TooManyFiles(_)
+            )
+        {
+            return None;
+        }
+        Some(Self {
+            id: sent.id.clone(),
+            chat: (sent.harness.clone(), sent.session.clone()),
+            computer: sent.computer.clone(),
+            runner: sent.runner.clone(),
+            attachment_model: sent.attachment_model.clone(),
+            text: sent.text.clone(),
+            files: sent.files.clone(),
+            uploads: sent.uploads.clone(),
+            steer: sent.steer,
+            into_turn: sent.into_turn,
+            at: sent.at,
+            after: sent.after,
+            state: sent.state.clone(),
+            not_before: sent.not_before,
+            renew: sent.renew,
+            waits: sent.waiting.as_ref().map(|waiting| waiting.unreachable),
+            refused: sent
+                .waiting
+                .as_ref()
+                .is_some_and(|waiting| waiting.refused.is_some()),
+            account: sent.waits_for_account(),
+            own_wait: sent
+                .waiting
+                .as_ref()
+                .is_some_and(|waiting| waiting.own_wait),
+            counts_from: sent
+                .waiting
+                .as_ref()
+                .and_then(|waiting| waiting.counts_from),
+            model_list: sent.model_list,
+            uncertain: sent.uncertain,
+        })
+    }
+
+    /// The message as it comes back for `agent`. One that was on its way
+    /// when the app closed may have arrived, so it comes back as one whose
+    /// answer was lost, for the reason `closed`, and goes again only on a
+    /// press. One that waited waits again.
+    fn restored(&self, agent: &str, closed: &str) -> Sent {
+        let sending = self.state == SendState::Sending;
+        let state = if sending {
+            SendState::Unknown(closed.to_string())
+        } else {
+            self.state.clone()
+        };
+        let mut sent = Sent {
+            id: self.id.clone(),
+            agent: agent.to_string(),
+            harness: self.chat.0.clone(),
+            session: self.chat.1.clone(),
+            computer: self.computer.clone(),
+            binding: None,
+            runner: self.runner.clone(),
+            attachment_model: self.attachment_model.clone(),
+            readable: Readable::default(),
+            text: self.text.clone(),
+            uploads: if self.uploads.len() == self.files.len() {
+                self.uploads.clone()
+            } else {
+                vec![Upload::NotDone; self.files.len()]
+            },
+            files: self.files.clone(),
+            steer: self.steer,
+            into_turn: self.into_turn,
+            at: self.at,
+            after: self.after,
+            state,
+            refusal: None,
+            not_before: self.not_before,
+            renew: self.renew,
+            promote: Promote::Not,
+            ready: false,
+            attempted: None,
+            movement: None,
+            waiting: None,
+            model_list: self.model_list,
+            uncertain: self.uncertain || sending,
+            resuming: None,
+        };
+        if let Some(unreachable) = self.waits
+            && let SendState::TryLater(reason) = &sent.state
+            && !sent.renew
+            && !sent.session.is_empty()
+        {
+            sent.waiting = Some(Waiting::restored(
+                unreachable,
+                self.refused.then(|| reason.clone()),
+                self.account,
+                self.own_wait,
+                self.counts_from,
+            ));
+        }
+        sent
+    }
+}
+
+impl Outbox {
+    /// Every Alfonso's messages that Occipital hasn't taken, by the
+    /// Alfonso's id, as the drafts file keeps them; none for an Alfonso
+    /// with none.
+    pub fn kept(&self) -> BTreeMap<String, Vec<SavedMessage>> {
+        let mut kept: BTreeMap<String, Vec<SavedMessage>> = BTreeMap::new();
+        for sent in &self.sent {
+            if let Some(saved) = SavedMessage::of(sent) {
+                kept.entry(sent.agent.clone()).or_default().push(saved);
+            }
+        }
+        kept
+    }
+
+    /// Takes back `agent`'s messages from the drafts file at the app's
+    /// start, after any that a move deferred, in the order they were sent.
+    /// One already held is left as it is.
+    pub fn restore_kept(&mut self, agent: &str, saved: &[SavedMessage], closed: &str) {
+        for message in saved {
+            if self.sent.iter().any(|sent| sent.id == message.id) {
+                continue;
+            }
+            self.sent.push(message.restored(agent, closed));
+        }
+    }
+}

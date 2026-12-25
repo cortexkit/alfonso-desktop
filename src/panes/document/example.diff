@@ -1,0 +1,18 @@
+diff --git a/crates/occipital-lang/src/geometry/layout.rs b/crates/occipital-lang/src/geometry/layout.rs
+index 1111111..2222222 100644
+--- a/crates/occipital-lang/src/geometry/layout.rs
++++ b/crates/occipital-lang/src/geometry/layout.rs
+@@ -118,4 +118,5 @@ fn place_row(
+    let width = available.width;
+-    for child in children {
++    for child in children.iter().filter(|c| c.visible) {
++        // Hidden children take no row.
+        let size = child.measure(width - x);
+    }
+diff --git a/assets/logo.png b/assets/icon.png
+similarity index 100%
+rename from assets/logo.png
+rename to assets/icon.png
+diff --git a/ports/liboccipital_ffi.a b/ports/liboccipital_ffi.a
+index 3333333..4444444 100644
+Binary files a/ports/liboccipital_ffi.a and b/ports/liboccipital_ffi.a differ

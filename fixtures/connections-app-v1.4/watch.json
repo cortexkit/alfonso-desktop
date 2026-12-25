@@ -1,0 +1,29 @@
+{
+  "frames": [
+    {
+      "body": {
+        "digest": "sha256:86ab7b7493af2bfd5a0687150d7a9b92bf3810c2a86e16dac502099b895726e6"
+      },
+      "type": "StreamData"
+    },
+    {
+      "body": {
+        "digest": "sha256:110ee907e7789c7fe2ff22410f905e8c6487a559697599316cdea434e2ca5bfb"
+      },
+      "type": "StreamData"
+    },
+    {
+      "body": {
+        "digest": "sha256:110ee907e7789c7fe2ff22410f905e8c6487a559697599316cdea434e2ca5bfb"
+      },
+      "type": "StreamData"
+    },
+    {
+      "body": null,
+      "type": "StreamEnd"
+    }
+  ],
+  "request": {
+    "digest": "stale"
+  }
+}

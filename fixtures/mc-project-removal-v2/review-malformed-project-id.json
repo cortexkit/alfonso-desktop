@@ -1,0 +1,7 @@
+{
+  "code": "invalid_params",
+  "detail": {
+    "field": "project_id"
+  },
+  "message": "Invalid project_id."
+}

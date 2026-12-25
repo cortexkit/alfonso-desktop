@@ -1,0 +1,94 @@
+use super::*;
+use serde_json::json;
+
+const SPKI: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/claustrum-vault-app-approval-v2/public.spki"
+));
+
+fn catalog(module: &str, verified: bool, provides: &[&str]) -> subc_client_rs::CatalogList {
+    serde_json::from_value(json!({"generation": 1, "modules": [{
+        "module_id": module,
+        "ready": true,
+        "roles": [],
+        "control_ops": [],
+        "nonce_verified": verified,
+        "capabilities": {"provides": provides, "requires": [], "must_never_reach": []},
+    }]}))
+    .unwrap()
+}
+
+/// A Windows Hello key is an RSA key. Set-up sends it to the paired
+/// computer's vault as it does any other, from the one press, and the vault
+/// alone says whether it takes it.
+#[test]
+fn a_windows_hello_key_goes_to_the_paired_vault_and_the_vault_decides() {
+    let key = ApprovalKey::from_public(ApprovalPublicKey::Rsa(SPKI)).unwrap();
+    let fingerprint = "8c05934853568af562c16fe6ab8b2d33dfe58303d63144531b6517a396f7fa00";
+    assert_eq!(hex::encode(key.fingerprint()), fingerprint);
+    let now = Instant::now();
+    let refused = Failure::Refused(PhoneKeysRefusal::InvalidParams);
+    for (reply, holds) in [
+        (Ok(PhoneKeysReply::Stored), true),
+        (Err(refused.clone()), false),
+    ] {
+        let mut rules = rules(Keys {
+            approval: Slot::Found(key.clone()),
+            deposit: Slot::Found([0x42; 32]),
+        });
+        let (ticket, plan) = confirm(start(&mut rules, A, now));
+        assert_confirm_params(&plan, A, &key);
+        let (ticket, plan) = vault(rules.confirm_finished(
+            &ticket,
+            Ok(ConfirmReply::Registered(facts(A, fingerprint))),
+            now,
+        ));
+        assert_vault_params(&plan, A, &key, [0x42; 32]);
+        let check = read(rules.vault_finished(&ticket, reply));
+        assert!(
+            rules
+                .status_finished(&check, Err(Failure::Unreachable))
+                .is_none()
+        );
+        assert_eq!(rules.vault_binding(A).is_some(), holds);
+        if holds {
+            assert_eq!(rules.vault(A), Some(&Vault::Ready));
+            assert!(rules.prepare_setup(A).is_none());
+        } else {
+            assert_eq!(rules.vault(A), Some(&Vault::Failed(refused.clone())));
+            // Another press sends it again; nothing does by itself.
+            vault(start(&mut rules, A, now));
+        }
+    }
+}
+
+/// Only a catalog read on the current connection says that this computer's
+/// vault refuses a second key for one connection.
+#[test]
+fn the_local_vault_binds_connection_references_only_as_its_current_catalog_says() {
+    let cap = ["approval-key-rsa/v1", "connect-ref-bound/v1"];
+    let supporting = catalog("claustrum", true, &cap);
+    let mut vault = LocalVault::default();
+    assert!(!vault.binds_connect_refs(None));
+    assert!(!vault.binds_connect_refs(Some(1)), "not read yet");
+
+    assert!(vault.observe(1, Some(&supporting)));
+    assert!(!vault.observe(1, Some(&supporting)), "nothing changed");
+    assert!(vault.binds_connect_refs(Some(1)));
+    assert!(!vault.binds_connect_refs(None), "no connection");
+    assert!(
+        !vault.binds_connect_refs(Some(2)),
+        "an earlier connection's catalog says nothing about this one"
+    );
+
+    for unsupporting in [
+        None,
+        Some(&catalog("claustrum", true, &["approval-key-rsa/v1"])),
+        Some(&catalog("another-module", true, &cap)),
+        Some(&catalog("claustrum", false, &cap)),
+    ] {
+        vault.observe(1, Some(&supporting));
+        vault.observe(1, unsupporting);
+        assert!(!vault.binds_connect_refs(Some(1)));
+    }
+}

@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/desktop-mcp-signin-v1/README.md",
+    "category": "account-id",
+    "sha256": "2c81358b15428b803b0f519eb744bb52eacb52bc970a4d38866eb88e69e50f7d",
+    "reason": "Invented account names in the Credential Vault's samples."
+  },
+  {
+    "path": "fixtures/desktop-mcp-signin-v1/cases.json",
+    "category": "account-id",
+    "sha256": "aee46d420503978cb6d5f4312240e59a473d3bece4809481347fc26e4323ca47",
+    "reason": "Invented account names in the Credential Vault's samples."
+  }
+]

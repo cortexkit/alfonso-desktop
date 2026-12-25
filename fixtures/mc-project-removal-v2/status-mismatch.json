@@ -1,0 +1,19 @@
+{
+  "result": {
+    "computer": "0123456789abcdef0123456789abcdef",
+    "groups": [
+      {
+        "group": "answers_local",
+        "scope": "this_computer",
+        "status": "review_mismatch"
+      },
+      {
+        "group": "invalid",
+        "scope": "this_computer",
+        "status": "review_mismatch"
+      }
+    ],
+    "receipt": "known",
+    "removal_id": "33333333333333333333333333333333"
+  }
+}

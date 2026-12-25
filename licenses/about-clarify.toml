@@ -1,0 +1,172 @@
+# Rune keeps its license at its repository's root, outside each crate's folder.
+# Without this, the notices would show a standard MIT text with no copyright
+# line for Rune. Each entry points at that file in the Rune commit the app is
+# built from; the checksum is the file's, and changes only if Rune changes it.
+
+[procwatch.clarify]
+license = "MIT"
+
+[[procwatch.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune.clarify]
+license = "MIT"
+
+[[rune.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-core.clarify]
+license = "MIT"
+
+[[rune-core.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-edit.clarify]
+license = "MIT"
+
+[[rune-edit.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-gpu.clarify]
+license = "MIT"
+
+[[rune-gpu.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-headless.clarify]
+license = "MIT"
+
+[[rune-headless.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-image.clarify]
+license = "MIT"
+
+[[rune-image.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-justify.clarify]
+license = "MIT"
+
+[[rune-justify.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-kit.clarify]
+license = "MIT"
+
+[[rune-kit.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-kit-core.clarify]
+license = "MIT"
+
+[[rune-kit-core.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-mermaid.clarify]
+license = "MIT"
+
+[[rune-mermaid.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-motion.clarify]
+license = "MIT"
+
+[[rune-motion.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-notify.clarify]
+license = "MIT"
+
+[[rune-notify.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-paint.clarify]
+license = "MIT"
+
+[[rune-paint.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-present.clarify]
+license = "MIT"
+
+[[rune-present.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-preview.clarify]
+license = "MIT"
+
+[[rune-preview.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-render.clarify]
+license = "MIT"
+
+[[rune-render.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-spell.clarify]
+license = "MIT"
+
+[[rune-spell.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-staging.clarify]
+license = "MIT"
+
+[[rune-staging.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-taffy.clarify]
+license = "MIT"
+
+[[rune-taffy.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-text.clarify]
+license = "MIT"
+
+[[rune-text.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+[rune-transfer.clarify]
+license = "MIT"
+
+[[rune-transfer.clarify.git]]
+path = "LICENSE"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
+
+# This crate carries another project's highlighter with that project's license.
+[rune-highlights.clarify]
+license = "MIT AND Apache-2.0"
+
+[[rune-highlights.clarify.files]]
+path = "vendor/LICENSE.md"
+license = "Apache-2.0"
+checksum = "13d92be18d5ceac526f33cc96b6902a14d168f3e1d4b16be738f0fa70da7fe98"
+
+[[rune-highlights.clarify.git]]
+path = "LICENSE"
+license = "MIT"
+checksum = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"

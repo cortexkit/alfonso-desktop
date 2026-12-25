@@ -1,0 +1,239 @@
+#!/bin/bash
+# The maintainers' gate: CI's checks and more, on the working tree as it is
+# now, in a few minutes. It needs CortexKit's own build servers. Without
+# them, run the commands in CONTRIBUTING.md; `script/gate --fast` works
+# anywhere.
+#
+#   script/gate            # the fast checks here, then Linux, Windows and macOS
+#   script/gate --fast     # only the fast checks
+#
+# The fast checks run on this computer in seconds: formatting, the lockfile,
+# source file sizes (script/file-sizes), where colours, sizes and clock reads
+# come from (script/source-checks), that nothing private under .cortexkit/ is
+# tracked (script/cortexkit-layout), that no tracked file holds private data
+# (script/check-public-tree.py), and the release script tests that need no
+# signing credentials or Apple signing tools. Then three lanes run at the same
+# time, each running clippy with warnings as errors and every test on its
+# system in a build-server job, on a snapshot of this checkout
+# with uncommitted changes included. The tests draw the app's screens
+# with no window, which needs a graphics device. Each lane that runs the
+# app's tests then builds the PDF renderer program and the stand-in renderer
+# in the same profile and runs the window tests that start them, which an
+# ordinary test run leaves out. The Linux lane also runs the
+# tests in a release build and checks that building leaves the tree unchanged.
+# The release bundle is not built here; the release workflow builds it. The Mac
+# lane tests the native release checks by signing a fixture without
+# credentials, and loads the Dock plug-in out of bundles it makes.
+#
+# A Mac build server started without a graphics device can't draw, so there
+# the macOS lane lints, builds the app's tests without running them, runs the
+# other crates' tests, and says "app tests not run: no graphics device" in
+# its totals (script/has-graphics-device decides).
+#
+# The last line is GATE_OK and the commit the gate started on, with
+# "+ changes" when tracked files had uncommitted changes then, printed only
+# when every step passed. It ends with a note when the macOS lane left the
+# app's tests out, so a gate that tested less never reads like one that
+# tested everything.
+set -u
+
+# Everything runs from this function, called on the last line. Bash parses
+# all of it before running any of it, so an edit to this file after a gate
+# has started cannot change what that gate does.
+main() {
+cd "$(dirname "$0")/.."
+started=$SECONDS
+logs=$(mktemp -d)
+# What the jobs test is this checkout as it is now, so the commit and the
+# state of tracked files are read before any job starts: a commit made while
+# the gate runs is not what it tested.
+tested=$(git rev-parse HEAD)
+changes=$([ -n "$(git status --porcelain --untracked-files=no)" ] && echo " + changes")
+fail() { echo "FAILED: $1 after $((SECONDS - started)) s"; [ -f "${2:-}" ] && tail -40 "$2"; exit 1; }
+
+cargo fmt --all --check >"$logs/fmt" 2>&1 || fail "formatting (run cargo fmt)" "$logs/fmt"
+(set -o pipefail; cargo metadata --locked --offline --format-version 1 | python3 script/windows-graphics.py) >"$logs/lock" 2>&1 \
+    || fail "dependency resolution (check Cargo.lock)" "$logs/lock"
+script/file-sizes >"$logs/sizes" 2>&1 || fail "source file sizes" "$logs/sizes"
+script/source-checks >"$logs/source" 2>&1 || fail "colours, sizes and clock reads in the source" "$logs/source"
+{ script/cortexkit-layout && bash script/test-cortexkit-layout.sh; } >"$logs/layout" 2>&1 || fail "CortexKit file layout" "$logs/layout"
+# Reads the staging area, so that a commit about to be made is checked too. The
+# check's own tests take half a minute, so only CI runs them:
+# script/test-check-public-tree.py, to run here after changing the check.
+python3 script/check-public-tree.py --index --allow-open >"$logs/public" 2>&1 || fail "private data in the tree" "$logs/public"
+bash script/test-gate-output.sh >"$logs/output" 2>&1 || fail "build-server test output" "$logs/output"
+env -u GATE_QUEUE_WAIT bash script/test-gate-queue.sh >"$logs/queue" 2>&1 || fail "build-server submission" "$logs/queue"
+
+release_started=$SECONDS
+release_passed=0
+release_skipped=0
+release_check() {
+    local runner=${2:-bash}
+    "$runner" "$1" >"$logs/release" 2>&1 || fail "$1" "$logs/release"
+    printf '%s: passed\n' "$1"
+    release_passed=$((release_passed + 1))
+}
+release_skip() {
+    printf '%s: skipped: %s\n' "$1" "$2"
+    release_skipped=$((release_skipped + 1))
+}
+release_check script/release/test-entitlements.sh
+release_check script/release/test-macos-sign-notarize.sh
+archive_skip=''
+if [[ "$(uname -s)" != Linux ]]; then
+    archive_skip='needs Linux for the ELF/glibc fixtures'
+else
+    for tool in zip unzip cc readelf shasum sha256sum; do
+        if ! command -v "$tool" >/dev/null; then
+            archive_skip="missing $tool"
+            break
+        fi
+    done
+fi
+if [[ -n "$archive_skip" ]]; then
+    release_skip script/release/test-package-archives.sh "$archive_skip"
+else
+    release_check script/release/test-package-archives.sh
+    # The Windows half of the archive test can report its own skip.
+    cat "$logs/release"
+fi
+release_check script/release/test-windows-runtime.py python3
+release_check script/release/test-version.sh
+release_check script/release/test-check-components.py python3
+release_check script/release/check-components.py python3
+printf 'Release checks: %s passed, %s skipped (%s s)\n' "$release_passed" "$release_skipped" "$((SECONDS - release_started))"
+echo "fast checks passed ($((SECONDS - started)) s)"
+[ "${1:-}" = "--fast" ] && exit 0
+
+# Each lane streams the output into its local log and prints the test totals
+# for the summary, even when Cargo reports a failure.
+tests='bash script/gate-tests.sh'
+# The app is linted twice: as it is built by default, and without its `tooling`
+# feature, which a release build may leave out. Code used only by the headless
+# flags must not be dead, or missing, in either.
+# What the second lint finds doesn't depend on the system, so only the Linux
+# lane runs it; the Mac and Windows lanes lint the default build.
+# The app first and alone: checked together with its tests, the two
+# compilers take twice the memory.
+clippy='cargo clippy --locked --bin alfonso-desktop -- -D warnings && cargo clippy --locked --all-targets -- -D warnings'
+clippy_both="$clippy && cargo clippy --locked --all-targets --no-default-features -- -D warnings"
+# A release build compiles out debug assertions, among them Rune's check that
+# a kept part of the window still matches a fresh one, and a test can pass in
+# one build and fail in the other. One lane runs both.
+release_tests='bash script/gate-tests.sh --release'
+# The same two steps for a computer that can't draw: every crate's tests but
+# the app's, whose tests are built and not run, and the totals line says so.
+no_device='app tests not run: no graphics device'
+tests_without_app='bash script/gate-tests.sh --without-app'
+# The window tests that run the real PDF renderer program, and the stand-in
+# renderer one of them starts and leaves hanging, are ignored in an ordinary
+# test run, which builds neither program. This builds both in the profile
+# the tests use. Require at least the long, damaged and stalled cases.
+renderer_tests='bash script/gate-tests.sh --renderer'
+# Eight vCPUs start sooner than a larger job.
+# A build that rewrites tracked files is a defect that hides until someone
+# commits the churn, so the Linux lane compares the tracked files before and
+# after. Untracked files are left out: the lane writes its own test logs into
+# the checkout.
+before='git status --porcelain --untracked-files=no | sort > /tmp/gate-before'
+unchanged='git status --porcelain --untracked-files=no | sort > /tmp/gate-after && diff /tmp/gate-before /tmp/gate-after'
+# A cold build plus both debug and release suites can exceed an hour.
+# As on macOS, allow more time for the job, not for individual tests.
+ck motor run --vcpus 8 --timeout 5400 -- "$before && $clippy_both && { $tests; } && { $renderer_tests; } && { $release_tests; } && $unchanged" >"$logs/linux" 2>&1 &
+linux=$!
+# The broker and the build machine can give different reasons for the same
+# queue timeout. Check the pre-start outcome instead. Require both the exit
+# status and the runner's diagnostic: a command can itself exit 200, or print
+# a refusal without ever being refused. Allow two more submissions at most.
+not_started() { [ "$1" -eq 200 ] && grep -q '^ck motor run: refused before start:' "$2"; }
+# The broker gives the next free slot to the oldest waiting job. Three
+# half-hour submissions would lose that place twice. Give each platform a
+# single 90-minute queue budget, even if an early refusal needs a new job.
+# GATE_QUEUE_WAIT gives the wait for a free machine in seconds.
+queue_wait=${GATE_QUEUE_WAIT:-5400}
+submit_native() {
+    local platform=$1 remaining=$((queue_until - SECONDS))
+    shift
+    # Leave the last refusal in the log when there is no time for another try.
+    [ "$remaining" -gt 0 ] || exit 1
+    ck motor run --platform "$platform" --queue-wait "$remaining" "$@" >"$logs/$platform" 2>&1
+}
+(
+    queue_until=$((SECONDS + queue_wait))
+    # A cold Windows build, one test target after the other, takes over an
+    # hour before the app's own tests start: 90 minutes ended in the middle
+    # of them, with no verdict.
+    for try in 1 2 3; do
+        if [ "$(git rev-parse HEAD)" != "$tested" ]; then
+            echo "the checkout moved off $tested while the Windows lane waited" >"$logs/windows"
+            exit 1
+        fi
+        status=0
+        # Two Cargo jobs need more than 8 GiB for the core tests. Keep lint
+        # parallel but compile one test target at a time. The test runner
+        # keeps its own parallelism.
+        submit_native windows --memory 8 --timeout 7200 -- "export CARGO_BUILD_JOBS=2 && $clippy && export CARGO_BUILD_JOBS=1 && { $tests; } && { $renderer_tests; }" || status=$?
+        if [ "$try" -eq 3 ] || ! not_started "$status" "$logs/windows"; then
+            exit "$status"
+        fi
+    done
+) &
+windows=$!
+# A Mac that is busy (`runner_draining`) is asked again every 20 s for up to
+# 30 minutes. One that can't be reached (`unreachable`) is asked a few times
+# only. The same checkout path is used each time, because the Mac keeps
+# compiled files by path. Each send snapshots the checkout afresh, so a lane
+# that would snapshot a different commit than the gate started on fails
+# instead. Other pre-start refusals share the Windows lane's limit.
+(
+    queue_until=$((SECONDS + queue_wait))
+    status=1
+    unreachable=0
+    queued=0
+    for _ in $(seq 1 90); do
+        if [ "$(git rev-parse HEAD)" != "$tested" ]; then
+            echo "the checkout moved off $tested while the macOS lane waited" >"$logs/macos"
+            exit 1
+        fi
+        status=0
+        # Limit concurrent compilers: the tests need much memory to build.
+        submit_native macos --timeout 7200 -- "bash script/release/native-test-macos-sign-notarize.sh --allow-ad-hoc-signing && bash script/test-dock-tile.sh && $clippy && export CARGO_BUILD_JOBS=2 && if ./script/has-graphics-device; then { $tests; } && { $renderer_tests; }; else { $tests_without_app; }; fi" || status=$?
+        if ! not_started "$status" "$logs/macos"; then
+            exit "$status"
+        fi
+        if grep -q '^ck motor run: refused before start: unreachable' "$logs/macos"; then
+            unreachable=$((unreachable + 1))
+            [ "$unreachable" -le 5 ] || exit "$status"
+        elif ! grep -q '^ck motor run: refused before start: runner_draining' "$logs/macos"; then
+            queued=$((queued + 1))
+            [ "$queued" -le 2 ] || exit "$status"
+        fi
+        sleep 20
+    done
+    exit "$status"
+) &
+macos=$!
+
+failed=()
+for lane in linux windows macos; do
+    wait "${!lane}" || failed+=("$lane")
+done
+for lane in linux windows macos; do
+    echo "$lane: $(grep -E '^tests: ' "$logs/$lane" | tail -1)"
+    grep -E '^renderer tests: ' "$logs/$lane" | tail -1 | sed "s/^/$lane: /"
+done
+# The ${a[@]+...} form keeps macOS's bash 3.2 from calling an empty array
+# unset under set -u.
+for lane in ${failed[@]+"${failed[@]}"}; do
+    echo "=== $lane failed; the end of its output:"
+    grep -E '^error|^warning|panicked at|FAILED|^---- ' "$logs/$lane" | head -20
+    tail -15 "$logs/$lane"
+done
+[ ${#failed[@]} -eq 0 ] || { echo "FAILED: ${failed[*]} after $((SECONDS - started)) s; logs in $logs"; exit 1; }
+
+echo "all lanes passed ($((SECONDS - started)) s)"
+left_out=$(grep -q "^tests: .*$no_device" "$logs/macos" && echo " (macOS: $no_device)")
+echo "GATE_OK $tested$changes$left_out"
+}
+
+main "$@"

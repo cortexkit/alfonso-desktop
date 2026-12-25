@@ -1,0 +1,56 @@
+[
+  {
+    "path": "fixtures/spend-multiplier-report-v3/kv-claude-all.json",
+    "category": "account-id",
+    "sha256": "6dcaed7148eb5ed36822df540aed1408be3ddfe47bef906f4a4d397a7b69dc97",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/kv-claude-fable.json",
+    "category": "account-id",
+    "sha256": "785c5ef383e1136183ce454bd79a43fd34bc5ba12855823957494bae33028b8b",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/kv-gemini-flash.json",
+    "category": "account-id",
+    "sha256": "0008ae412230403b9c9e8e2eccb2a73609ae425ebf459d74de772a76fdb0ae3e",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/kv-gemini-pro.json",
+    "category": "account-id",
+    "sha256": "c53c5b332466678a0c6aa02c1643badc24ad7c2d5495c98818a2e5c53ce45164",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/kv-pool-list-missing.json",
+    "category": "account-id",
+    "sha256": "776b5ac5d84fdbb519515f6683068bb66a87fd941d562ff86221fc900670e53c",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/kv-single-pool.json",
+    "category": "account-id",
+    "sha256": "abd2876f86f3cc7913ea84f6cebaabce3f30432927fc781fc3ea9cc070a9762e",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/legacy-only.json",
+    "category": "account-id",
+    "sha256": "85ec2706315cbffec6f3b4a0447e78cb721aa27bd8cdc3074a4da636ab931934",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/narrow-range.json",
+    "category": "account-id",
+    "sha256": "e252346de35c747cf05473288e8e450c22a16969f4e809dbc55125011c3fdc23",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/spend-multiplier-report-v3/pool-heads.json",
+    "category": "account-id",
+    "sha256": "0c943db97fcc87b06205a83752a6431c751eb9eea18f014c2d40c7ec098de9ea",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  }
+]

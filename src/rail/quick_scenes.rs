@@ -1,0 +1,311 @@
+//! Pictures of quick sessions on several computers and without a project: the
+//! form, its list of computers, the rail's list and the question before a
+//! session is deleted. They are drawn from the design sample, over links that
+//! carry nothing ([`scene`]).
+
+use rune::Tx;
+use serde_json::{Value, json};
+
+use super::{quick_delete, quick_folder, quick_form};
+use crate::Scene;
+use crate::source::quick_sessions::area;
+use crate::source::quick_sessions::deletes::Asked;
+use crate::source::quick_sessions::forms;
+use crate::source::quick_sessions::scene::{self, Peer, Session, Stands};
+use crate::state::App;
+use alfonso_core::panes::quick_sessions::{OpenDraftId, OwnerKey};
+use alfonso_core::wire::computers::{Device, Inventory};
+use alfonso_core::wire::folder_browse;
+use alfonso_core::wire::quick_sessions::described;
+
+pub(crate) const SCENES: &[Scene] = &[
+    ("quick-form-no-project", |s| {
+        form(s);
+    }),
+    ("quick-form-folder", folder),
+    ("quick-form-elsewhere", elsewhere),
+    ("quick-form-browse", browse),
+    ("quick-form-folder-elsewhere", folder_elsewhere),
+    ("quick-form-needs-update", needs_update),
+    ("quick-form-folder-missing", |s| refused(s, 0)),
+    ("quick-form-folder-broad", |s| refused(s, 1)),
+    ("quick-form-folder-silent", |s| refused(s, 2)),
+    ("quick-form-project", project),
+    ("quick-form-computers", computers),
+    ("quick-rail", rail),
+    ("quick-rail-folders", rail_folders),
+    ("quick-session", session),
+    ("quick-delete-own-folder", delete),
+    ("quick-delete-elsewhere", delete_elsewhere),
+    ("quick-delete-picked-folder", delete_picked),
+];
+
+/// The sample's computers, by machine id. The person sits at Studio.
+const STUDIO: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const WORKSHOP: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const LAPTOP: &str = "cccccccccccccccccccccccccccccccc";
+const SHED: &str = "dddddddddddddddddddddddddddddddd";
+const ATTIC: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+const PEERS: [(Peer, &str); 4] = [
+    (
+        Peer {
+            id: WORKSHOP,
+            stands: Stands::Ready,
+        },
+        "Workshop",
+    ),
+    (
+        Peer {
+            id: LAPTOP,
+            stands: Stands::NoLink,
+        },
+        "Laptop",
+    ),
+    (
+        Peer {
+            id: SHED,
+            stands: Stands::Lacks,
+        },
+        "Shed",
+    ),
+    (
+        Peer {
+            id: ATTIC,
+            stands: Stands::Asked,
+        },
+        "Attic",
+    ),
+];
+
+/// The sample window with its computers paired and their sessions listed.
+/// Whether the picture may be drawn: a window that isn't the sample's reads
+/// the person's own fleet, which nothing is made up in.
+fn sample(s: &mut App) -> bool {
+    if !(s.run().uses_sample_data() && s.sample() && s.live.is_none()) {
+        return false;
+    }
+    s.show_page("Focus");
+    let device = |id: &str, name: &str| Device {
+        fingerprint: id.to_owned(),
+        name: Some(name.to_owned()),
+        class: "computer".into(),
+        tunnel: "established".into(),
+        ..Device::default()
+    };
+    s.data.computers.inventory = Some(Inventory {
+        name: Some("Studio".into()),
+        devices: PEERS
+            .iter()
+            .map(|(peer, name)| device(peer.id, name))
+            .collect(),
+        ..Inventory::default()
+    });
+    scene::computers(s, STUDIO, &PEERS.map(|(peer, _)| peer));
+    let here = (STUDIO, "Studio");
+    let there = (WORKSHOP, "Workshop");
+    scene::sessions(
+        s,
+        &[
+            Session {
+                id: "windows",
+                computer: there,
+                title: Some("Why did the Windows check fail?"),
+                folder: scene::Place::Project(r"D:\Work\bakery-orders"),
+                minutes_old: 3,
+            },
+            Session {
+                id: "flour",
+                computer: here,
+                title: Some("Which flour for a soft white loaf?"),
+                folder: scene::Place::Own,
+                minutes_old: 18,
+            },
+            Session {
+                id: "bread",
+                computer: here,
+                title: Some("Sort my bread recipes"),
+                folder: scene::Place::Picked,
+                minutes_old: 31,
+            },
+            Session {
+                id: "notes",
+                computer: here,
+                title: Some("Check the release notes"),
+                folder: scene::Place::Project("/Users/ada/Work/trail-club"),
+                minutes_old: 47,
+            },
+            Session {
+                id: "walk",
+                computer: there,
+                title: Some("Plan a walk for a rainy Sunday with two children and a dog"),
+                folder: scene::Place::Own,
+                minutes_old: 160,
+            },
+            Session {
+                id: "garden",
+                computer: here,
+                title: None,
+                folder: scene::Place::Project("/Users/ada/garden"),
+                minutes_old: 400,
+            },
+        ],
+    );
+    true
+}
+
+/// A new form as it opens, with a message typed.
+fn form(s: &mut App) -> Option<OpenDraftId> {
+    sample(s).then(|| scene::form(s, WORDS)).flatten()
+}
+
+const WORDS: &str = "How long does a sourdough starter keep in the fridge?";
+
+/// The same with a folder of this computer picked.
+fn folder(s: &mut App) {
+    if let Some(id) = form(s) {
+        forms::folder_picked(s, id, Ok(Some(described::PICKED_FOLDER.into())));
+    }
+}
+
+/// The same on a paired computer.
+fn elsewhere(s: &mut App) {
+    on_workshop(s);
+}
+
+fn on_workshop(s: &mut App) -> Option<OpenDraftId> {
+    let id = form(s)?;
+    forms::pick_computer(s, id, &OwnerKey::new(WORKSHOP));
+    scene::read(s, id, WORKSHOP);
+    // Model Runner, whose models the sample has.
+    forms::pick_runner(s, id, 2);
+    Some(id)
+}
+
+/// Workshop's folders, looked through from that form.
+fn browse(s: &mut App) {
+    let Some(id) = on_workshop(s) else {
+        return;
+    };
+    quick_form::choose_any_folder(s, id, &mut Tx::default());
+    let window = s.windows.first_id();
+    let Some(browser) = quick_folder::browser_mut(s, window) else {
+        return;
+    };
+    let named = |name: &str, path: &str| json!({"name": name, "path": path});
+    let places = json!({"result": {"places": [
+        {"kind": "home", "label": "Home", "path": r"C:\Users\ada"},
+        {"kind": "drive", "label": "Windows", "path": r"C:\"},
+        {"kind": "drive", "label": "Work", "path": r"D:\"},
+    ]}});
+    let page = json!({"result": {
+        "name": "ada", "path": r"C:\Users\ada", "total": 4,
+        "parents": [named(r"C:\", r"C:\"), named("Users", r"C:\Users")],
+        "folders": [
+            named("Documents", r"C:\Users\ada\Documents"),
+            named("Garden plans", r"C:\Users\ada\Garden plans"),
+            named("Pictures", r"C:\Users\ada\Pictures"),
+            named("Recipes", r"C:\Users\ada\Recipes"),
+        ],
+    }});
+    let bytes = |value: &Value| value.to_string().into_bytes();
+    if let Some((request, _)) = browser.start() {
+        browser.finish_places(request, folder_browse::places_reply(Ok(bytes(&places))));
+    }
+    browser.open(None, r"C:\Users\ada");
+    if let Some((request, _)) = browser.start() {
+        browser.finish_page(request, folder_browse::page_reply(Ok(bytes(&page))));
+    }
+}
+
+/// The form with one of Workshop's folders picked.
+fn folder_elsewhere(s: &mut App) {
+    if let Some(id) = on_workshop(s) {
+        forms::pick_any_folder(s, id, r"C:\Users\ada\Recipes".to_owned());
+    }
+}
+
+/// The form on a computer that opens sessions only in a project.
+fn needs_update(s: &mut App) {
+    if sample(s) {
+        scene::needs_project(s, STUDIO);
+        scene::form(s, WORDS);
+    }
+}
+
+/// The form after its computer refused the folder picked, for the `at`th of
+/// the three reasons.
+fn refused(s: &mut App, at: usize) {
+    if let Some(id) = form(s) {
+        forms::folder_picked(s, id, Ok(Some(described::PICKED_FOLDER.into())));
+        let (code, words) = described::FOLDER_REFUSALS[at];
+        forms::scene_refused(s, id, code, words);
+    }
+}
+
+/// The same with a project picked, whose folder then has its row.
+fn project(s: &mut App) {
+    if let Some(id) = form(s) {
+        forms::pick_project(s, id, "p-bakery-orders");
+    }
+}
+
+/// The open list of computers: one ready beside this one, one without a
+/// link, one that lacks quick sessions and one that hasn't said yet.
+fn computers(s: &mut App) {
+    if let Some(id) = form(s) {
+        quick_form::open_computers(s, id, &mut Tx::default());
+    }
+}
+
+/// The rail with the sessions of two computers, some without a project.
+fn rail(s: &mut App) {
+    sample(s);
+}
+
+/// The same grouped by folder, where those without a project stand under a
+/// heading of their own.
+fn rail_folders(s: &mut App) {
+    if sample(s) {
+        s.windows.scene_mut().quick_sessions.sort = crate::source::quick_sessions::Sort::Folder;
+    }
+}
+
+/// A session without a project, open.
+fn session(s: &mut App) {
+    if sample(s) {
+        scene::open(s, STUDIO, "flour");
+    }
+}
+
+/// The question before a session goes with its own folder, on the computer
+/// the folder is on.
+fn delete(s: &mut App) {
+    ask(s, STUDIO, "flour");
+}
+
+/// The same for a session on another computer, whose folder can't be shown
+/// here.
+fn delete_elsewhere(s: &mut App) {
+    ask(s, WORKSHOP, "walk");
+}
+
+/// The same for a session in a folder the person picked, which stays.
+fn delete_picked(s: &mut App) {
+    ask(s, STUDIO, "bread");
+}
+
+fn ask(s: &mut App, owner: &str, id: &str) {
+    if !sample(s) {
+        return;
+    }
+    scene::open(s, owner, id);
+    let window = s.windows.first_id();
+    let asked = area::visit(s, window).map(|visit| Asked {
+        shown: visit.shown.clone(),
+        at: visit.at(),
+    });
+    if let Some(asked) = asked {
+        quick_delete::open(s, &asked, &mut Tx::default());
+    }
+}

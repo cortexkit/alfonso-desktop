@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "browser": {
+      "properties": {
+        "browser_exit_observation_deadline_ms": {
+          "default": 5000,
+          "description": "Milliseconds to confirm the browser has exited after it is told to close, apart from the close time limit.",
+          "maximum": 5000,
+          "minimum": 1,
+          "title": "Browser exit check time limit",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "browser_idle_timeout_ms": {
+          "default": 600000,
+          "description": "Milliseconds without agent activity before the agent browser closes.",
+          "maximum": 86400000,
+          "minimum": 1,
+          "title": "Close an unused browser after",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "executable_path": {
+          "default": "",
+          "description": "The browser program the agent uses. Leave it empty to turn the agent browser off.",
+          "title": "Browser program",
+          "type": "string",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "expected_identity": {
+          "default": "",
+          "description": "The signature the browser program must carry. Leave it empty when no program is set.",
+          "title": "Expected browser identity",
+          "type": "string",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "launch_handshake_deadline_ms": {
+          "default": 10000,
+          "description": "Milliseconds the browser may take to start, including the system's first check of its signature.",
+          "maximum": 30000,
+          "minimum": 1,
+          "title": "Browser start time limit",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "navigation_settle_deadline_ms": {
+          "default": 10000,
+          "description": "How long a page may take to finish loading, in milliseconds.",
+          "maximum": 30000,
+          "minimum": 501,
+          "title": "Page load time limit",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "termination_grace_period_ms": {
+          "default": 5000,
+          "description": "How long the browser gets to close by itself, in milliseconds.",
+          "maximum": 5000,
+          "minimum": 1,
+          "title": "Browser close time limit",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Agent browser",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "computer_use": {
+      "properties": {
+        "agent_cursor": {
+          "default": true,
+          "description": "Show the agent's cursor and preview while it works in an app.",
+          "title": "Show the agent's cursor",
+          "type": "boolean",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "app_use": {
+          "default": "background",
+          "description": "Whether the agent works in apps in the background or brings them to the front.",
+          "enum": [
+            "background",
+            "foreground"
+          ],
+          "title": "How the agent uses apps",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Desktop control",
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "health": {
+      "properties": {
+        "dispatch_heartbeat_stale_ms": {
+          "default": 2000,
+          "description": "Milliseconds an action may go without progress before health reports it stuck.",
+          "maximum": 86400000,
+          "minimum": 1,
+          "title": "Report a stuck action after",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "queue_age_stale_ms": {
+          "default": 30000,
+          "description": "Milliseconds an action may wait in line before health reports it stuck.",
+          "maximum": 86400000,
+          "minimum": 1,
+          "title": "Report a waiting action after",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Health checks",
+      "type": "object",
+      "unevaluatedProperties": false
+    }
+  },
+  "title": "Browser and desktop control",
+  "type": "object",
+  "unevaluatedProperties": false
+}

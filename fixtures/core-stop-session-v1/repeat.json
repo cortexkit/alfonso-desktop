@@ -1,0 +1,43 @@
+{
+  "items": [
+    {
+      "id": "held-wait",
+      "kind": "call",
+      "label": "Waiting room_wait call",
+      "outcome": "stopped"
+    },
+    {
+      "id": "ct_campaign",
+      "kind": "campaign",
+      "label": "Spec campaign",
+      "outcome": "could_not_stop",
+      "reason": "Pausing consults and campaigns isn't built yet, so this one keeps running."
+    },
+    {
+      "id": "spec-v2:active",
+      "kind": "campaign",
+      "label": "Spec campaign",
+      "outcome": "could_not_stop",
+      "reason": "Pausing consults and campaigns isn't built yet, so this one keeps running."
+    },
+    {
+      "id": "ct_consult",
+      "kind": "consult",
+      "label": "Athena consult",
+      "outcome": "could_not_stop",
+      "reason": "Pausing consults and campaigns isn't built yet, so this one keeps running."
+    },
+    {
+      "id": "sk_stopped",
+      "kind": "sidekick",
+      "label": "Sidekick research",
+      "outcome": "stopped"
+    },
+    {
+      "id": "bg_pause",
+      "kind": "worker",
+      "label": "Worker",
+      "outcome": "paused"
+    }
+  ]
+}

@@ -1,0 +1,672 @@
+//! An Alfonso's delegated work, with filters and the order in which it was launched.
+
+use std::collections::HashMap;
+
+use alfonso_core::model::{Agent, Work};
+use alfonso_core::panes::empty::Quiet;
+use alfonso_core::panes::work::{self, Chip, Filter, Form, Kind, KindCell, Phase, Shown, Tone};
+use rune::{
+    Align, Color, Cursor, El, Icon, Key, KeyEvent, Mods, ScrollFade, ScrollSpec, TextStyle, Tx,
+    col, el, row, text,
+};
+
+use super::{Drawn, detail_end, room};
+use crate::icons;
+use crate::palette::Palette;
+use crate::source::agent_reads::Page;
+use crate::state::{App, InWindow, WindowId};
+use crate::ui::scale::{RADIUS_CARD, S2, S6, S10, S12};
+use crate::ui::{REGULAR, SEMIBOLD, icon, label};
+use crate::views::{Component, Node};
+
+pub(crate) mod scenes;
+
+const GUTTER: f32 = 14.;
+const END: f32 = 14.;
+const STRIP_GAP: f32 = 12.;
+const ROW_X: f32 = 8.;
+const CARD_Y: f32 = 10.;
+const FADE: f32 = 18.;
+const CHIPS_H: f32 = 24.;
+const KIND_W: f32 = 16.;
+const STATE_W: f32 = 16.;
+const AGE_W: f32 = 30.;
+const MODEL_W: f32 = 170.;
+const INDENT: f32 = 18.;
+
+/// Each pane keeps its own filter and cursor, even while the strip hides the list.
+/// Each window keeps its own (in its `PaneViews`), with the display scale
+/// it last drew the list at.
+#[derive(Default)]
+pub struct State {
+    selections: HashMap<u64, Selection>,
+    scale: Option<f32>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Selection {
+    filter: Filter,
+    cursor: Option<usize>,
+}
+
+impl State {
+    pub(super) fn page_kind(&self, pane: u64) -> Option<&'static str> {
+        self.selection(pane).filter.wire()
+    }
+
+    fn selection(&self, pane: u64) -> Selection {
+        self.selections.get(&pane).copied().unwrap_or_default()
+    }
+
+    fn select(&mut self, pane: u64, filter: Filter) {
+        let selected = self.selections.entry(pane).or_default();
+        filter.select(&mut selected.filter, &mut selected.cursor);
+    }
+}
+
+pub(super) fn kind_icon(kind: Kind) -> &'static Icon {
+    match kind {
+        Kind::Mason => &icons::HAMMER,
+        Kind::Sidekick => &icons::SEARCH,
+        Kind::Athena => &work_icons::LANDMARK,
+        Kind::Campaign => &work_icons::MAP,
+    }
+}
+
+fn phase_icon(phase: Phase) -> &'static Icon {
+    match phase {
+        Phase::Running => &work_icons::CIRCLE_PLAY,
+        Phase::Done => &icons::CIRCLE_CHECK,
+        Phase::Delivered => &icons::INBOX,
+        Phase::Waiting => &icons::CLOCK,
+        Phase::OnOwner | Phase::WorkerWaiting => &work_icons::HOURGLASS,
+        Phase::Paused => &work_icons::CIRCLE_PAUSE,
+        Phase::Failed => &icons::CIRCLE_X,
+        Phase::Stopped => &work_icons::CIRCLE_SLASH,
+        Phase::Other => &work_icons::CIRCLE_ELLIPSIS,
+    }
+}
+
+fn colour(tone: Tone, p: &Palette) -> Color {
+    match tone {
+        Tone::Warning => p.warn,
+        Tone::Danger => p.danger,
+        Tone::Secondary => p.ink_2,
+        Tone::Muted => p.ink_3,
+    }
+}
+
+/// The pane's content for `agent`, in pane `pane`.
+pub fn pane(s: &InWindow, pane: u64, agent: &Agent) -> Option<Drawn> {
+    let Some(items) = work::available(s.agent_model(&agent.id).work(), !s.sample()) else {
+        s.window().panes.detail_end.clear(pane);
+        let why = s.data.details_notice(&agent.id);
+        return Some(super::notice(s, pane, Component::Work, &why));
+    };
+    let form = work::form(room(pane));
+    let selection = s.window().panes.work.selection(pane);
+    let rows = work::shown(items, selection.filter);
+    let p = &s.palette;
+    let bare = form == Form::Strip;
+    let body = if bare {
+        s.window().panes.detail_end.clear(pane);
+        row()
+            .key(format!("work-strip-{pane}"))
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .center_y()
+            .gap(STRIP_GAP)
+            .px(GUTTER)
+            .child(strip_title(s, pane))
+            .child(label(
+                work::strip_words(items, rows.len()),
+                12.5,
+                REGULAR,
+                p.ink_2,
+            ))
+    } else {
+        col()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .gap(S6)
+            .child(chips(s.id(), pane, items, selection.filter, p))
+            .child(list(s, pane, agent, &rows, selection, form))
+            .on_drawn_layout_tx(move |s: &mut App, _, tx| {
+                let scale = Some(tx.scale());
+                // A window that has just closed can still lay out its
+                // last frame; it keeps nothing.
+                let Some(window) = s.windows.live_mut(tx.window_key()) else {
+                    return;
+                };
+                if window.panes.work.scale == scale {
+                    tx.live_only();
+                } else {
+                    window.panes.work.scale = scale;
+                }
+            })
+    };
+    Some(Drawn {
+        recessed: false,
+        column: None,
+        body,
+        count: (!bare).then(|| work::header(items)),
+        bare,
+        // The chips sit below the title and stay put while the list scrolls.
+        trailing: None,
+    })
+}
+
+fn tabs_in(node: &Node, pane: u64) -> Option<&[Component]> {
+    match node {
+        Node::Pane { id, tabs, .. } if *id == pane => Some(tabs),
+        Node::Split { children, .. } => {
+            children.iter().find_map(|child| tabs_in(&child.node, pane))
+        }
+        Node::Group { root, .. } => tabs_in(root, pane),
+        _ => None,
+    }
+}
+
+/// A bare strip still needs the holder's title or tabs to let the person switch away.
+fn strip_title(s: &InWindow, pane: u64) -> El {
+    let p = &s.palette;
+    let component = Component::Work;
+    let Some(tabs) = tabs_in(&s.view().root, pane).filter(|tabs| tabs.contains(&component)) else {
+        return label(component.title().to_uppercase(), 10.5, SEMIBOLD, p.ink_3);
+    };
+    row()
+        .key(format!("tabs-{pane}"))
+        .role("tablist")
+        .label("What this pane shows")
+        .focus_group()
+        .gap(S12)
+        .center_y()
+        .children(tabs.iter().map(|&tab| {
+            let on = tab == component;
+            label(
+                tab.tab_title().to_uppercase(),
+                10.5,
+                SEMIBOLD,
+                if on { p.ink } else { p.ink_4 },
+            )
+            .key(format!("tab-{pane}-{}", tab.tab_title().to_lowercase()))
+            .role("tab")
+            .label(tab.tab_title())
+            .focusable(true)
+            .focus_selected(on)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.show_tab(tx.window_key(), pane, tab);
+            })
+        }))
+}
+
+fn chips(window: WindowId, pane: u64, items: &[Work], filter: Filter, p: &Palette) -> El {
+    let chip = |Chip {
+                    choice,
+                    kind,
+                    words,
+                    count,
+                    label: name,
+                }: Chip| {
+        let on = filter == choice;
+        let ink = if on { p.ink } else { p.ink_2 };
+        let button = row()
+            .key(format!("work-filter-{pane}-{}", words.to_lowercase()))
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .keyboard_focus_only()
+            .tab_index(-1)
+            .cursor(Cursor::Pointer)
+            .gap(5.)
+            .on_press(move |s: &mut App| {
+                s.windows.get_mut(window).panes.work.select(pane, choice);
+            })
+            .children(kind.map(|kind| icon(kind_icon(kind), 12., ink)))
+            .child(label(words, 11.5, REGULAR, ink))
+            .children(count.map(|count| label(count, 11.5, REGULAR, ink)));
+        crate::ui::filter_chip(button, on, p)
+    };
+    let row = row()
+        .gap(S6)
+        .h(CHIPS_H)
+        .children(work::chips(items).map(chip));
+    let key = format!("work-filters-{pane}");
+    let fade = edge_fade(&key, true);
+    el().w_full().h(CHIPS_H).px(GUTTER).child(
+        el().key(key)
+            .grow(1.)
+            .min_w(0.)
+            .h(CHIPS_H)
+            .scroll_x()
+            .scroll_fade(fade)
+            .child(row),
+    )
+}
+
+fn edge_fade(key: &str, horizontal: bool) -> ScrollFade {
+    let limit = if horizontal { FADE * 2. } else { FADE };
+    let reach = rune::memo::layout_size(key).map_or(limit, |[w, h]| {
+        limit.min((if horizontal { w } else { h }) / 2.)
+    });
+    ScrollFade::strength(reach).linear().full_at(0.5)
+}
+
+fn list(
+    s: &InWindow,
+    pane: u64,
+    agent: &Agent,
+    rows: &[Shown],
+    selection: Selection,
+    form: Form,
+) -> El {
+    let (name, agent) = (agent.name.as_str(), agent.id.as_str());
+    let p = &s.palette;
+    let scale = s.window().panes.work.scale.unwrap_or(1.);
+    let kind = selection.filter.wire();
+    let page = Page::Work(agent.to_owned(), kind);
+    let params = (!s.sample()).then(|| s.data.detail_page(&page)).flatten();
+    let older = s.data.older_work(agent, kind);
+    let more_coming = params.is_some() || older.is_some_and(|older| older.reading);
+    let failed = older.and_then(|older| older.failed.as_deref());
+    // The row the arrows reached shows its ring only while the pane holds
+    // the keyboard.
+    let ring = super::ringed(s, pane, selection.cursor);
+    let note = |words| {
+        el().px(ROW_X)
+            .py(CARD_Y)
+            .child(work_text(words, 12.5, p.ink_3, scale).wrap())
+    };
+    let key = format!("work-list-{pane}");
+    // An empty list's look stands in the scrolling viewport, inside the
+    // list's gutters and its padding at the end.
+    let room = super::empty_room(pane, &key, [2. * (GUTTER - ROW_X), END]);
+    let content = col()
+        .w_full()
+        .px(GUTTER - ROW_X)
+        .pb(END)
+        .children(
+            work::empty_words(selection.filter, rows.is_empty(), more_coming, name).map(|quiet| {
+                match quiet {
+                    Quiet::Empty(empty) => super::empty(p, &icons::HAMMER, &empty, room, |short| {
+                        note(short.to_owned())
+                    }),
+                    Quiet::Line(words) => note(words.to_owned()),
+                }
+            }),
+        )
+        .children(rows.iter().enumerate().map(|(at, item)| {
+            let card = work_row(
+                format!("work-{pane}-{at}"),
+                item,
+                ring == Some(at),
+                form,
+                (s.fleet_model().now, s.zone()),
+                p,
+                scale,
+            );
+            use alfonso_core::panes::work_side::{Opening, opening};
+            match opening(&item.work) {
+                Some(opening) => {
+                    let transcript = matches!(opening, Opening::Transcript(_));
+                    let (agent, item) = (agent.to_owned(), item.work.clone());
+                    card.focusable(transcript)
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
+                            if transcript {
+                                crate::ui::focus(tx, crate::holder::pane_key(pane));
+                            }
+                            crate::dialog::work::open_item(s, &agent, &item, tx);
+                        })
+                }
+                None => card,
+            }
+        }))
+        .children(failed.map(|reason| note(work::older_failed(reason))))
+        .child(detail_end::marker());
+    let fade = edge_fade(&key, false);
+    let viewport = col()
+        .key(key)
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+        .scroll_fade(fade)
+        .child(content);
+    detail_end::watch(s, pane, viewport, page, params, END)
+}
+
+/// Rounds line heights to device pixels before stacking rows.
+fn work_text(words: impl Into<String>, size: f32, colour: Color, scale: f32) -> El {
+    let leading = (1. + 5_f32.sqrt()) / 2.;
+    let height = (size * leading * scale - 0.5).ceil() / scale;
+    text(words.into())
+        .font(TextStyle::new(size, REGULAR).lh(height))
+        .color(colour)
+}
+
+fn kind_cell(kind: KindCell<'_>, p: &Palette, scale: f32) -> El {
+    match kind {
+        KindCell::Icon(kind) => row()
+            .w(KIND_W)
+            .center()
+            .child(icon(kind_icon(kind), 13., p.ink_2)),
+        KindCell::Words(words) => work_text(words, 10.5, p.ink_2, scale).nowrap(),
+    }
+}
+
+fn state_cell(phase: Phase, state: &str, p: &Palette) -> El {
+    row()
+        .w(STATE_W)
+        .center()
+        .role("img")
+        .label(state)
+        .help(state)
+        .child(icon(phase_icon(phase), 13., colour(phase.tone(), p)))
+}
+
+fn work_row(
+    key: String,
+    item: &Shown,
+    reached: bool,
+    form: Form,
+    (now, zone): (i64, alfonso_core::clock::Zone),
+    p: &Palette,
+    scale: f32,
+) -> El {
+    let words = work::line(&item.work, item.depth, form, now, zone);
+    let depth = item.depth as f32 * INDENT;
+    let line = row()
+        .w_full()
+        .min_w(0.)
+        .center_y()
+        .gap(S10)
+        .pl(depth)
+        .child(kind_cell(words.kind, p, scale))
+        .child(
+            work_text(words.title, 12.5, p.ink, scale)
+                .grow(1.)
+                .truncate(),
+        )
+        .children(words.detail.inline.map(|detail| {
+            work_text(detail, 11., p.ink_3, scale)
+                .w(MODEL_W)
+                .truncate()
+                .min_w(MODEL_W)
+        }))
+        .child(state_cell(words.phase, &words.state, p))
+        .child(
+            work_text(words.age, 11., colour(words.age_tone, p), scale)
+                .w(AGE_W)
+                .align(Align::End)
+                .nowrap(),
+        );
+    let card = col()
+        .key(key)
+        .w_full()
+        .px(ROW_X)
+        .py(S6)
+        .gap(S2)
+        .radius(RADIUS_CARD)
+        .border(
+            1.,
+            if reached {
+                p.picked_rule
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .border_layout()
+        .child(line)
+        .children(words.detail.below.map(|detail| {
+            work_text(detail, 11.5, p.ink_3, scale)
+                .pl(depth + KIND_W + 10.)
+                .wrap()
+        }));
+    if let Some(name) = words.open_label {
+        // Keep the spoken name even when the item cannot be opened here.
+        card.role("button")
+            .label(name)
+            .cursor(Cursor::Pointer)
+            .hover_fill(p.sheet_2)
+    } else {
+        card
+    }
+}
+
+/// Returns whether the pane took a key, including Return on a picked row
+/// that opens: a consult's or campaign's chart, or a worker's transcript.
+pub fn key(s: &mut App, pane: u64, agent: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Mods::default() {
+        return false;
+    }
+    let selection = s.windows.get(tx.window_key()).panes.work.selection(pane);
+    let items = s
+        .model
+        .work
+        .get(agent)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let by = match &ev.key {
+        Key::Enter => {
+            let Some(at) = selection.cursor else {
+                return false;
+            };
+            let rows = work::shown(items, selection.filter);
+            let Some(item) = rows.get(at).map(|row| row.work.clone()) else {
+                return false;
+            };
+            return crate::dialog::work::open_item(s, agent, &item, tx);
+        }
+        Key::Down | Key::Right => 1,
+        Key::Up | Key::Left => -1,
+        Key::Home => isize::MIN,
+        Key::End => isize::MAX,
+        Key::Text(letter) => match letter.as_str() {
+            "f" => {
+                let work = &mut s.windows.get_mut(tx.window_key()).panes.work;
+                work.select(pane, selection.filter.next());
+                return true;
+            }
+            "j" | "l" => 1,
+            "k" | "h" => -1,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let count = work::row_count(items, selection.filter);
+    if let Some(next) = work::step(selection.cursor, by, count) {
+        let work = &mut s.windows.get_mut(tx.window_key()).panes.work;
+        work.selections.entry(pane).or_default().cursor = Some(next);
+    }
+    true
+}
+
+// Lucide shapes not in the generated icon table.
+mod work_icons {
+    use rune::Icon;
+
+    pub static LANDMARK: Icon = Icon {
+        name: "landmark",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 18v-7" /> <path d="M11.119 2.205a2 2 0 0 1 1.762 0l7.84 3.846A.5.5 0 0 1 20.5 7h-17a.5.5 0 0 1-.22-.949z" /> <path d="M14 18v-7" /> <path d="M18 18v-7" /> <path d="M3 22h18" /> <path d="M6 18v-7" /></g>"#,
+    };
+
+    pub static MAP: Icon = Icon {
+        name: "map",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z" /> <path d="M15 5.764v15" /> <path d="M9 3.236v15" /></g>"#,
+    };
+
+    pub static CIRCLE_PLAY: Icon = Icon {
+        name: "circle-play",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z" /> <circle cx="12" cy="12" r="10" /></g>"#,
+    };
+
+    pub static HOURGLASS: Icon = Icon {
+        name: "hourglass",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22h14" /> <path d="M5 2h14" /> <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" /> <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" /></g>"#,
+    };
+
+    pub static CIRCLE_PAUSE: Icon = Icon {
+        name: "circle-pause",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <line x1="10" x2="10" y1="15" y2="9" /> <line x1="14" x2="14" y1="15" y2="9" /></g>"#,
+    };
+
+    pub static CIRCLE_SLASH: Icon = Icon {
+        name: "circle-slash",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <line x1="9" x2="15" y1="15" y2="9" /></g>"#,
+    };
+
+    pub static CIRCLE_ELLIPSIS: Icon = Icon {
+        name: "circle-ellipsis",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="M17 12h.01" /> <path d="M12 12h.01" /> <path d="M7 12h.01" /></g>"#,
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Runtime;
+
+    use super::*;
+    use crate::palette::Theme;
+    use crate::screen_tests::{click, labelled, rect_of, settle, top_of, window_of};
+
+    const FIRST: &str = "Comment review: pickup sketch";
+    const FIRST_MASON: &str = "cake photo file size report";
+    const FIRST_DETAIL: &str = "sonnet 4.x · Reading five files";
+
+    #[test]
+    fn work_cells_draw_their_phase_icon_and_tone() {
+        let p = Palette::of(&Theme::DEFAULT_LIGHT);
+        for (phase, name) in [
+            (Phase::Running, "circle-play"),
+            (Phase::Done, "circle-check"),
+            (Phase::Delivered, "inbox"),
+            (Phase::Waiting, "clock"),
+            (Phase::OnOwner, "hourglass"),
+            (Phase::WorkerWaiting, "hourglass"),
+            (Phase::Paused, "circle-pause"),
+            (Phase::Failed, "circle-x"),
+            (Phase::Stopped, "circle-slash"),
+            (Phase::Other, "circle-ellipsis"),
+        ] {
+            assert_eq!(phase_icon(phase).name, name);
+        }
+        assert_eq!(colour(Tone::Warning, &p), p.warn);
+        assert_eq!(colour(Tone::Danger, &p), p.danger);
+        assert_eq!(colour(Tone::Secondary, &p), p.ink_2);
+        assert_eq!(colour(Tone::Muted, &p), p.ink_3);
+    }
+
+    fn work_window(size: (f32, f32)) -> Runtime<App> {
+        let mut rt = window_of(size);
+        let agent = crate::rail::order(&rt.state.model, None)[0].id.clone();
+        rt.update(move |s, _| s.show_pane_alone(agent, Component::Work));
+        settle(&mut rt, 2);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<App>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rt.frame(0.);
+    }
+
+    #[test]
+    fn work_window_can_choose_a_filter_before_the_read_answers() {
+        let mut rt = work_window((520., 900.));
+        rt.update(|s, _| {
+            s.model.source = alfonso_core::model::Source::Live;
+            s.model.work.remove(&*s.windows.first().focus);
+        });
+        settle(&mut rt, 2);
+        let sheet = rect_of(&rt, "pane-2").unwrap();
+        click(&mut rt, sheet);
+        press(&mut rt, Key::Text("f".into()));
+        let chosen = rt.state.windows.first().panes.work.selection(2);
+        assert_eq!(chosen.filter, Filter::Only(Kind::Mason));
+        assert_eq!(chosen.cursor, None);
+    }
+
+    #[test]
+    fn work_window_filters_by_chip_and_key_and_restarts_the_cursor() {
+        let mut rt = work_window((520., 900.));
+        rt.update(|s, _| {
+            // Prefrontal names a kind with a capital, and the filters match
+            // that. The design sample writes its kinds in lowercase, so only
+            // the All filter shows its rows: give them Prefrontal's names.
+            for item in s.model.work.get_mut(&*s.windows.first().focus).unwrap() {
+                item.kind = match item.kind.as_str() {
+                    "mason" => "Mason".into(),
+                    "sidekick" => "Sidekick".into(),
+                    _ => continue,
+                };
+            }
+        });
+        settle(&mut rt, 2);
+        assert!(top_of(&rt, FIRST).is_some());
+        assert!(top_of(&rt, FIRST_MASON).is_some());
+        let masons = labelled(&rt, "Masons").unwrap();
+        click(&mut rt, masons);
+        assert!(top_of(&rt, FIRST).is_none());
+        assert!(top_of(&rt, FIRST_MASON).is_some());
+
+        press(&mut rt, Key::End);
+        assert_eq!(
+            rt.state.windows.first().panes.work.selection(2).cursor,
+            Some(3)
+        );
+        press(&mut rt, Key::Text("f".into()));
+        assert!(top_of(&rt, FIRST).is_some());
+        assert!(top_of(&rt, FIRST_MASON).is_none());
+        assert!(top_of(&rt, "1 running").is_some());
+        assert_eq!(
+            rt.state.windows.first().panes.work.selection(2).cursor,
+            None
+        );
+
+        press(&mut rt, Key::Up);
+        assert_eq!(
+            rt.state.windows.first().panes.work.selection(2).cursor,
+            Some(4)
+        );
+        press(&mut rt, Key::Home);
+        assert_eq!(
+            rt.state.windows.first().panes.work.selection(2).cursor,
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn work_window_draws_the_strip_card_and_full_list_from_measured_room() {
+        let short = work_window((760., 170.));
+        assert!(rect_of(&short, "pane-2").unwrap()[3] < 92.);
+        assert!(rect_of(&short, "work-strip-2").is_some());
+        assert!(top_of(&short, "1 running of 9").is_some());
+        assert!(rect_of(&short, "work-filters-2").is_none());
+        assert!(top_of(&short, FIRST).is_none());
+
+        for (size, full) in [((340., 420.), false), ((520., 900.), true)] {
+            let tall = work_window(size);
+            assert!(rect_of(&tall, "work-strip-2").is_none());
+            assert!(rect_of(&tall, "work-filters-2").is_some());
+            assert!(top_of(&tall, "1 running").is_some());
+            assert!(top_of(&tall, "sidekick").is_some());
+            assert!(top_of(&tall, FIRST).unwrap() < top_of(&tall, FIRST_MASON).unwrap());
+            assert_eq!(top_of(&tall, FIRST_DETAIL).is_some(), full);
+            let first = rect_of(&tall, "work-2-0").unwrap();
+            let second = rect_of(&tall, "work-2-1").unwrap();
+            assert_eq!(second[1] - first[1], if full { 55. } else { 34. });
+        }
+    }
+}

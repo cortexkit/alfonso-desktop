@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/account-deletion-vectors-v1/account.json",
+    "category": "jwt",
+    "sha256": "30fdb48bbcb91f52439990e7788865392b69bc58f11d2d3a1617a02ea3639d08",
+    "reason": "Tokens signed with the test keys of the account service's samples. No service accepts them."
+  },
+  {
+    "path": "fixtures/account-deletion-vectors-v1/catalog.json",
+    "category": "jwt",
+    "sha256": "e0c41bf32a861f3e3f88e9feafc61aa4e273f571915522e6685d606accdc5062",
+    "reason": "Tokens signed with the test keys of the account service's samples. No service accepts them."
+  }
+]

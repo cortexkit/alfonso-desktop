@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/connections-app-v1.13/README.md",
+    "category": "account-id",
+    "sha256": "4abc139c8aa4e1264ff19c17debc1f69c8b8986c6798766b9ce012d4acc0c538",
+    "reason": "Invented account names in Service Connections' samples."
+  },
+  {
+    "path": "fixtures/connections-app-v1.13/overview-two-addresses.json",
+    "category": "account-id",
+    "sha256": "ab17e3e4dc4614efea5988507266b96856404d2f0d9b241d81f15ae60ad35050",
+    "reason": "Invented account names in Service Connections' samples."
+  }
+]

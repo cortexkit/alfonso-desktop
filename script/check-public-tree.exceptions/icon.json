@@ -1,0 +1,8 @@
+[
+  {
+    "path": "assets/icon/macos/Assets.car",
+    "category": "host",
+    "sha256": "4a418cb00484c1b65fda7bd7c988de56c09b1d6f0700d8575a43a009aa9fdf14",
+    "reason": "Compiled pictures: the bytes only look like a site's name."
+  }
+]

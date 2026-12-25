@@ -1,0 +1,1258 @@
+//! The Alfonso details dialog, together with the reads its visible pages need.
+
+use alfonso_core::model::Agent;
+use alfonso_core::panes::details_dialog::computer::At;
+use alfonso_core::panes::details_dialog::elsewhere::Change;
+use alfonso_core::panes::details_dialog::remote_actions::Action::{AddFolder, Remove, RetireHold};
+use alfonso_core::panes::details_dialog::remote_actions::Review;
+use alfonso_core::panes::details_dialog::shown_source::ShownSource;
+use alfonso_core::panes::details_dialog::{self as rules, Page, Reading};
+use alfonso_core::wire::agent_details::{self as wire, Apply, Failure, Persona};
+use alfonso_core::wire::{outbox, projects};
+use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
+
+use super::{Dialog, Frame};
+use crate::source::agent_dialogs::details::{self as source, Answer, Call, Reply};
+use crate::state::{App, InWindow, Which, WindowId};
+
+pub(crate) mod archive;
+mod avatar;
+mod browse;
+mod computer;
+mod draw;
+mod elsewhere;
+mod folders;
+pub(crate) mod harness;
+mod hold;
+pub(in crate::dialog) mod own_bot;
+mod place;
+pub(crate) mod questions;
+pub(crate) mod remote;
+mod retire;
+pub(crate) mod scenes;
+#[cfg(test)]
+pub(in crate::dialog) mod tests;
+
+pub(crate) const RENAME: &str = "details-rename";
+pub(crate) const NAME: &str = "details-name";
+pub(crate) const SAVE: &str = "details-save-name";
+pub(crate) const PERSONA: &str = "details-persona";
+pub(crate) const SEARCH: &str = "details-persona-search";
+pub(crate) const RETIRE: &str = "details-retire";
+pub(crate) const PURPOSE_CHANGE: &str = "details-purpose";
+pub(crate) const PURPOSE_FIELD: &str = "details-purpose-field";
+pub(crate) const PURPOSE_SAVE: &str = "details-save-purpose";
+pub(crate) const REPORTS_OPEN: &str = "details-reports-open";
+/// The Made of row's Change…, which opens what the Alfonso is made of.
+pub(crate) const MADE_OF: &str = "details-made-of";
+#[cfg(test)]
+pub(crate) use browse::{
+    key_for_test as picker_key, open_for_test as open_picker, opener_ready, picker_in, press_add,
+    replace_registry, row_key_for_test as picker_row,
+};
+#[cfg(test)]
+pub(crate) use folders::{pick_in, press_remove, resolve_request};
+pub(crate) use hold::{HOLD, send_retire};
+#[cfg(test)]
+pub(crate) use retire::protection_failed;
+
+pub struct Opened {
+    opening: String,
+    // Entering a page starts its reads again. Replies for an earlier visit
+    // can't stand in for the answer to the new read.
+    phase: usize,
+    original: Agent,
+    subtitle: String,
+    page: Page,
+    edit: TextEdit,
+    pack: Reading<projects::PackRead>,
+    folders: rules::folders::Folders,
+    persona_choices: rules::ChoiceRead,
+    /// The persona change on its way, and the page visit it was sent from,
+    /// which its answer comes back with: an answer to an earlier change is
+    /// never taken for this one.
+    persona_write: Option<(Apply, Persona, usize)>,
+    /// Where the Alfonso was shown from when its purpose or persona editor
+    /// last opened. The edit, and a persona change it sent, belong to that
+    /// computer and binding alone: once the details show the Alfonso from
+    /// anywhere else, the editor goes back to the rows unsent and the
+    /// change's answer lands nowhere.
+    edit_for: Option<ShownSource>,
+    after_refresh: bool,
+    assistive_ready: bool,
+    avatar: avatar::State,
+    archive: Option<archive::Form>,
+    destinations: rules::harness::DestinationLists,
+    /// Prefrontal's list of where a move to another harness may go, read as
+    /// the dialog opens and on Read again.
+    targets: rules::harness::TargetsRead,
+    /// The harness a start from the choice is on its way to.
+    starting: Option<String>,
+    /// The harness a press here moved the Alfonso to, until the move's own
+    /// record arrives.
+    started: Option<String>,
+    /// What the last press on a move's Stop or Try again left.
+    presses: rules::harness::Presses,
+    /// A stop came too late, so the move is read once more.
+    status_due: bool,
+    /// The change of whom it reports to that Place's Change… sent, and how
+    /// the last one ended.
+    supervisor: alfonso_core::panes::heads::SupervisorChange,
+    /// The move to another computer this opening follows, and the presses
+    /// on its controls.
+    computer: rules::computer::Follow,
+    /// Only the move whose Details the person opened may show its message.
+    disclosed_move: Option<String>,
+    /// The binding the Alfonso was read through when this opening's reads
+    /// were last made. When it changes, the reads still on their way, whose
+    /// answers never land, are made again through the new one.
+    binding: Option<u64>,
+    /// How many times the opening was moved to another connection. A paired
+    /// action reviewed before a move no longer holds after it: its choices
+    /// not yet confirmed, its reads and its holds are dropped.
+    epoch: u64,
+    /// A read of the move to another harness is on its way.
+    status_reading: bool,
+    /// A hold on Retire for an Alfonso a paired computer holds: what it was
+    /// started on, which its finish must still find.
+    retire_hold: Option<crate::source::agent_dialogs::details::change::Pressed>,
+    /// What the first assistive activation on Retire was made on, for an
+    /// Alfonso a paired computer holds: the second one counts only while
+    /// the dialog still shows it.
+    assistive_review:
+        Option<alfonso_core::panes::details_dialog::remote_actions::Review<crate::state::WindowId>>,
+    /// The paired computer's catalog when the folder picker opened. It
+    /// records if folder sharing stopped, even briefly behind another
+    /// dialog. Restoring access must not revive the old picker.
+    browse_catalog: Option<alfonso_core::wire::conn::DetailsCatalog>,
+    /// The picker closed while the folders were loading. Return focus to
+    /// Add folder… when ready, unless the person has moved focus elsewhere.
+    refocus_add: bool,
+    /// The Questions row, and its editor while open.
+    questions: questions::Questions,
+}
+
+impl Opened {
+    fn new(s: &App, agent: &Agent) -> Self {
+        Self {
+            opening: outbox::new_id(),
+            phase: 0,
+            original: agent.clone(),
+            subtitle: draw::subtitle(s, agent),
+            page: Page::Rows,
+            edit: TextEdit::new(""),
+            pack: Reading::Queued,
+            folders: rules::folders::Folders::default(),
+            persona_choices: rules::ChoiceRead::default(),
+            persona_write: None,
+            edit_for: None,
+            after_refresh: false,
+            assistive_ready: false,
+            avatar: avatar::State::default(),
+            archive: None,
+            destinations: rules::harness::DestinationLists::default(),
+            targets: rules::harness::TargetsRead::default(),
+            starting: None,
+            started: None,
+            presses: rules::harness::Presses::default(),
+            status_due: false,
+            supervisor: Default::default(),
+            computer: Default::default(),
+            disclosed_move: None,
+            binding: None,
+            epoch: 0,
+            status_reading: false,
+            retire_hold: None,
+            assistive_review: None,
+            browse_catalog: None,
+            refocus_add: false,
+            questions: Default::default(),
+        }
+    }
+
+    fn agent(&self) -> &str {
+        &self.original.id
+    }
+
+    /// How history shows these details again: by their Alfonso alone, since
+    /// everything they show is read again when they reopen.
+    pub(super) fn reading(&self) -> alfonso_core::history::Shown {
+        alfonso_core::history::Shown::Details {
+            agent: self.original.id.clone(),
+        }
+    }
+
+    /// Whether one of the dialog's own forms is open: a page other than the
+    /// rows (Rename, the avatar picker, the personas, the harness to move
+    /// to, the purpose's change, Retire), the archive form, a folder
+    /// picked and waiting to be added, or the Questions row's editor.
+    pub(super) fn form_open(&self) -> bool {
+        !matches!(self.page, Page::Rows)
+            || self.archive.is_some()
+            || self.folders.picked().is_some()
+            || self.questions.editing()
+    }
+
+    fn retirement_sent(&self) -> bool {
+        matches!(&self.page, Page::Retire(retire) if retire.sent())
+    }
+
+    pub(super) fn left(&self, s: &App) -> bool {
+        !self.retirement_sent()
+            && !archive::keeps_open(s, self)
+            && !computer::keeps_open(self)
+            && !can_open(s, self.agent())
+    }
+
+    fn change_page(&mut self, page: Page) {
+        if matches!(self.page, Page::Avatar(_)) {
+            self.avatar.close_picker();
+        }
+        self.phase += 1;
+        self.page = page;
+        self.assistive_ready = false;
+        self.assistive_review = None;
+        self.archive = None;
+        self.retire_hold = None;
+        self.refocus_add = false;
+        self.browse_catalog = None;
+    }
+
+    /// Requeue cancelled reads. The poll starts only those the new computer
+    /// offers. A move started here still belongs to this computer. `paired`
+    /// says whether a paired computer holds the Alfonso now.
+    fn rebound(&mut self, paired: bool) {
+        self.epoch += 1;
+        // An activation armed for an Alfonso held on a paired computer
+        // doesn't carry over to another connection: two new ones are needed.
+        if self.assistive_review.take().is_some() {
+            self.assistive_ready = false;
+        }
+        harness::rebound(self);
+        self.computer.rebound();
+        // A choice of computer was made for the holder the Alfonso was read
+        // through; it closes rather than carry over to another.
+        if matches!(&self.page, Page::Computer(picker) if !picker.sending()) {
+            self.change_page(Page::Rows);
+        }
+        self.folders.forget_there();
+        self.folders.listing.requeue();
+        // The personas read through the old binding were that computer's
+        // list; the next one is read through the new binding.
+        self.persona_choices = rules::ChoiceRead::default();
+        if let Some(form) = &mut self.archive {
+            form.requeue();
+        }
+        if let Page::Retire(retire) = &mut self.page {
+            // What a paired holder said, or what this computer said about
+            // an Alfonso a paired computer now holds, is read again there.
+            if paired || retire.there() {
+                retire.reread();
+            }
+            retire.requeue();
+        }
+    }
+
+    /// The purpose or persona edit was opened for another computer or
+    /// binding than the one the Alfonso is shown from now: its editor goes
+    /// back to the rows unsent, and a persona change already sent lands
+    /// nowhere. Opening the editor again reads where the Alfonso is shown
+    /// from now. Returns whether anything changed.
+    fn settle_edit(&mut self, now: &ShownSource) -> bool {
+        if self.edit_for.as_ref().is_none_or(|was| was == now) {
+            return false;
+        }
+        if matches!(self.page, Page::Purpose(_) | Page::Persona(_)) {
+            self.change_page(Page::Rows);
+        }
+        self.persona_write = None;
+        self.edit_for = None;
+        true
+    }
+}
+
+/// The Alfonso whose details are open in the window `which`, whose move
+/// the window follows.
+pub(crate) fn shown_agent(s: &App, which: impl Which) -> Option<&str> {
+    opened(s, which).map(Opened::agent)
+}
+
+/// The Alfonsos whose details the window `which` holds open, shown or kept
+/// under another dialog. The poll reads each one's own chat's context too,
+/// for the Memory row: Magic Context's meta row for that chat says which
+/// memory pack it applies when the project records none.
+pub(crate) fn held_agents(s: &App, which: impl Which) -> Vec<&str> {
+    let window = s.windows.get(which);
+    window
+        .dialog
+        .as_ref()
+        .into_iter()
+        .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
+        .filter_map(|dialog| match dialog {
+            Dialog::Details(opened) => Some(opened.agent()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The computers the operations followed in the window `which` started
+/// on, when those are paired computers, shown or covered: a move, and the
+/// computer an Alfonso was retired from, whose cleanup is read there.
+pub(crate) fn followed_origins(
+    s: &App,
+    which: impl Which,
+) -> Vec<alfonso_core::panes::details_dialog::shown_source::ComputerLink> {
+    let window = s.windows.get(which);
+    window
+        .dialog
+        .as_ref()
+        .into_iter()
+        .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
+        .flat_map(|dialog| match dialog {
+            Dialog::Details(opened) => {
+                let retired = match &opened.page {
+                    Page::Retire(retire) => retire.origin(),
+                    _ => None,
+                };
+                opened
+                    .computer
+                    .origin()
+                    .into_iter()
+                    .chain(retired)
+                    .map(|origin| origin.link.clone())
+                    .collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// Whether the details of `id` can open: an Alfonso the app holds, on this
+/// computer or on another one it is paired with, or one whose archive is
+/// under way.
+pub(crate) fn can_open(s: &App, id: &str) -> bool {
+    archive::can_resume(s, id) || s.agent(id).is_some()
+}
+
+/// A local read binding can stand in for a missing paired link. It does
+/// not mean the Fonso named by `id` or its project folders are here.
+fn local_agent(s: &App, id: &str) -> bool {
+    s.agent(id).is_some() && matches!(s.data.shown_source(id), ShownSource::Local)
+}
+
+pub(crate) fn open(s: &mut App, id: &str, tx: &mut Tx) {
+    if let Some(agent) = s
+        .agent(id)
+        .or_else(|| s.data.archives.get(id).map(|entry| &entry.agent))
+        .filter(|_| can_open(s, id))
+    {
+        let mut opened = Opened::new(s, agent);
+        if archive::can_resume(s, id) {
+            opened.archive = Some(archive::Form::default());
+        }
+        s.open_dialog(tx.window_key(), Dialog::Details(Box::new(opened)));
+        if archive::can_resume(s, id) {
+            crate::source::archive::retry_file(s, id);
+        }
+        tx.instant();
+    }
+}
+
+fn opened(s: &App, which: impl Which) -> Option<&Opened> {
+    let Dialog::Details(opened) = s.windows.get(which).dialog.as_ref()? else {
+        return None;
+    };
+    Some(opened)
+}
+
+/// Opens the details of `id` again as going back or forward reaches them,
+/// which read everything they show again. Returns whether they opened: an
+/// Alfonso no longer held here has none.
+pub(crate) fn reopen(s: &mut App, id: &str, tx: &mut Tx) -> bool {
+    open(s, id, tx);
+    shown_agent(s, tx.window_key()) == Some(id)
+}
+
+fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
+    opened(s, which)?;
+    let Some(Dialog::Details(opened)) = s.windows.get_mut(which).dialog.as_mut() else {
+        unreachable!()
+    };
+    Some(opened)
+}
+
+/// Puts `text` in the field of the editor open in the window `which`, as
+/// typing it would, for a test.
+#[cfg(test)]
+pub(crate) fn type_for_test(s: &mut App, which: impl Which, text: &str) {
+    if let Some(opened) = opened_mut(s, which) {
+        opened.edit = TextEdit::new(text);
+    }
+}
+
+fn open_name(s: &mut App, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key()) else {
+        return;
+    };
+    let name = s
+        .agent(opened.agent())
+        .unwrap_or(&opened.original)
+        .name
+        .clone();
+    let opened = opened_mut(s, tx.window_key()).expect("the name row is open");
+    opened.edit = TextEdit::new(name);
+    opened.edit.anchor = 0;
+    opened.edit.focus = opened.edit.text.len();
+    opened.change_page(Page::Rename(rules::Rename::default()));
+    crate::ui::focus_when_shown(tx, NAME);
+    tx.instant();
+}
+
+/// What a purpose or persona control was drawn for: the dialog as the
+/// person saw it, and the words or the persona's id a press on it would
+/// send. For an Alfonso a paired computer holds, a press goes ahead only
+/// while both are still what the dialog shows.
+#[derive(Clone)]
+pub(super) struct Drawn {
+    review: Review<WindowId>,
+    choice: String,
+}
+
+/// The dialog in `which` as drawn now, with the `choice` its control shows.
+pub(super) fn drawn(s: &App, which: WindowId, choice: &str) -> Option<Drawn> {
+    remote::review(s, which).map(|review| Drawn {
+        review,
+        choice: choice.to_owned(),
+    })
+}
+
+/// Whether a press on the Purpose or Persona row's Change…, drawn as
+/// `drawn`, may open its editor: always for an Alfonso this computer holds,
+/// as before; for one a paired computer holds, only while the dialog, its
+/// holder and its binding are what was drawn; never while the computer
+/// that holds it can't be named.
+fn opens_as_drawn(s: &App, opened: &Opened, drawn: Option<&Drawn>) -> bool {
+    match s.data.shown_source(opened.agent()) {
+        ShownSource::Local => true,
+        ShownSource::Paired(_) => {
+            let which = drawn.map(|drawn| drawn.review.window);
+            let lapse = drawn.map(|drawn| {
+                drawn
+                    .review
+                    .lapse(which.and_then(|which| remote::review(s, which)).as_ref())
+            });
+            match lapse {
+                Some(None) => true,
+                lapse => {
+                    alfonso_core::log_line!("details: the editor didn't open: {lapse:?}");
+                    false
+                }
+            }
+        }
+        ShownSource::Unavailable(_) => false,
+    }
+}
+
+/// Whether the press `tx` is handling on `control` (the purpose editor's
+/// Save, or a persona change) may send `operation`, made from `choice`, the
+/// words or the persona's id the editor shows now. The editor must have
+/// been opened for where the Alfonso is shown from now. For an Alfonso this
+/// computer holds, the input gate then decides, as it always has. For one a
+/// paired computer holds, the press must still find the dialog, its holder,
+/// that holder's link and offers, and `choice` as drawn, and the gate then
+/// spends it on `operation` named for that computer, as Reports to's change
+/// is. While the computer that holds it can't be named, nothing is sent.
+#[allow(clippy::too_many_arguments)]
+fn edit_allowed(
+    s: &mut App,
+    which: WindowId,
+    control: &'static str,
+    drawn: Option<&Drawn>,
+    change: Change,
+    choice: &str,
+    operation: alfonso_core::gate::Operation,
+    tx: &mut Tx,
+) -> bool {
+    let Some(opened) = opened(s, which) else {
+        return false;
+    };
+    let source = s.data.shown_source(opened.agent());
+    if opened.edit_for.as_ref() != Some(&source) {
+        alfonso_core::log_line!("details: the press on {control} did nothing: opened elsewhere");
+        return false;
+    }
+    match source {
+        ShownSource::Local => s.allows(control, &operation, tx),
+        ShownSource::Paired(_) => {
+            let Some(drawn) = drawn.filter(|drawn| drawn.choice == choice) else {
+                alfonso_core::log_line!(
+                    "details: the press on {control} did nothing: drawn for another choice"
+                );
+                return false;
+            };
+            let Some(action) = elsewhere::edit_action(change) else {
+                return false;
+            };
+            let press = s.press_kind(control, tx);
+            remote::press(
+                s,
+                which,
+                control,
+                &drawn.review,
+                action,
+                None,
+                move |s, opened| Some(elsewhere::control(s, opened, change)),
+                operation,
+                press,
+            )
+            .is_some()
+        }
+        ShownSource::Unavailable(_) => false,
+    }
+}
+
+fn open_persona(s: &mut App, drawn: Option<&Drawn>, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key()).filter(|opened| {
+        opened.persona_write.is_none()
+            && elsewhere::can_press(s, opened, Change::Persona)
+            && opens_as_drawn(s, opened, drawn)
+    }) else {
+        return;
+    };
+    let source = s.data.shown_source(opened.agent());
+    let opened = opened_mut(s, tx.window_key()).expect("the persona row is open");
+    opened.edit = TextEdit::new("");
+    let browser = opened.persona_choices.enter();
+    opened.change_page(Page::Persona(browser));
+    opened.edit_for = Some(source);
+    crate::ui::focus_when_shown(tx, SEARCH);
+    tx.instant();
+}
+
+/// Opens what the Alfonso is made of over its details, which have the
+/// keyboard back on Change… when it closes.
+fn open_made_of(s: &mut App, tx: &mut Tx) {
+    let Some(agent) = opened(s, tx.window_key())
+        .filter(|opened| elsewhere::can_press(s, opened, Change::MadeOf))
+        .map(|opened| opened.agent().to_owned())
+    else {
+        return;
+    };
+    crate::dialog::persona_config::open(s, &agent, MADE_OF, tx);
+}
+
+/// The Memory row's words for `agent`, from the details the window holds
+/// open for it, shown or under the page that covers them, with the memory
+/// pack's name and version; `None` while the window holds no details for it.
+pub(crate) fn memory_of(s: &InWindow, agent: &str) -> Option<(rules::Memory, Option<String>)> {
+    let window = s.windows.get(s.id());
+    let held = window
+        .dialog
+        .as_ref()
+        .into_iter()
+        .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
+        .find_map(|dialog| match dialog {
+            Dialog::Details(opened) if opened.agent() == agent => Some(opened),
+            _ => None,
+        })?;
+    Some(draw::memory_words(s, held))
+}
+
+fn open_retire(s: &mut App, tx: &mut Tx) {
+    if !opened(s, tx.window_key())
+        .is_some_and(|opened| retire::row_control(s, opened).button() == Some(true))
+    {
+        return;
+    }
+    if let Some(opened) = opened_mut(s, tx.window_key()) {
+        opened.change_page(Page::Retire(rules::Retirement::default()));
+        crate::ui::focus_when_shown(tx, super::SURFACE);
+        tx.instant();
+    }
+}
+
+/// What the Alfonso is in charge of, as Prefrontal last said.
+fn purpose<'a>(s: &'a App, agent: &str) -> Option<&'a str> {
+    s.data.details.by_agent.get(agent)?.purpose.as_deref()
+}
+
+/// The Alfonso it reports to, when it was hired under one.
+fn supervisor<'a>(s: &'a App, agent: &str) -> Option<&'a str> {
+    s.data.details.by_agent.get(agent)?.supervisor.as_deref()
+}
+
+/// Whether it heads its workspace, by Prefrontal's fleet row.
+fn workspace_head(s: &App, agent: &str) -> bool {
+    s.data
+        .residences
+        .rows
+        .get(agent)
+        .and_then(|row| row.seat.as_deref())
+        == Some("workspace_head")
+}
+
+fn open_purpose(s: &mut App, drawn: Option<&Drawn>, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key()) else {
+        return;
+    };
+    if !elsewhere::can_press(s, opened, Change::Purpose) || !opens_as_drawn(s, opened, drawn) {
+        return;
+    }
+    let source = s.data.shown_source(opened.agent());
+    let words = purpose(s, opened.agent()).unwrap_or_default().to_owned();
+    let opened = opened_mut(s, tx.window_key()).expect("the purpose row is open");
+    opened.edit = TextEdit::new(words);
+    opened.edit.anchor = opened.edit.text.len();
+    opened.edit.focus = opened.edit.text.len();
+    opened.change_page(Page::Purpose(rules::Purpose::default()));
+    opened.edit_for = Some(source);
+    crate::ui::focus_when_shown(tx, PURPOSE_FIELD);
+    tx.instant();
+}
+
+/// One press on Save, drawn as `drawn`, sends the purpose change, once, to
+/// where the Alfonso is shown from.
+fn save_purpose(s: &mut App, drawn: Option<&Drawn>, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    let Some(opened) = opened(s, which) else {
+        return;
+    };
+    let Page::Purpose(change) = &opened.page else {
+        return;
+    };
+    let hire = supervisor(s, opened.agent()).is_some();
+    let Ok((operation, request)) = change.request(opened.agent(), &opened.edit.text, hire) else {
+        return;
+    };
+    let text = opened.edit.text.clone();
+    if !edit_allowed(
+        s,
+        which,
+        PURPOSE_SAVE,
+        drawn,
+        Change::Purpose,
+        &text,
+        operation,
+        tx,
+    ) {
+        return;
+    }
+    let opened = opened_mut(s, tx.window_key()).expect("the purpose row is open");
+    let Page::Purpose(change) = &mut opened.page else {
+        unreachable!()
+    };
+    change.start(&opened.edit.text, request.clone());
+    send(s, Call::Agent(request), tx);
+}
+
+/// Open on the Reports to row shows the head's page.
+fn open_supervisor(s: &mut App, tx: &mut Tx) {
+    let Some(head) = opened(s, tx.window_key())
+        .and_then(|opened| supervisor(s, opened.agent()))
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    if s.agent(&head).is_none() {
+        return;
+    }
+    s.close_dialog(tx.window_key());
+    s.show_alfonso(&head, tx);
+}
+
+pub(crate) fn open_agent_retirement(s: &mut App, id: &str, tx: &mut Tx) {
+    let Some(agent) = s.agent(id) else { return };
+    let opened = Opened::new(s, agent);
+    s.open_dialog(tx.window_key(), Dialog::Details(Box::new(opened)));
+    open_retire(s, tx);
+}
+
+fn back(s: &mut App, tx: &mut Tx) -> bool {
+    if opened(s, tx.window_key()).is_some_and(|opened| opened.archive.is_some()) {
+        return archive::back(s, tx);
+    }
+    if opened(s, tx.window_key()).is_some_and(|opened| browse::picker(opened).is_some()) {
+        return browse::close(s, tx);
+    }
+    let focus = match opened(s, tx.window_key()).map(|opened| &opened.page) {
+        Some(Page::Rename(_)) => RENAME,
+        Some(Page::Avatar(_)) => avatar::CHANGE,
+        Some(Page::Persona(_)) => PERSONA,
+        Some(Page::Harness(_)) => harness::MOVE,
+        Some(Page::Computer(_)) => computer::MOVE,
+        Some(Page::Purpose(_)) => PURPOSE_CHANGE,
+        Some(Page::Retire(retire)) if !retire.sent() => RETIRE,
+        _ => return false,
+    };
+    s.cancel_stop_everything(tx.window_key());
+    if let Some(opened) = opened_mut(s, tx.window_key()) {
+        opened.change_page(Page::Rows);
+    }
+    crate::ui::focus_when_shown(tx, focus);
+    tx.instant();
+    true
+}
+
+pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // The folder picker takes typed letters too, capitals included.
+    if opened(s, tx.window_key()).is_some_and(|opened| browse::picker(opened).is_some())
+        && ev.key != Key::Escape
+    {
+        return super::folder_browser::key::<browse::InDetails>(s, ev, tx);
+    }
+    if ev.mods != Mods::default() {
+        return false;
+    }
+    if ev.key == Key::Escape {
+        let window = s.windows.id_of(tx.window_key());
+        return folders::cancel(s, tx) || back(s, tx) || questions::cancel(s, window, tx);
+    }
+    if opened(s, tx.window_key()).is_some_and(|opened| matches!(opened.page, Page::Avatar(_))) {
+        return avatar::key(s, ev, tx);
+    }
+    if opened(s, tx.window_key()).is_some_and(|opened| matches!(opened.page, Page::Harness(_))) {
+        return harness::key(s, ev, tx);
+    }
+    if opened(s, tx.window_key()).is_some_and(|opened| matches!(opened.page, Page::Computer(_))) {
+        return computer::key(s, ev, tx);
+    }
+    if !opened(s, tx.window_key())
+        .is_some_and(|opened| opened.archive.is_none() && matches!(opened.page, Page::Rows))
+    {
+        return false;
+    }
+    // The Questions editor's box and slider keep their own arrow keys.
+    if questions::holds_keys(tx.focused()) {
+        return false;
+    }
+    let held = opened(s, tx.window_key()).unwrap();
+    let shows = |change| elsewhere::has_button(s, held, change);
+    let mut rows = Vec::new();
+    if elsewhere::setup_target(s, s.windows.id_of(tx.window_key())).is_some() {
+        rows.push(elsewhere::SETUP.to_owned());
+    }
+    rows.push(RENAME.to_owned());
+    if avatar::can_change(s, held) {
+        rows.push(avatar::CHANGE.into());
+    }
+    if shows(Change::Purpose) {
+        rows.push(PURPOSE_CHANGE.into());
+    }
+    if questions::has_change(s, held) {
+        rows.push(questions::CHANGE.into());
+    }
+    if supervisor(s, held.agent()).is_some_and(|head| s.agent(head).is_some()) {
+        rows.push(REPORTS_OPEN.into());
+    }
+    rows.extend(place::keys(s, held));
+    if shows(Change::Persona) {
+        rows.push(PERSONA.into());
+    }
+    if shows(Change::MadeOf) {
+        rows.push(MADE_OF.into());
+    }
+    let agent = s.agent(held.agent()).unwrap_or(&held.original);
+    rows.extend(harness::control(s, held, agent).map(str::to_owned));
+    if held.computer.refusal_message().is_some() {
+        rows.push(computer::REFUSAL.into());
+    }
+    rows.extend(computer::control(s, held, agent).map(str::to_owned));
+    if elsewhere::folders(s, held).is_none() {
+        rows.extend(folders::keys(s, held));
+    }
+    if own_bot::button(s, held).is_some() {
+        rows.push(own_bot::BUTTON.into());
+    }
+    if archive::row_control(s, held).button().is_some() {
+        rows.push(archive::ROW.into());
+    }
+    if retire::row_control(s, held).button().is_some() {
+        rows.push(RETIRE.into());
+    }
+    let at = rows
+        .iter()
+        .position(|key| Some(key.as_str()) == tx.focused());
+    let next = match ev.key {
+        Key::Up => at.map_or(rows.len() - 1, |at| at.saturating_sub(1)),
+        Key::Down => at.map_or(0, |at| (at + 1).min(rows.len() - 1)),
+        _ => return false,
+    };
+    tx.scroll_into_view_in("dialog-content", &rows[next]);
+    crate::ui::focus_when_shown(tx, &rows[next]);
+    true
+}
+
+fn rename(s: &mut App, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key()) else {
+        return;
+    };
+    let Page::Rename(rename) = &opened.page else {
+        return;
+    };
+    let Some((op, req)) = rename.request(opened.agent(), &opened.edit.text, outbox::new_id) else {
+        return;
+    };
+    if !s.allows(SAVE, &op, tx) {
+        return;
+    }
+    let opened = opened_mut(s, tx.window_key()).expect("the rename is open");
+    let Page::Rename(rename) = &mut opened.page else {
+        unreachable!()
+    };
+    rename.start(&opened.edit.text, req.clone());
+    send(s, Call::Agent(req), tx);
+}
+
+/// One press on a persona change, drawn as `drawn`, sends it, once, to
+/// where the Alfonso is shown from.
+fn change_persona(s: &mut App, apply: Apply, drawn: Option<&Drawn>, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    let Some(opened) = opened(s, which) else {
+        return;
+    };
+    let Page::Persona(browser) = &opened.page else {
+        return;
+    };
+    let Some((op, req, to)) = browser.request(opened.agent(), apply) else {
+        return;
+    };
+    let control = draw::apply_key(apply);
+    if !edit_allowed(s, which, control, drawn, Change::Persona, &to.id, op, tx) {
+        return;
+    }
+    let opened = opened_mut(s, which).expect("the persona browser is open");
+    let Page::Persona(browser) = &mut opened.page else {
+        unreachable!()
+    };
+    browser.start(apply);
+    opened.persona_write = Some((apply, to, opened.phase));
+    send(s, Call::Agent(req), tx);
+}
+
+fn send(s: &mut App, call: Call, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key()) else {
+        return;
+    };
+    let (agent, opening, phase) = (
+        opened.agent().to_owned(),
+        opened.opening.clone(),
+        opened.phase,
+    );
+    source::send(s, tx.window_key(), &agent, call, opening, phase);
+    if !s.data.agent_dialogs.replies.is_empty() {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    tx.instant();
+}
+
+/// The operation a press authorises, naming the computer the change goes to
+/// when the Alfonso lives on another one, as every change sent over the
+/// pairing names it; unchanged for an Alfonso on this computer.
+fn bound(
+    s: &App,
+    agent: &str,
+    operation: alfonso_core::gate::Operation,
+) -> alfonso_core::gate::Operation {
+    s.data.write_place(agent).operation(None, operation)
+}
+
+pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let typed = questions::settle_typing(s, s.windows.id_of(tx.window_key()));
+    let pictures_changed = avatar::poll(s, tx.window_key()) || typed;
+    let archive_changed = archive::poll(s, tx.window_key());
+    // A scene has no link and holds the state it was given; see
+    // `source::send` for what a look-only window with a link may do.
+    if s.windows.get(tx.window_key()).gate.looks_only() && !source::connected(s) {
+        return pictures_changed || archive_changed;
+    }
+    let moves_changed = crate::source::agent_dialogs::switch::poll(s);
+    let archive_changed = archive_changed || moves_changed;
+    let now = crate::gate::now(s);
+    let observed = computer::observe(s, tx, now);
+    // A folder picker whose holder, link, binding or permission no longer
+    // holds ends here, shown or covered by another dialog, before anything
+    // below could read for it.
+    let settled = browse::settle(s, s.windows.id_of(tx.window_key()));
+    let Some(held) = opened(s, tx.window_key()) else {
+        return archive_changed || observed || settled;
+    };
+    let binding = s.data.binding_number(held.agent());
+    let rebound = held.binding != binding;
+    if rebound {
+        let paired = retire::paired(s, held);
+        let opened = opened_mut(s, tx.window_key()).expect("the dialog being polled");
+        if opened.binding.is_some() {
+            opened.rebound(paired);
+        }
+        opened.binding = binding;
+    }
+    // An edit opened for where the Alfonso was shown from before goes back
+    // to the rows once it is shown from anywhere else.
+    let held = opened(s, tx.window_key()).expect("the dialog being polled");
+    let source = s.data.shown_source(held.agent());
+    let edit_left = opened_mut(s, tx.window_key())
+        .expect("the dialog being polled")
+        .settle_edit(&source);
+    let rebound = rebound || settled || edit_left;
+    let held = opened(s, tx.window_key()).expect("the dialog being polled");
+    // For an Alfonso on another computer, this computer's folders would be
+    // its own, not the Alfonso's: they aren't read. A move's reads go where
+    // each read's purpose says, and what its computer answers waits for
+    // that computer's link.
+    let waiting = s.data.waiting_to_write(held.agent());
+    let holder_paired = matches!(source, ShownSource::Paired(_));
+    // The personas an Alfonso may take are read where the details show it
+    // from: this computer for one it holds, its paired holder while that
+    // computer offers them and their change, and nowhere while the computer
+    // that holds it can't be named, so this computer's list never stands in.
+    let choices_readable = match &source {
+        ShownSource::Local => true,
+        ShownSource::Paired(_) => elsewhere::can_press(s, held, Change::Persona),
+        ShownSource::Unavailable(_) => false,
+    };
+    let pack_due = held.original.project_id.is_some() && held.pack == Reading::Queued;
+    let folders_due = matches!(source, ShownSource::Local)
+        && held.original.project_id.is_some()
+        && held.folders.listing == Reading::Queued;
+    // An Alfonso a paired computer holds has its folders read from there.
+    let folders_there = folders::reads_due_there(s, held);
+    let choices_due = choices_readable && held.persona_choices.due();
+    let archive_due = archive::reads_due(s, held);
+    let harness_due = !waiting && harness::reads_due(held);
+    let computer_due = computer::reads_due(held);
+    // What a move read must show to settle a start, stop or try whose
+    // answer was lost, asked now that the attempt has ended.
+    let proofs = computer::proofs(s, held);
+    // The Retire page reads this computer for an Alfonso here, and for one
+    // a paired computer holds, that computer before the retirement and the
+    // computer it was retired from after.
+    let retire_plan = retire::plan(s, held);
+    let browse_due = browse::reads_due(s, held);
+    let page_due = archive_due
+        || harness_due
+        || computer_due
+        || browse_due
+        || match (&held.page, &retire_plan) {
+            (Page::Retire(retiring), Some(plan)) => retire::due(plan, retiring, now),
+            _ => false,
+        };
+    if !(pack_due || folders_due || folders_there.any() || choices_due || page_due) {
+        return pictures_changed || archive_changed || rebound || observed;
+    }
+    let opened = opened_mut(s, tx.window_key()).expect("the dialog requesting a read");
+    let mut calls = Vec::new();
+    let phase = opened.phase;
+    if let Some(project) = &opened.original.project_id
+        && opened.pack.start()
+    {
+        calls.push((Call::Pack(projects::get_pack(project)), phase));
+    }
+    if folders_due && opened.folders.listing.start() {
+        calls.push((Call::Folders(projects::enumerate()), phase));
+    }
+    folders::begin_reads_there(opened, folders_there, &mut calls, phase);
+    if browse_due {
+        browse::begin_reads(opened, &mut calls, phase);
+    }
+    if !waiting {
+        harness::begin_reads(opened, &mut calls);
+    }
+    computer::begin_reads(opened, holder_paired, proofs, &mut calls, now);
+    let id = opened.original.id.as_str();
+    if choices_readable
+        && opened
+            .persona_choices
+            .start(matches!(opened.page, Page::Persona(_)))
+    {
+        calls.push((Call::Refresh(wire::persona_choices(id)), phase));
+    }
+    if archive_due && let Some(form) = &mut opened.archive {
+        form.begin_reads(&mut calls, id, holder_paired, phase);
+    }
+    if let Some(plan) = &retire_plan {
+        retire::begin_reads(opened, plan, &mut calls, now);
+    }
+    let (agent, opening) = (opened.original.id.clone(), opened.opening.clone());
+    for (call, phase) in calls {
+        source::send(s, tx.window_key(), &agent, call, opening.clone(), phase);
+    }
+    // Sending a read can establish a binding that was undecided above.
+    let binding = s.data.binding_number(&agent);
+    if let Some(opened) = opened_mut(s, tx.window_key()) {
+        opened.binding = binding;
+    }
+    if !s.data.agent_dialogs.replies.is_empty() {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    true
+}
+
+/// Whether `dialog` is the details dialog that opened as `opening`, which
+/// its replies go back to.
+pub(super) fn sent(dialog: &Dialog, opening: &str) -> bool {
+    matches!(dialog, Dialog::Details(opened) if opened.opening == opening)
+}
+
+/// A reply to what the dialog in the window `which` read or sent.
+pub(super) fn answered(s: &mut App, which: WindowId, reply: Reply, tx: &mut Tx) -> bool {
+    if matches!(&reply.answer, Answer::FolderWritten(Ok(_))) {
+        // The Projects place may still hold the list from before the change.
+        crate::shown::Shown::quiet(&mut s.data.projects).refresh_due = true;
+    }
+    if !opened(s, which).is_some_and(|opened| opened.opening == reply.opening) {
+        return false;
+    }
+    let now = crate::gate::now(s);
+    let cannot_ask = match &reply.answer {
+        Answer::Supervisor(_, Err(failure))
+        | Answer::Renamed(_, Err(failure))
+        | Answer::AvatarChanged(_, Err(failure)) => failure.cannot_ask(),
+        Answer::FolderWritten(Err(failure)) => failure.cannot_ask(),
+        Answer::ComputerMoved(Err(failure)) | Answer::ComputerStopped(Err(failure)) => {
+            failure.cannot_ask()
+        }
+        _ => false,
+    };
+    let prompt = s.data.operator_prompt_after_refusal(cannot_ask).cloned();
+    if cannot_ask {
+        s.wake_for_poll();
+    }
+    let opened = opened_mut(s, which).expect("the dialog taking its reply");
+    let answer = reply.answer;
+    match answer {
+        Answer::Pack(result) => {
+            opened.pack.finish(result);
+            return true;
+        }
+        Answer::Folders(result) => {
+            opened.folders.listing.finish(result);
+            return true;
+        }
+        Answer::FolderWritten(result) => {
+            let added = result.is_ok() && opened.folders.picked().is_some();
+            opened.folders.finish_change(result);
+            if opened.phase == reply.phase && added && tx.focused() == Some(folders::ADD) {
+                crate::ui::focus_when_shown(tx, folders::PICK);
+            }
+            return true;
+        }
+        // What a paired holder lists and resolves belongs to the Folders
+        // row, whichever page shows when it answers.
+        Answer::FoldersThere(at, proofs, result) => {
+            let landed = folders::listed_there(s, which, at, proofs, result);
+            if landed {
+                browse::refocus(s, which, tx);
+            }
+            return landed;
+        }
+        Answer::Resolved(request, result) => {
+            return folders::resolved(opened, request, result);
+        }
+        // The folder picker's reads belong to the page visit that sent
+        // them, which it checks itself.
+        Answer::Browsed(request, browsed) => {
+            return browse::browsed(s, which, reply.phase, request, browsed, tx);
+        }
+        Answer::Applied(result) => return applied(s, which, reply.phase, result, tx),
+        Answer::Refreshed(result) => {
+            if let Page::Persona(browser) = &mut opened.page {
+                browser.finish_read(result.clone(), &opened.edit.text);
+            }
+            opened.persona_choices.finish(result);
+            return true;
+        }
+        Answer::Models(harness, result) => return harness::listed(opened, &harness, result),
+        // Where a move may go belongs to the opening, whichever page shows.
+        Answer::Targets(result) => return harness::targets_read(s, which, result),
+        // A move's start, stop and status belong to the move, whichever
+        // page the dialog shows when they answer.
+        Answer::Moved(result) => return harness::moved(s, which, result, tx),
+        Answer::Stopped(result) => return harness::stopped(s, which, result),
+        Answer::Status(result) => {
+            opened.status_reading = false;
+            return harness::status(s, which, result);
+        }
+        // So do a move to another computer's, and its list of computers.
+        Answer::ComputerMoved(result) => return computer::moved(s, which, result, prompt, tx),
+        Answer::ComputerStopped(result) => {
+            opened.computer.stopped(result);
+            return true;
+        }
+        Answer::MoveRead(at, proof, answer) => {
+            return computer::read(s, which, at, proof, *answer, tx);
+        }
+        Answer::ComputerStatus(result) => return opened.computer.read(result),
+        Answer::ComputerMoves(result) => {
+            let agent = opened.agent().to_owned();
+            return opened.computer.found(&agent, result);
+        }
+        Answer::ComputerTargets(result) => return computer::listed(opened, result, tx),
+        // A move a press here asked of a paired computer belongs to the
+        // opening it was pressed in, whichever page it shows now. Every
+        // change's conflict key was settled by its own outcome already.
+        // A retirement's belongs to the page it was pressed on.
+        Answer::Changed(changed) if changed.action == RetireHold => {
+            return retire::finished(s, which, *changed, now, tx);
+        }
+        // A removal from the Folders row belongs to that row.
+        Answer::Changed(changed) if changed.action == Remove => {
+            return folders::changed_there(s, which, *changed);
+        }
+        // So does an addition from its folder picker, which the picker
+        // follows while it is open.
+        Answer::Changed(changed) if changed.action == AddFolder => {
+            return browse::changed(s, which, *changed, tx);
+        }
+        Answer::Changed(changed) => return computer::changed(s, which, *changed, tx),
+        // An attempt of the Questions row's change belongs to that row,
+        // whichever page shows when it answers.
+        Answer::Questions(saved) => return questions::answered(s, which, *saved, tx),
+        // The change of whom it reports to belongs to the Alfonso, whichever
+        // page shows when Prefrontal answers. The fleet row, which the tree
+        // is drawn from, says what changed once Prefrontal has it.
+        Answer::Supervisor(request, result) => {
+            if opened
+                .supervisor
+                .finish_with_prompt(&request, result, prompt.as_ref())
+                && tx.focused().is_none()
+            {
+                crate::ui::focus_when_shown(tx, place::CHANGE);
+            }
+            return true;
+        }
+        _ => {}
+    }
+    if opened.phase != reply.phase {
+        return false;
+    }
+    match (&mut opened.page, answer) {
+        (_, Answer::Work(result)) if opened.archive.is_some() => {
+            let form = opened.archive.as_mut().unwrap();
+            if form.work == Reading::InFlight {
+                form.work.finish(result);
+            }
+        }
+        (_, Answer::ArchiveList(result)) if opened.archive.is_some() => {
+            opened.archive.as_mut().unwrap().finish_protection(result);
+        }
+        (_, Answer::ArchiveTargets(result)) if opened.archive.is_some() => {
+            let agent = opened.original.id.clone();
+            opened
+                .archive
+                .as_mut()
+                .unwrap()
+                .finish_holder(&agent, result);
+        }
+        (Page::Rename(rename), Answer::Renamed(req, result)) => {
+            if rename.finish(&req, result) == Some(true) {
+                opened.change_page(Page::Rows);
+                crate::ui::focus_when_shown(tx, RENAME);
+            }
+        }
+        (Page::Purpose(change), Answer::Purpose(req, result)) => {
+            if let Some(stored) = change.finish(&req, result) {
+                opened.change_page(Page::Rows);
+                let id = opened.original.id.clone();
+                // The reply says what Prefrontal stored; the details reader
+                // supersedes it whenever it next answers.
+                crate::shown::ShownBy::apply_key(&mut s.data.details, &id, |held| {
+                    let detail = held.by_agent.entry(id.clone()).or_default();
+                    if detail.purpose == stored {
+                        return false;
+                    }
+                    detail.purpose = stored;
+                    true
+                });
+                crate::ui::focus_when_shown(tx, PURPOSE_CHANGE);
+            }
+        }
+        (Page::Avatar(picker), Answer::AvatarChanged(req, result)) => {
+            if let Some(avatar) = picker.finish(&req, result) {
+                avatar::applied(s, avatar, tx);
+            }
+        }
+        (Page::Retire(retire), Answer::Work(result)) => {
+            if retire.work == Reading::InFlight {
+                retire.work.finish(result);
+            }
+        }
+        (Page::Retire(retire), Answer::Checked(result)) => return retire.finish_check(result),
+        // What a paired computer says of the Alfonso's open work: its
+        // holder's preview, or the cleanup where it was retired from.
+        (Page::Retire(retire), Answer::RetireRead(At::Holder, result)) => {
+            retire.finish_preview(result);
+        }
+        (Page::Retire(retire), Answer::RetireRead(At::Origin(link), result)) => {
+            return retire.finish_check_there(&link, result);
+        }
+        (Page::Retire(retire), Answer::ArchiveTargets(result)) => {
+            retire.finish_protection(&opened.original.id, result);
+        }
+        (Page::Retire(retire), Answer::Retired(req, result)) => {
+            if retire.finish(&req, result, now)
+                && let Some(due) = retire.deadline()
+            {
+                tx.wake_after(due.saturating_duration_since(now));
+            }
+            crate::ui::focus_when_shown(tx, super::CLOSE_BUTTON);
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn applied(
+    s: &mut App,
+    which: WindowId,
+    phase: usize,
+    result: Result<wire::PersonaChanged, Failure>,
+    tx: &mut Tx,
+) -> bool {
+    let Some(opened) = opened_mut(s, which) else {
+        return false;
+    };
+    // Only the answer to the change on its way, which comes back with the
+    // page visit it was sent from, is that change's.
+    if !opened
+        .persona_write
+        .as_ref()
+        .is_some_and(|(_, _, sent)| *sent == phase)
+    {
+        return false;
+    }
+    let Some((apply, to, _)) = opened.persona_write.take() else {
+        return false;
+    };
+    let result = result.and_then(|reply| match reply.persona {
+        Some(id) if reply.agent_id == opened.agent() && id == to.id => Ok(Some(to)),
+        None if reply.agent_id == opened.agent() => Ok(None),
+        _ => Err(Failure::Unanswered),
+    });
+    if opened.phase == phase
+        && let Page::Persona(browser) = &mut opened.page
+    {
+        browser.finish(result.as_ref().map(|_| ()).map_err(Clone::clone));
+    }
+    if let Ok(persona) = result {
+        opened.after_refresh = apply == Apply::NextRefresh;
+        opened.persona_choices = rules::ChoiceRead::default();
+        opened.change_page(Page::Rows);
+        let id = opened.original.id.clone();
+        // The reply identifies the chosen persona or restores the default.
+        // The details reader supersedes this value whenever it next answers.
+        crate::shown::ShownBy::apply_key(&mut s.data.details, &id, |held| {
+            let detail = held.by_agent.entry(id.clone()).or_default();
+            if detail.persona == persona {
+                return false;
+            }
+            detail.persona = persona;
+            true
+        });
+        crate::ui::focus_when_shown(tx, PERSONA);
+    }
+    true
+}
+
+pub(super) fn draw(s: &InWindow, opened: &Opened) -> Frame {
+    draw::frame(s, opened)
+}

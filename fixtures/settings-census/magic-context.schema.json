@@ -1,0 +1,1624 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "caveman_text_compression": {
+      "description": "Older long text compressed by age.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Compress older long text, for sessions with a summarizer.",
+          "title": "Enable text compression",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "min_chars": {
+          "default": 500,
+          "description": "Shorter text stays as it is, 100 to 10,000 characters.",
+          "maximum": 10000,
+          "minimum": 100,
+          "title": "Minimum text length",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Text compression",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "clock_note": {
+      "default": "30m",
+      "description": "How often an agent is told the time: \"off\", or a whole number of minutes or hours such as \"30m\" or \"1h\".",
+      "pattern": "^(off|[1-9][0-9]*[mh])$",
+      "title": "Clock note interval",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "commit_cluster_trigger": {
+      "description": "Summaries triggered by finished work.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "The summarizer runs, at any usage, once enough stretches of work ended in commits.",
+          "title": "Enable commit cluster summaries",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "min_clusters": {
+          "default": 3,
+          "description": "How many such stretches, at least 1.",
+          "minimum": 1,
+          "title": "Minimum commit clusters",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Summaries after commit clusters",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "compaction": {
+      "description": "Context management.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Whether Magic Context manages the context window, or only keeps memories, notes and search.",
+          "title": "Enable context management",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Context management",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "dreamer": {
+      "description": "The dreamer's scheduled background tasks.",
+      "properties": {
+        "branches": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Each project's live branches besides its default branch, by project id.",
+          "patternProperties": {
+            "^\\S+$": {
+              "default": [],
+              "description": "The project's live branches besides its default branch, such as a release line.",
+              "items": {
+                "default": "",
+                "description": "A branch people run besides the default branch.",
+                "title": "Branch name",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ]
+              },
+              "title": "Project's other live branches",
+              "type": "array",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "title": "Other live branches",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "Run the dreamer's tasks.",
+          "title": "Enable background maintenance",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "max_tokens": {
+          "default": 20000000,
+          "description": "The most input and output tokens one task run may spend.",
+          "minimum": 1,
+          "title": "Maintenance token budget",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "projects": {
+          "description": "The projects background maintenance runs for; unset means every project with a session.",
+          "oneOf": [
+            {
+              "description": "every project with a session",
+              "properties": {
+                "kind": {
+                  "const": "all",
+                  "default": "all",
+                  "description": "Selects every project with a session.",
+                  "title": "Project selection mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "All projects",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "description": "only the projects listed",
+              "properties": {
+                "kind": {
+                  "const": "listed",
+                  "default": "listed",
+                  "description": "Selects only the projects listed.",
+                  "title": "Project selection mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                "projects": {
+                  "description": "The project ids.",
+                  "items": {
+                    "default": "",
+                    "description": "A project id.",
+                    "title": "Project ID",
+                    "type": "string",
+                    "x-ck-apply": "live",
+                    "x-ck-layers": [
+                      "user"
+                    ]
+                  },
+                  "title": "Project IDs",
+                  "type": "array",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "required": [
+                "kind",
+                "projects"
+              ],
+              "title": "Listed projects",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          ],
+          "title": "Maintenance projects",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "tasks": {
+          "description": "Each task's schedule.",
+          "properties": {
+            "classify-memories": {
+              "description": "The classify-memories task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 6 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Memory classification schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Memory classification",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "compress-cues": {
+              "description": "The compress-cues task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 4 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Memory cue compression schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Memory cue compression",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "curate": {
+              "description": "The curate task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 4 * * 0",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Memory curation schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Memory curation",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "curate-workspace": {
+              "description": "The curate-workspace task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 4 * * 0",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Workspace memory curation schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Workspace memory curation",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "lift-workspace": {
+              "description": "The lift-workspace task.",
+              "properties": {
+                "schedule": {
+                  "default": "",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Workspace memory promotion schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Workspace memory promotion",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "maintain-docs": {
+              "description": "The maintain-docs task.",
+              "properties": {
+                "schedule": {
+                  "default": "30 5 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Documentation maintenance schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Documentation maintenance",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "map-memories": {
+              "description": "The map-memories task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 2 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Memory file mapping schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Memory file mapping",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "reflect-events": {
+              "description": "The reflect-events task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 5 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Recurring mistake review schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Recurring mistake review",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "refresh-primers": {
+              "description": "The refresh-primers task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 3 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Primer refresh schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Primer refresh",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "review-user-memories": {
+              "description": "The review-user-memories task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 3 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "User memory review schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "User memory review",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "verify": {
+              "description": "The verify task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 3 * * *",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Memory verification schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Memory verification",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "verify-broad": {
+              "description": "The verify-broad task.",
+              "properties": {
+                "schedule": {
+                  "default": "0 4 * * 0",
+                  "description": "A five-field cron expression in the machine's time zone; empty switches the task off.",
+                  "title": "Full memory verification schedule",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "title": "Full memory verification",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "title": "Maintenance task schedules",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Background maintenance",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "embedding": {
+      "description": "Embeddings for search by meaning.",
+      "properties": {
+        "api_key": {
+          "description": "The vault credential that holds the embedding endpoint's API key.",
+          "oneOf": [
+            {
+              "description": "no API key",
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "default": "none",
+                  "description": "Selects no API key.",
+                  "title": "API key mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "No API key",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "description": "a key read from the CortexKit vault",
+              "properties": {
+                "key": {
+                  "description": "The vault credential holding the key.",
+                  "title": "Vault credential",
+                  "type": "object",
+                  "x-ck-apply": "live",
+                  "x-ck-kind": "credential_ref",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                },
+                "kind": {
+                  "const": "vault",
+                  "default": "vault",
+                  "description": "Selects a key read from the CortexKit vault.",
+                  "title": "API key mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "key"
+              ],
+              "title": "Vault API key",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          ],
+          "title": "Embedding API key",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "dimensions": {
+          "default": 0,
+          "description": "The vector width to ask for, 1 to 8,192; 0 keeps the model's own.",
+          "maximum": 8192,
+          "minimum": 0,
+          "title": "Embedding dimensions",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "document_prefix": {
+          "description": "Text put before each document when it is embedded; unset uses what the model family calls for.",
+          "oneOf": [
+            {
+              "description": "the prefix the model family calls for (empty text for none)",
+              "properties": {
+                "kind": {
+                  "const": "auto",
+                  "default": "auto",
+                  "description": "Selects the prefix the model family calls for (empty text for none).",
+                  "title": "Document prefix mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "Automatic document prefix",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "description": "the text given here",
+              "properties": {
+                "kind": {
+                  "const": "text",
+                  "default": "text",
+                  "description": "Selects the text given here.",
+                  "title": "Document prefix mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                "text": {
+                  "description": "The document prefix text, used as written.",
+                  "title": "Document prefix text",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "required": [
+                "kind",
+                "text"
+              ],
+              "title": "Custom document prefix",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          ],
+          "title": "Document prefix",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "endpoint": {
+          "default": "",
+          "description": "The OpenAI-compatible endpoint's base URL.",
+          "title": "Embedding endpoint",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "input_type": {
+          "default": "",
+          "description": "The endpoint's input_type for documents; empty sends none.",
+          "title": "Document input type",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "max_input_tokens": {
+          "default": 0,
+          "description": "The most tokens one input may hold; 0 uses the provider's limit.",
+          "minimum": 0,
+          "title": "Maximum input tokens",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "model": {
+          "default": "",
+          "description": "The embedding model; empty uses the provider's default.",
+          "title": "Embedding model",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "module": {
+          "default": "synapse",
+          "description": "The Local AI Engine module that serves embeddings, on this computer or a paired one.",
+          "title": "Embedding module",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "provider": {
+          "default": "synapse",
+          "description": "Who embeds text: the Local AI Engine (synapse), an OpenAI-compatible endpoint, or off (search by words only).",
+          "enum": [
+            "synapse",
+            "openai-compatible",
+            "off"
+          ],
+          "title": "Embedding provider",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "query_input_type": {
+          "default": "",
+          "description": "The endpoint's input_type for queries; empty sends none.",
+          "title": "Query input type",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "query_instruction": {
+          "description": "The instruction sent with a search query; unset uses the wording the model family calls for.",
+          "oneOf": [
+            {
+              "description": "the wording the model family calls for",
+              "properties": {
+                "kind": {
+                  "const": "auto",
+                  "default": "auto",
+                  "description": "Selects the wording the model family calls for.",
+                  "title": "Query instruction mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "Automatic query instruction",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "description": "no text at all",
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "default": "none",
+                  "description": "Selects no text at all.",
+                  "title": "Query instruction mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "No query instruction",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "description": "the text given here",
+              "properties": {
+                "kind": {
+                  "const": "text",
+                  "default": "text",
+                  "description": "Selects the text given here.",
+                  "title": "Query instruction mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                "text": {
+                  "description": "The query instruction text, used as written.",
+                  "title": "Query instruction text",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "required": [
+                "kind",
+                "text"
+              ],
+              "title": "Custom query instruction",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          ],
+          "title": "Query instruction",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "truncate": {
+          "default": "",
+          "description": "The endpoint's truncate setting; empty sends none.",
+          "title": "Truncation mode",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Embeddings",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "execute_threshold_percentage": {
+      "additionalProperties": false,
+      "default": {
+        "default": 65
+      },
+      "description": "How full the context window gets, in percent, before Magic Context shrinks the prompt.",
+      "patternProperties": {
+        "^(default|[^\\s/]+(/\\S+)?)$": {
+          "default": 65,
+          "description": "The execute threshold for the models this key names, 20 to 90 percent.",
+          "maximum": 90,
+          "minimum": 20,
+          "title": "Model execute threshold",
+          "type": "number",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Execute threshold",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "execute_threshold_tokens": {
+      "additionalProperties": false,
+      "default": {},
+      "description": "Execute thresholds in tokens for the models a key names; one that applies wins over every percentage.",
+      "patternProperties": {
+        "^(default|[^\\s/]+(/\\S+)?)$": {
+          "default": 5000,
+          "description": "The execute threshold in tokens, 5,000 to 2,000,000.",
+          "maximum": 2000000,
+          "minimum": 5000,
+          "title": "Model execute threshold in tokens",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Execute threshold in tokens",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "history_budget_percentage": {
+      "default": 0.15,
+      "description": "The history head's budget, as a share of the window up to the execute threshold, 0.05 to 0.5.",
+      "maximum": 0.5,
+      "minimum": 0.05,
+      "title": "History budget",
+      "type": "number",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "keep_reasoning_tokens": {
+      "additionalProperties": false,
+      "default": {
+        "default": 10000
+      },
+      "description": "Reasoning tokens the newest assistant messages keep: `default`, provider/* and model keys.",
+      "patternProperties": {
+        "^(default|[^\\s/]+(/\\S+)?)$": {
+          "default": 10000,
+          "description": "Reasoning tokens kept, 0 to 1,000,000.",
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Reasoning tokens kept per model",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Kept reasoning tokens",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "keep_subagents": {
+      "default": false,
+      "description": "Keep a summary's child sessions for inspection instead of deleting them once their hold ends.",
+      "title": "Keep summary sessions",
+      "type": "boolean",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "language": {
+      "default": "",
+      "description": "The language the summarizer writes its prose in, as a language code; empty writes English.",
+      "title": "Summary language",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "memory": {
+      "description": "Project memories.",
+      "properties": {
+        "auto_promote": {
+          "default": true,
+          "description": "Facts a summary finds become project memories.",
+          "title": "Automatic memory promotion",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "auto_search": {
+          "description": "Memory hints on a person's message.",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "description": "Add a memory hint to a person's message when a search finds something related.",
+              "title": "Enable automatic search",
+              "type": "boolean",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            },
+            "min_prompt_chars": {
+              "default": 20,
+              "description": "Shorter messages get no hint, 5 to 500 characters.",
+              "maximum": 500,
+              "minimum": 5,
+              "title": "Minimum prompt length",
+              "type": "number",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            },
+            "score_threshold": {
+              "default": 0.6,
+              "description": "The relevance a fragment needs to appear in the hint, 0.3 to 0.95.",
+              "maximum": 0.95,
+              "minimum": 0.3,
+              "title": "Search score threshold",
+              "type": "number",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            }
+          },
+          "title": "Automatic memory search",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "enabled": {
+          "default": true,
+          "description": "Project memories, primers and their search.",
+          "title": "Enable memory",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "git_commit_indexing": {
+          "description": "Commit search.",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "description": "Index the project's commits for search.",
+              "title": "Enable commit indexing",
+              "type": "boolean",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            },
+            "max_commits": {
+              "default": 2000,
+              "description": "Commits kept per project, oldest evicted first, 100 to 20,000.",
+              "maximum": 20000,
+              "minimum": 100,
+              "title": "Maximum indexed commits",
+              "type": "number",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            },
+            "since_days": {
+              "default": 365,
+              "description": "How far back commits are indexed, 7 to 3,650 days.",
+              "maximum": 3650,
+              "minimum": 7,
+              "title": "Commit indexing lookback",
+              "type": "number",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            }
+          },
+          "title": "Commit indexing",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "injection_budget_tokens": {
+          "default": 4000,
+          "description": "Project memories shown in the history head, in tokens, 500 to 20,000.",
+          "maximum": 20000,
+          "minimum": 500,
+          "title": "Memory injection budget",
+          "type": "number",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Memory",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "mural": {
+      "description": "The memory mural.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "The history head carries an image of the project memories its memory budget left out, on models that read images.",
+          "title": "Enable memory mural",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Memory mural",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "prompt_surface": {
+      "description": "What the model is told about Magic Context.",
+      "properties": {
+        "default": {
+          "default": "full",
+          "description": "The wording every model gets unless a model key says otherwise.",
+          "enum": [
+            "full",
+            "light"
+          ],
+          "title": "Default prompt preset",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "guidance_override_path": {
+          "default": "",
+          "description": "A file whose text replaces the built-in guidance section of the prompt.",
+          "title": "Guidance override file",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "guidance_override_text": {
+          "default": "",
+          "description": "Text that replaces the built-in guidance section when no override file is named; empty keeps the built-in guidance.",
+          "title": "Guidance override text",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "models": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "The wording for the models a provider/model or model key names.",
+          "patternProperties": {
+            "^(default|[^\\s/]+(/\\S+)?)$": {
+              "default": "full",
+              "description": "The wording for these models.",
+              "enum": [
+                "full",
+                "light"
+              ],
+              "title": "Model prompt preset",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            }
+          },
+          "title": "Model prompt presets",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "tool_descriptions": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Replacement descriptions for Magic Context's tools, by tool name.",
+          "patternProperties": {
+            "^(ctx_reduce|ctx_expand|ctx_note|ctx_memory|ctx_search|ctx_keep)$": {
+              "default": "",
+              "description": "The tool's description; empty keeps the built-in one.",
+              "title": "Tool description override",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "title": "Tool description overrides",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Prompt presets",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "protected_tokens": {
+      "description": "How many tokens of the newest tool output routine cleanup leaves alone; unset picks a size from the window.",
+      "oneOf": [
+        {
+          "description": "a size derived from the usable window",
+          "properties": {
+            "kind": {
+              "const": "auto",
+              "default": "auto",
+              "description": "Selects a size derived from the usable window.",
+              "title": "Protection mode",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "Automatic protection",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        {
+          "description": "a fixed number of tokens",
+          "properties": {
+            "kind": {
+              "const": "tokens",
+              "default": "tokens",
+              "description": "Selects a fixed number of tokens.",
+              "title": "Protection mode",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            },
+            "tokens": {
+              "description": "Tokens left alone, 4,000 to 1,000,000.",
+              "maximum": 1000000,
+              "minimum": 4000,
+              "title": "Protected token count",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ],
+              "x-ck-required": true
+            }
+          },
+          "required": [
+            "kind",
+            "tokens"
+          ],
+          "title": "Fixed token count",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      ],
+      "title": "Protected tokens",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "protected_tools": {
+      "additionalProperties": false,
+      "default": {},
+      "description": "Tools whose newest results are never dropped automatically, with how many results each keeps.",
+      "patternProperties": {
+        "^\\S+$": {
+          "default": 1,
+          "description": "How many of the tool's newest results are kept.",
+          "minimum": 0,
+          "title": "Kept results per tool",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Protected tools",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "rerank": {
+      "description": "Reranking an explicit prose search's best candidates.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Rerank explicit prose searches.",
+          "title": "Enable search reranking",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "timeout_ms": {
+          "default": 1500,
+          "description": "How long the hosted reranker may take, 50 to 15,000 ms.",
+          "maximum": 15000,
+          "minimum": 50,
+          "title": "Reranking timeout",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "top_n": {
+          "default": 20,
+          "description": "The most candidates sent, 1 to 20.",
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Reranking candidate count",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Search reranking",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "rerank_backend": {
+      "description": "Where the reranker sends search text, and the key it uses.",
+      "properties": {
+        "api_key": {
+          "description": "The vault credential that holds the hosted reranker's API key.",
+          "oneOf": [
+            {
+              "description": "no API key",
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "default": "none",
+                  "description": "Selects no API key.",
+                  "title": "API key mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "No API key",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "description": "a key read from the CortexKit vault",
+              "properties": {
+                "key": {
+                  "description": "The vault credential holding the key.",
+                  "title": "Vault credential",
+                  "type": "object",
+                  "x-ck-apply": "live",
+                  "x-ck-kind": "credential_ref",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                },
+                "kind": {
+                  "const": "vault",
+                  "default": "vault",
+                  "description": "Selects a key read from the CortexKit vault.",
+                  "title": "API key mode",
+                  "type": "string",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "key"
+              ],
+              "title": "Vault API key",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          ],
+          "title": "Reranker API key",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "endpoint": {
+          "default": "",
+          "description": "The hosted reranker's base URL.",
+          "title": "Reranker endpoint",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "model": {
+          "default": "",
+          "description": "The hosted reranker's model.",
+          "title": "Reranker model",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "module": {
+          "default": "synapse",
+          "description": "The Local AI Engine module that serves reranking, on this computer or a paired one.",
+          "title": "Reranker module",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "provider": {
+          "default": "synapse",
+          "description": "Who reranks: the Local AI Engine (synapse), or a hosted /rerank endpoint.",
+          "enum": [
+            "synapse",
+            "remote"
+          ],
+          "title": "Reranker provider",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Reranker backend",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "title": "Magic Context",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "x-ck-apply": "live",
+  "x-ck-layers": [
+    "user",
+    "workspace",
+    "project"
+  ]
+}

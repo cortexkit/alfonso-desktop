@@ -1,0 +1,15 @@
+{
+  "error": {
+    "code": "unknown_member",
+    "message": "ck-operator:operator is not a member of rm_operator_invite_vector_meeting"
+  },
+  "request": {
+    "method": "rooms.invite",
+    "params": {
+      "invitee": {
+        "agent": "Scout"
+      },
+      "roomId": "rm_operator_invite_vector_meeting"
+    }
+  }
+}

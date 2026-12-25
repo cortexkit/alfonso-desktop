@@ -1,0 +1,32 @@
+[package]
+# What the Start menu entry on Windows and the desktop file on Linux run to
+# open Alfonso: it asks the daemon to start the app. macOS needs none. Its
+# library, which the app uses too, shows the copy that is already open.
+name = "alfonso-launcher"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+subc-client-rs.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop's notifications, over the session bus as the app posts its own.
+zbus = "5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Finding and activating the running copy, and the system's own alert.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "libc"] }
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+
+[target.'cfg(windows)'.build-dependencies]
+# Keep the launcher's Explorer and shortcut icon and its Properties metadata
+# identical to the app's. No resource tool or helper runs on another host.
+winresource = { version = "0.1.34", default-features = false }
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

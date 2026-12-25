@@ -1,0 +1,346 @@
+//! Approving a change of this computer's settings here: the one state every
+//! window shares for it, the check of the person that signs an approval,
+//! and the one call that sends it. Core's rules
+//! (`alfonso_core::settings_card_approval`) decide each step; the ask
+//! dialog takes what comes back (`panes::ask_dialog::settings_card`).
+
+use std::sync::Arc;
+
+use alfonso_core::approval_registration::first_allow::SetupRun;
+use alfonso_core::approval_registration::{LiveRoute, LiveRoutes, LocalAction};
+use alfonso_core::settings_card_approval::{Current, Rules, SigningJob, SigningResult};
+use alfonso_core::wire::conn::Conn;
+use alfonso_core::wire::consent::{
+    AnswerDelivery, AnswerRequest, answer_delivery, read_card_again,
+};
+use alfonso_core::wire::{call_options, health::ModuleNames, withheld};
+use subc_client_rs::{CallError, SubcConsumer};
+use tokio::sync::watch;
+
+use super::{ApprovalKeys, Live, Planned, store};
+use crate::shown::Shown;
+use crate::source::{ApprovalReply, Data};
+use crate::state::WindowId;
+
+/// What the app holds of settings approvals made on this computer.
+#[derive(Default)]
+pub(crate) struct Settings {
+    rules: Rules,
+    /// Tells this computer's approvals watch whether to ask for settings
+    /// cards; none before that watch starts.
+    asks: Option<watch::Sender<bool>>,
+    /// What came back, for the ask dialog's next poll.
+    returned: Vec<Returned>,
+    /// A card opened and this computer's registration is to be read again.
+    reread: bool,
+    /// Where a picture's card stands. Its window can approve nothing, so
+    /// the rules would only ever say that the phone must.
+    pub(crate) scene: Option<alfonso_core::panes::approval_key::CardStage>,
+}
+
+/// One step that ended away from the window.
+pub(crate) enum Returned {
+    /// The check of the person ended for the press made on `card` in dialog
+    /// opening `opening` of `window`.
+    Signed {
+        result: Box<SigningResult>,
+        card: String,
+        window: WindowId,
+        opening: u64,
+    },
+    /// The signed answer never left this computer's hands.
+    NeverLeft(Arc<AnswerRequest>),
+}
+
+impl Settings {
+    fn ask_for_cards(&self, names: &ModuleNames) {
+        // While the declaration isn't known the list stays as it is asked
+        // for, so a service restarting beside Approvals takes no card away.
+        if let (Some(asks), Some(on)) = (&self.asks, names.settings_approval()) {
+            asks.send_if_modified(|asked| std::mem::replace(asked, on) != on);
+        }
+    }
+
+    /// Whether this computer's list is being read with its settings cards.
+    pub(crate) fn asked(&self) -> bool {
+        self.asks.as_ref().is_some_and(|asks| *asks.borrow())
+    }
+}
+
+/// A project's name from the registry this computer last read.
+pub(crate) fn project_name(data: &Data, project: &str) -> Option<String> {
+    data.projects
+        .registry
+        .as_ref()
+        .and_then(|list| list.project(project))
+        .map(|row| row.name.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+/// A workspace's name from the same registry.
+pub(crate) fn workspace_name(data: &Data, workspace: &str) -> Option<String> {
+    data.projects
+        .registry
+        .as_ref()
+        .and_then(|list| list.workspace(workspace))
+        .map(|row| row.name.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+impl Data {
+    /// The approvals watch started, and follows `asks`.
+    pub(in crate::source) fn settings_cards_follow(&mut self, asks: watch::Sender<bool>) {
+        self.approval_keys.settings.asks = Some(asks);
+        self.settings_cards_declared();
+    }
+
+    /// The modules' declarations were read again.
+    pub(in crate::source) fn settings_cards_declared(&self) {
+        self.approval_keys
+            .settings
+            .ask_for_cards(Shown::peek(&self.module_names));
+    }
+
+    /// Reads what an approval of card `id` rests on at `now_ms`, for a draw.
+    pub(crate) fn settings_card<T>(
+        &self,
+        id: &str,
+        now_ms: i64,
+        read: impl FnOnce(&Current<'_>, &Rules) -> T,
+    ) -> T {
+        let _ = self.approval_keys.seen();
+        let current = Current {
+            card: self.approvals.cards.get(id),
+            paired: self.approvals.computer_of(id).is_some(),
+            epoch: self.sign_ins_transport_epoch,
+            advertised: self.module_names.settings_approval(),
+            registration: &self.approval_keys.registration,
+            project_name: &|project| project_name(self, project),
+            workspace_name: &|workspace| workspace_name(self, workspace),
+            naming: self.projects.registry.is_none() && !self.projects.failed,
+            now_ms,
+        };
+        read(&current, &self.approval_keys.settings.rules)
+    }
+
+    /// [`Self::settings_card`] for a step that changes the rules, outside a
+    /// draw. With `held` false the card counts as gone.
+    pub(crate) fn settings_step<T>(
+        &mut self,
+        id: &str,
+        held: bool,
+        now_ms: i64,
+        step: impl FnOnce(&Current<'_>, &mut Rules) -> T,
+    ) -> T {
+        let mut rules = std::mem::take(&mut self.approval_keys.settings.rules);
+        let done = {
+            let approvals = Shown::peek(&self.approvals);
+            let projects = Shown::peek(&self.projects);
+            let current = Current {
+                card: approvals.cards.get(id).filter(|_| held),
+                paired: approvals.computer_of(id).is_some(),
+                epoch: self.sign_ins_transport_epoch,
+                advertised: Shown::peek(&self.module_names).settings_approval(),
+                registration: &self.approval_keys.registration,
+                project_name: &|project| project_name(self, project),
+                workspace_name: &|workspace| workspace_name(self, workspace),
+                naming: projects.registry.is_none() && !projects.failed,
+                now_ms,
+            };
+            step(&current, &mut rules)
+        };
+        self.approval_keys.settings.rules = rules;
+        self.approval_keys.changed();
+        done
+    }
+}
+
+impl ApprovalKeys {
+    /// A settings card of this computer opened: ask it once more, at the
+    /// next poll, what it has registered. Connected Devices may have been
+    /// updated since the last read and name this computer now. What was read
+    /// before stands until the answer.
+    pub(crate) fn settings_card_opened(&mut self) {
+        self.settings.reread = !self.look_only;
+    }
+
+    /// That read, over the very connection the rules are bound to, so what
+    /// permission reviews rest on stays read there too.
+    pub(super) fn settings_reread(
+        &mut self,
+        routes: &dyn LiveRoutes,
+    ) -> Option<(LiveRoute, LocalAction)> {
+        std::mem::take(&mut self.settings.reread)
+            .then(|| self.registration_changed(|rules| rules.read_local_status_on(routes)))
+            .flatten()
+    }
+
+    /// The signer for one approval of a card titled `title`.
+    pub(crate) fn settings_signer(&self, title: &str) -> Option<store::Signer> {
+        store::Signer::for_this_computer(
+            self.store.clone(),
+            self.opener.clone(),
+            self.system,
+            self.daemon.clone(),
+            title,
+        )
+    }
+
+    /// Plans the check and signature of one press.
+    pub(crate) fn sign_settings(
+        &mut self,
+        job: SigningJob,
+        signer: store::Signer,
+        card: String,
+        window: WindowId,
+        opening: u64,
+    ) {
+        self.planned.push(Planned::SettingsSign {
+            job: Box::new(job),
+            signer,
+            card,
+            window,
+            opening,
+        });
+        self.changed();
+    }
+
+    /// What came back since the last poll.
+    pub(crate) fn settings_returned(&mut self) -> Vec<Returned> {
+        std::mem::take(&mut self.settings.returned)
+    }
+}
+
+impl Live {
+    pub(super) fn settings_sign(
+        &self,
+        job: SigningJob,
+        signer: store::Signer,
+        card: String,
+        window: WindowId,
+        opening: u64,
+    ) {
+        let out = self.out.clone();
+        self.runtime.spawn_blocking(move || {
+            let result = Box::new(job.run(&signer));
+            out.change(move |data| {
+                data.approval_keys.settings.returned.push(Returned::Signed {
+                    result,
+                    card,
+                    window,
+                    opening,
+                });
+            });
+        });
+    }
+
+    /// Reads this computer's own list once more for card `id`, whose
+    /// Approve set this computer's approvals up as `run` a moment ago, over
+    /// the very connection that was set up on. False when that connection
+    /// is already another one.
+    pub(super) fn reread_settings_card(&self, data: &Data, id: &str, run: SetupRun) -> bool {
+        let Some((epoch, consumer)) = self.shared_consumer(data) else {
+            return false;
+        };
+        let (out, id) = (self.out.clone(), id.to_owned());
+        self.runtime.spawn(async move {
+            let conn = Conn::Here(consumer.clone());
+            let mut read = read_card_again(&conn, &id).await;
+            if consumer.current_epoch() != epoch {
+                read = Err("this computer's connection changed".into());
+            }
+            out.change(move |data| data.approval_keys.first_reread(run, read));
+        });
+        true
+    }
+
+    /// Sends a signed approval once, over the very connection to this
+    /// computer its registration was read on. False when that connection is
+    /// already another one, and nothing left.
+    pub(crate) fn send_settings_approval(&self, data: &Data, request: Arc<AnswerRequest>) -> bool {
+        let Some((epoch, consumer)) = self.shared_consumer(data) else {
+            return false;
+        };
+        let out = self.out.clone();
+        self.runtime.spawn(async move {
+            let sent = request.clone();
+            let sent = tokio::spawn(async move { send_once(&consumer, epoch, &sent).await })
+                .await
+                .unwrap_or_else(|error| Ok(Err(CallError::OutcomeUnknown(error.into()))));
+            out.change(move |data| match sent {
+                Err(error) => {
+                    alfonso_core::log_line!("settings approval: it didn't leave: {error}");
+                    data.approval_keys
+                        .settings
+                        .returned
+                        .push(Returned::NeverLeft(request));
+                }
+                Ok(reply) => {
+                    let result: AnswerDelivery = answer_delivery(reply);
+                    data.approval_replies
+                        .push(ApprovalReply { request, result });
+                }
+            });
+        });
+        true
+    }
+}
+
+/// The reply to `request`, or why it never left. The client's managed call
+/// can send a request again after a refused route or a reconnect; a request
+/// on a route opened for it alone leaves at most once, and only over the
+/// connection at `epoch`.
+async fn send_once(
+    consumer: &SubcConsumer,
+    epoch: u64,
+    request: &AnswerRequest,
+) -> Result<Result<Vec<u8>, CallError>, CallError> {
+    let moved = || withheld("this computer's connection changed");
+    if consumer.current_epoch() != epoch {
+        return Err(moved());
+    }
+    let (target, identity, body) = request.route_parts();
+    let options = call_options();
+    let route = consumer
+        .open_route(target, identity, options.clone())
+        .await?;
+    if consumer.current_epoch() != epoch {
+        return Err(moved());
+    }
+    match consumer.request(&route, body, options).await {
+        Err(CallError::StaleRouteHandle(_)) => Err(moved()),
+        reply => Ok(reply),
+    }
+}
+
+#[cfg(test)]
+impl Data {
+    /// Runs the planned check and signature on the key store in memory, as
+    /// the computer would, leaving the result for the next poll.
+    pub(crate) fn test_settings_sign(&mut self) {
+        let keys = &mut self.approval_keys;
+        let at = keys
+            .planned
+            .iter()
+            .position(|work| matches!(work, Planned::SettingsSign { .. }))
+            .expect("a planned settings signature");
+        let Planned::SettingsSign {
+            job,
+            signer,
+            card,
+            window,
+            opening,
+        } = keys.planned.remove(at)
+        else {
+            unreachable!()
+        };
+        keys.settings.returned.push(Returned::Signed {
+            result: Box::new(job.run(&signer)),
+            card,
+            window,
+            opening,
+        });
+    }
+}

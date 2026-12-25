@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/connectors-v1/inventory.json",
+    "category": "account-id",
+    "sha256": "63a99b358716d2a5e35a688883cb6812f65d24680949cb2f598a67dc0d70586d",
+    "reason": "Invented account names in the Credential Vault's samples."
+  }
+]

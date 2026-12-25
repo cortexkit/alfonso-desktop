@@ -1,0 +1,781 @@
+use serde_json::{Value, json};
+use subc_protocol::ErrorBody;
+
+use super::*;
+use crate::panes::settings::file_change;
+use crate::wire::settings::approval::decode_approval;
+use crate::wire::settings::{
+    DraftKey, Level, decode_modules, decode_plan, decode_schema, decode_show,
+};
+
+fn read(set: &str, name: &str) -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(set)
+        .join(name);
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn bytes(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
+}
+
+fn status(name: &str) -> ApprovalStatus {
+    decode_approval(&bytes(&read("config-stamp-v1", name)["reply"])).unwrap()
+}
+
+fn plan(name: &str) -> PlanView {
+    decode_plan(&bytes(&read("config-stamp-v1", name)["reply"])).unwrap()
+}
+
+/// How a recorded refusal reaches the app.
+fn refusal(name: &str) -> CallError {
+    let reply = read("config-stamp-v1", name)["reply"].clone();
+    CallError::Module(ErrorBody::new(
+        reply["code"].as_str().unwrap().to_owned(),
+        reply["message"].as_str().unwrap().to_owned(),
+    ))
+}
+
+fn prompt(state: &str, message: &str) -> OperatorPrompt {
+    serde_json::from_value(json!({"state": state, "message": message})).unwrap()
+}
+
+fn answers(status: ApprovalStatus) -> Read {
+    Read {
+        served: Served::Yes,
+        status: Ok(status),
+        prompt: Some(prompt("ready", "Verify it's you works on this computer.")),
+    }
+}
+
+fn reread(page: &mut Approval, read: Read) {
+    page.recheck();
+    let Some(Request::Read { serial }) = page.begin_read() else {
+        panic!("a read is due");
+    };
+    assert!(page.read_answered(serial, read));
+}
+
+fn page(name: &str) -> Approval {
+    let mut page = Approval::default();
+    reread(&mut page, answers(status(name)));
+    page
+}
+
+/// The page with the review of turning approval `turn` read.
+fn reviewed(turn: Turn) -> Approval {
+    let (at, name) = match turn {
+        Turn::On => ("status-unstamped.json", "stamp.json"),
+        Turn::Off => ("status-stamped.json", "unstamp.json"),
+    };
+    let mut page = page(at);
+    let Some(Request::Plan {
+        review,
+        turn: asked,
+    }) = page.open(turn)
+    else {
+        panic!("the review asks for its plan");
+    };
+    assert_eq!(asked, turn);
+    assert_eq!(page.planned(review, planned(Ok(plan(name)))), None);
+    page
+}
+
+fn pressed(page: &mut Approval) -> String {
+    let operation = page.operation().unwrap();
+    let Some(Request::Apply { digest }) = page.send(&operation) else {
+        panic!("the press sends the plan");
+    };
+    assert_eq!(page.send(&operation), None, "never a second time");
+    digest
+}
+
+fn view(page: &Approval) -> ReviewView {
+    page.view(&SettingsState::default(), &ModuleNames::default(), &|_| {
+        None
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_page_is_listed_only_where_the_service_keeps_updates_working() {
+    let mut page = Approval::default();
+    assert!(!page.listed(), "not before it is known");
+    let not = |served| Read {
+        served,
+        ..answers(status("status-unstamped.json"))
+    };
+    reread(&mut page, not(Served::No));
+    assert!(!page.listed());
+    reread(&mut page, not(Served::Unknown));
+    assert!(!page.listed());
+    reread(&mut page, not(Served::Yes));
+    assert!(page.listed());
+    // A question that got no answer takes nothing away.
+    reread(&mut page, not(Served::Unknown));
+    assert!(page.listed());
+}
+
+#[test]
+fn every_recorded_status_says_on_or_off_and_offers_the_other() {
+    for (name, word, turn) in [
+        ("status-unstamped.json", OFF, Turn::On),
+        ("status-stamped.json", ON, Turn::Off),
+        ("status-hand-edited.json", ON, Turn::Off),
+        ("status-after-unstamp.json", OFF, Turn::On),
+    ] {
+        let page = page(name);
+        assert_eq!(
+            page.standing_words(Zone::Utc).as_deref(),
+            Some(word),
+            "{name}"
+        );
+        assert_eq!(page.offer(), Some((turn, true)), "{name}");
+    }
+}
+
+#[test]
+fn a_status_that_cannot_be_read_is_not_known_and_offers_nothing() {
+    let mut page = page("status-unstamped.json");
+    reread(
+        &mut page,
+        Read {
+            status: Err("no".into()),
+            ..answers(ApprovalStatus::default())
+        },
+    );
+    assert_eq!(page.standing(), Standing::NotKnown);
+    assert_eq!((page.standing_words(Zone::Utc), page.offer()), (None, None));
+    assert_eq!(page.open(Turn::On), None);
+    // So is a state this app doesn't know.
+    reread(&mut page, answers(ApprovalStatus::default()));
+    assert_eq!(page.standing(), Standing::NotKnown);
+}
+
+#[test]
+fn turning_on_is_not_offered_where_nobody_can_be_asked() {
+    let with = |prompt: Option<OperatorPrompt>| {
+        let mut page = Approval::default();
+        reread(
+            &mut page,
+            Read {
+                prompt,
+                ..answers(status("status-unstamped.json"))
+            },
+        );
+        (page.offer(), page.prompt_says().map(str::to_owned))
+    };
+    for state in ["setup_required", "password_missing", "not_possible"] {
+        let why = "CortexKit can't ask whether it's you yet.";
+        assert_eq!(
+            with(Some(prompt(state, why))),
+            (Some((Turn::On, false)), Some(why.into())),
+            "{state}"
+        );
+    }
+    assert_eq!(
+        with(Some(prompt("ready", "It works."))),
+        (Some((Turn::On, true)), None)
+    );
+    // An older service doesn't say, and the request itself then answers.
+    assert_eq!(with(None), (Some((Turn::On, true)), None));
+    // A state from a newer one shows its sentence and stops nothing.
+    assert_eq!(
+        with(Some(prompt("later", "Something new."))),
+        (Some((Turn::On, true)), Some("Something new.".into()))
+    );
+}
+
+#[test]
+fn the_review_of_turning_on_lists_settings_and_programs() {
+    let page = reviewed(Turn::On);
+    let mut state = SettingsState::default();
+    state.schemas.insert(
+        "b".into(),
+        decode_schema(
+            json!({"module_id": "b", "schema_digest": format!("sha256:{}", "a".repeat(64)),
+                "schema": {"type": "object", "properties": {
+                    "credential": {"type": "object", "title": "API key",
+                        "x-ck-kind": "credential_ref"},
+                    "limit": {"type": "integer", "title": "Result limit"}}}})
+            .to_string()
+            .as_bytes(),
+        )
+        .map_err(|error| error.to_string()),
+    );
+    let view = page
+        .view(&state, &ModuleNames::default(), &|_| None)
+        .unwrap();
+    let ReviewBody::Approves {
+        settings,
+        releases,
+        programs,
+    } = view.body
+    else {
+        panic!("the list of what counts as approved");
+    };
+    assert_eq!(releases, None, "the recorded plan doesn't say");
+    let rows: Vec<_> = settings
+        .iter()
+        .flat_map(|group| {
+            group
+                .rows
+                .iter()
+                .map(|row| (&*group.module_id, &*row.label, &*row.value))
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("a", "/limit", "2"),
+            ("b", "API key", SAVED_KEY),
+            ("b", "Result limit", "3"),
+            ("c", "/limit", "4"),
+            ("d", "/limit", "5"),
+        ]
+    );
+    let programs: Vec<_> = programs.iter().map(|p| p.module_id.as_str()).collect();
+    assert_eq!(programs, ["a", "b", "c", "d"]);
+    let digest = plan("stamp.json").digest;
+    assert_eq!(
+        view.operation,
+        Some(Operation {
+            kind: "config.apply",
+            target: digest,
+            choice: "Turn on".into()
+        })
+    );
+}
+
+#[test]
+fn the_review_of_turning_off_lists_what_then_applies() {
+    let view = view(&reviewed(Turn::Off));
+    let ReviewBody::Changes(groups) = &view.body else {
+        panic!("the list of what changes");
+    };
+    assert_eq!(groups.len(), 1);
+    assert_eq!(
+        (&*groups[0].rows[0].old, &*groups[0].rows[0].new),
+        ("2", "6")
+    );
+}
+
+#[test]
+fn a_plan_that_does_something_else_is_never_offered() {
+    let mut page = page("status-unstamped.json");
+    let Some(Request::Plan { review, .. }) = page.open(Turn::On) else {
+        panic!("a plan");
+    };
+    page.planned(review, planned(Ok(plan("unstamp.json"))));
+    assert_eq!(page.operation(), None);
+    assert!(matches!(view(&page).body, ReviewBody::Says(_)));
+}
+
+#[test]
+fn an_approved_press_turns_it_on_and_off_and_closes_the_review() {
+    for (turn, reply, standing) in [
+        (Turn::On, "apply-stamp-approved.json", Standing::On),
+        (Turn::Off, "apply-unstamp-approved.json", Standing::Off),
+    ] {
+        assert!(read("config-stamp-v1", reply)["reply"]["generation"].is_u64());
+        let mut page = reviewed(turn);
+        let digest = pressed(&mut page);
+        assert_eq!(read("config-stamp-v1", reply)["request"]["digest"], digest);
+        assert!(page.sending() && page.operation().is_none());
+        assert_eq!(page.answered(&digest, apply_answer(Ok(()))), None);
+        assert_eq!(page.standing(), standing);
+        assert!(!page.review_open());
+        assert!(matches!(page.begin_read(), Some(Request::Read { .. })));
+    }
+}
+
+#[test]
+fn a_declined_check_leaves_the_review_open_and_the_press_free() {
+    let mut page = reviewed(Turn::On);
+    let digest = pressed(&mut page);
+    let said = refusal("apply-declined.json");
+    assert_eq!(page.answered(&digest, apply_answer(Err(&said))), None);
+    let shown = view(&page);
+    let trouble = shown.trouble.unwrap();
+    assert_eq!((trouble.words.as_str(), trouble.fault), (DECLINED, false));
+    assert_eq!(page.operation().unwrap().target, digest);
+}
+
+#[test]
+fn a_stale_review_is_read_again_and_the_old_press_does_nothing() {
+    for name in ["apply-stale.json", "apply-changed-since-review.json"] {
+        let mut page = reviewed(Turn::On);
+        let old = page.operation().unwrap();
+        let digest = pressed(&mut page);
+        let answer = apply_answer(Err(&refusal(name)));
+        let Some(Request::Plan { review, turn }) = page.answered(&digest, answer) else {
+            panic!("{name}: the list is read again");
+        };
+        assert_eq!(turn, Turn::On);
+        assert_eq!(view(&page).notice, Some(CHANGED), "{name}");
+        assert_eq!(page.send(&old), None);
+        let mut newer = plan("stamp.json");
+        newer.digest = format!("sha256:{}", "b".repeat(64));
+        page.planned(review, Planned::Plan(Box::new(newer.clone())));
+        assert_eq!(page.send(&old), None, "{name}: the old press");
+        assert_eq!(view(&page).notice, Some(CHANGED));
+        assert_eq!(page.operation().unwrap().target, newer.digest);
+    }
+    let gone = CallError::Module(ErrorBody::new("plan_expired", "the plan expired"));
+    assert_eq!(apply_answer(Err(&gone)), Answer::Expired);
+}
+
+#[test]
+fn other_refusals_say_why_and_change_nothing() {
+    for (name, words) in [
+        ("apply-terminal.json", "There is no way to approve"),
+        (
+            "apply-non-owner.json",
+            "Only the user that CortexKit runs as",
+        ),
+    ] {
+        let mut page = reviewed(Turn::On);
+        let digest = pressed(&mut page);
+        page.answered(&digest, apply_answer(Err(&refusal(name))));
+        let trouble = view(&page).trouble.unwrap();
+        assert!(trouble.fault && trouble.words.starts_with(words), "{name}");
+        assert_eq!(page.standing(), Standing::Off);
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_named_and_nothing_can_be_turned_on() {
+    let mut page = page("status-unstamped.json");
+    let Some(Request::Plan { review, .. }) = page.open(Turn::On) else {
+        panic!("a plan");
+    };
+    page.planned(review, planned(Err(&refusal("stamp-unreadable.json"))));
+    let shown = view(&page);
+    assert!(shown.again && shown.operation.is_none());
+    assert_eq!(
+        shown.body,
+        ReviewBody::Unreadable(vec![
+            "CortexKit refused: configuration input must be a regular non-symlink file".into()
+        ])
+    );
+    // Where the module list says which file, it is named.
+    let modules = decode_modules(
+        json!({"stamped": false, "modules": [{"module_id": "d", "display_name": "Delta",
+            "gated": true, "status": "adopted", "file_error":
+                {"code": "path_invalid", "message": "It isn't a regular file.",
+                 "path": "/home/example/cortexkit/d.jsonc"}}]})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let state = SettingsState {
+        modules: Some(Ok(modules)),
+        ..SettingsState::default()
+    };
+    let named = page
+        .view(&state, &ModuleNames::default(), &|_| None)
+        .unwrap();
+    assert_eq!(
+        named.body,
+        ReviewBody::Unreadable(vec![
+            "Delta, /home/example/cortexkit/d.jsonc: It isn't a regular file.".into()
+        ])
+    );
+    let Some(Request::Plan { review, .. }) = page.again() else {
+        panic!("Try again reads the list again");
+    };
+    // A plan made in spite of an unreadable file names it as a refusal.
+    let mut refused = plan("stamp.json");
+    refused.refusals = serde_json::from_value(json!([
+        {"module_id": "daemon", "path": "", "code": "value_invalid", "message": "not a boolean"}
+    ]))
+    .unwrap();
+    page.planned(review, Planned::Plan(Box::new(refused)));
+    assert_eq!(page.operation(), None);
+    assert!(matches!(&view(&page).body, ReviewBody::Unreadable(lines)
+        if lines == &["Daemon: not a boolean".to_owned()]));
+}
+
+#[test]
+fn a_lost_answer_reads_once_and_shows_what_is_true() {
+    // It was turned on after all.
+    let mut page = reviewed(Turn::On);
+    let digest = pressed(&mut page);
+    let lost = CallError::OutcomeUnknown("no answer".into());
+    assert_eq!(page.answered(&digest, apply_answer(Err(&lost))), None);
+    assert!(page.unsettled() && page.operation().is_none());
+    let Some(Request::Read { serial }) = page.begin_read() else {
+        panic!("one read of the state");
+    };
+    assert_eq!(page.begin_read(), None, "and only one");
+    page.read_answered(serial, answers(status("status-stamped.json")));
+    assert_eq!(page.standing(), Standing::On);
+    assert!(!page.review_open());
+
+    // It wasn't: the review says so, and the person may press again.
+    let mut page = reviewed(Turn::On);
+    let digest = pressed(&mut page);
+    page.answered(&digest, Answer::Lost);
+    let Some(Request::Read { serial }) = page.begin_read() else {
+        panic!("one read of the state");
+    };
+    page.read_answered(serial, answers(status("status-unstamped.json")));
+    let trouble = view(&page).trouble.unwrap();
+    assert_eq!(trouble.words, no_reply(Turn::On));
+    assert_eq!(page.operation().unwrap().target, digest);
+
+    // Nobody can say: nothing can be pressed until a read has.
+    let mut page = reviewed(Turn::On);
+    let digest = pressed(&mut page);
+    page.answered(&digest, Answer::Lost);
+    let Some(Request::Read { serial }) = page.begin_read() else {
+        panic!("one read of the state");
+    };
+    page.read_answered(
+        serial,
+        Read {
+            status: Err("no".into()),
+            ..answers(ApprovalStatus::default())
+        },
+    );
+    assert_eq!(view(&page).body, ReviewBody::Says(NOT_KNOWN.into()));
+    assert_eq!((page.operation(), page.begin_read()), (None, None));
+    assert_eq!(page.again(), None);
+    let Some(Request::Read { serial }) = page.begin_read() else {
+        panic!("Try again reads the state once more");
+    };
+    page.read_answered(serial, answers(status("status-unstamped.json")));
+    assert!(page.operation().is_some());
+}
+
+#[test]
+fn a_read_begun_before_the_answer_was_lost_settles_nothing() {
+    let mut page = reviewed(Turn::On);
+    page.recheck();
+    let Some(Request::Read { serial: early }) = page.begin_read() else {
+        panic!("a read");
+    };
+    let digest = pressed(&mut page);
+    page.answered(&digest, Answer::Lost);
+    page.read_answered(early, answers(status("status-unstamped.json")));
+    assert!(page.unsettled() && page.operation().is_none());
+    assert!(page.begin_read().is_some());
+}
+
+#[test]
+fn closing_gives_an_unsent_plan_back_and_leaves_a_sent_one() {
+    let mut page = reviewed(Turn::On);
+    let digest = page.operation().unwrap().target;
+    assert_eq!(page.close(), Some(Request::Discard(digest)));
+    assert!(!page.review_open());
+
+    let mut page = reviewed(Turn::On);
+    let digest = pressed(&mut page);
+    assert_eq!(page.close(), None);
+    assert!(!page.review_open());
+    // Opened again while the check is out, it shows the same review.
+    assert_eq!(page.open(Turn::On), None);
+    assert!(view(&page).waiting);
+    page.close();
+    page.answered(&digest, Answer::Done);
+    assert_eq!(page.standing(), Standing::On);
+}
+
+#[test]
+fn a_plan_for_a_closed_review_is_given_back() {
+    let mut page = page("status-unstamped.json");
+    let Some(Request::Plan { review, .. }) = page.open(Turn::On) else {
+        panic!("a plan");
+    };
+    assert_eq!(page.close(), None);
+    let made = plan("stamp.json");
+    assert_eq!(
+        page.planned(review, Planned::Plan(Box::new(made.clone()))),
+        Some(Request::Discard(made.digest))
+    );
+}
+
+fn changed_file(name: &str) -> Waiting {
+    let mut view = read("config-stamp-v1", name)["reply"]["view"].clone();
+    view["settings_file_change"] = json!({"files": [
+        {"module_id": "a", "layer": "user", "path": "/home/example/cortexkit/a.jsonc"}
+    ]});
+    let plan = decode_plan(&bytes(&json!({"view": view}))).unwrap();
+    let mut files = Waiting::default();
+    files.recheck();
+    let serial = files.begin_read().unwrap();
+    files.read_answered(serial, file_change::Read::Plan(Box::new(plan)));
+    files
+}
+
+#[test]
+fn what_waits_is_one_row_for_all_settings_and_one_for_each_program() {
+    let mut on = decode_approval(&bytes(&read(
+        "config-settings-v1",
+        "status-update.reply.json",
+    )))
+    .unwrap();
+    on.waiting_programs = serde_json::from_value(json!([
+        {"module_id": "zeta", "code": "needs_approval", "message": "Approve it."},
+        {"module_id": "beta", "code": "withdrawn_version", "message": "It was withdrawn."},
+    ]))
+    .unwrap();
+    let rows = |page: &Approval, files: &Waiting| -> Vec<(String, String, bool)> {
+        page.waiting(files, &SettingsState::default(), &ModuleNames::default())
+            .into_iter()
+            .map(|row| (row.title, row.about, row.review))
+            .collect()
+    };
+    let row = |title: &str, about: &str, review| (title.to_owned(), about.to_owned(), review);
+    let mut page = Approval::default();
+    reread(&mut page, answers(on.clone()));
+    // Without the change itself, the update's note still counts its line.
+    assert_eq!(
+        rows(&page, &Waiting::default()),
+        [
+            row("1 setting changed", "A", false),
+            row("Beta", "It was withdrawn.", false),
+            row(
+                "Zeta was replaced",
+                "Its program file isn\u{2019}t from a CortexKit release",
+                true
+            ),
+        ]
+    );
+    // The change touches /limit, the note /proxy.
+    assert_eq!(
+        rows(&page, &changed_file("pending-proposal.json"))[0],
+        row("2 settings changed", "A", true)
+    );
+    // Nothing waits where approval is off.
+    on.on = Some(false);
+    reread(&mut page, answers(on));
+    assert!(rows(&page, &changed_file("pending-proposal.json")).is_empty());
+}
+
+/// The offer stands only where it can be taken and was never answered.
+#[test]
+fn the_protection_is_offered_until_it_is_answered() {
+    let never = |since: Value| {
+        let mut reply = read("config-stamp-v1", "status-unstamped.json")["reply"].clone();
+        reply["status"]["approval"] = json!({"on": false, "since_ms": since});
+        answers(decode_approval(&bytes(&reply)).unwrap())
+    };
+    let with = |read: Read| {
+        let mut page = Approval::default();
+        reread(&mut page, read);
+        page
+    };
+    let mut page = with(never(Value::Null));
+    assert!(page.invites() && page.undecided());
+    assert!(page.decline_invite() && !page.decline_invite());
+    assert!(!page.invites() && !page.undecided());
+    reread(&mut page, never(Value::Null));
+    assert!(!page.invites(), "it isn't asked again");
+
+    // Somebody turned it off, or the service doesn't say whether.
+    assert!(!with(never(json!(1_798_121_100_000_i64))).invites());
+    assert!(!with(answers(status("status-unstamped.json"))).invites());
+    assert!(!with(answers(status("status-stamped.json"))).invites());
+    // Nobody can be asked here, or it isn't known whether.
+    for cant in [None, Some(prompt("setup_required", "Set it up."))] {
+        let read = Read {
+            prompt: cant,
+            ..never(Value::Null)
+        };
+        assert!(!with(read).invites());
+    }
+    // An older service, whose updates would stop with it on.
+    let old = Read {
+        served: Served::No,
+        ..never(Value::Null)
+    };
+    assert!(!with(old).invites());
+
+    // Turned on and off again here, before the service has said since when.
+    let mut page = with(never(Value::Null));
+    let Some(Request::Plan { review, .. }) = page.open(Turn::On) else {
+        panic!("a plan");
+    };
+    page.planned(review, planned(Ok(plan("stamp.json"))));
+    let digest = pressed(&mut page);
+    page.answered(&digest, Answer::Done);
+    assert!(!page.invites());
+}
+
+fn shown_notes(name: &str) -> Vec<crate::wire::settings::approval::Note> {
+    decode_show(&bytes(&read("config-settings-v1", name)))
+        .unwrap()
+        .notes
+}
+
+#[test]
+fn an_updates_notes_stand_on_the_rows_they_are_about() {
+    let notes = shown_notes("show-update.reply.json");
+    let here = DraftKey::new("a", Level::User);
+    let line = |message: &str, offers| RowNote {
+        message: message.into(),
+        offers,
+    };
+    assert_eq!(
+        row_notes(&notes, &here, "/interval"),
+        RowNotes {
+            tag: None,
+            lines: vec![line(
+                "Version 1.4.0 suggests 30 instead of 60.",
+                Use::Value(json!(30))
+            )]
+        }
+    );
+    assert_eq!(
+        row_notes(&notes, &here, "/language"),
+        RowNotes {
+            tag: Some("New in 1.4.0".into()),
+            lines: Vec::new()
+        }
+    );
+    let proxy = row_notes(&notes, &here, "/proxy");
+    assert_eq!(proxy.tag.as_deref(), Some("New in 1.4.0"));
+    assert!(proxy.waits());
+    assert_eq!(
+        row_notes(&notes, &here, "/threads").lines,
+        [line(
+            "Version 1.4.0 doesn't accept 32 any more, so 4 applies.",
+            Use::Nothing
+        )]
+    );
+    assert!(row_notes(&notes, &here, "/other").is_empty());
+    let project = DraftKey::new("a", Level::Project("P".into()));
+    assert!(row_notes(&notes, &project, "/interval").is_empty());
+}
+
+#[test]
+fn a_note_offers_only_what_it_carries() {
+    let mut notes = shown_notes("show-update.kept.reply.json");
+    let here = DraftKey::new("a", Level::User);
+    notes[0].suggested = None;
+    assert_eq!(
+        row_notes(&notes, &here, "/interval").lines[0].offers,
+        Use::Nothing
+    );
+    notes[0].code = "later".into();
+    notes[0].suggested = Some(json!(30));
+    let row = row_notes(&notes, &here, "/interval");
+    assert_eq!(row.lines[0].offers, Use::Nothing);
+    assert_eq!(row.lines[0].message, notes[0].message);
+}
+
+#[test]
+fn a_button_names_a_word_or_a_number() {
+    for (value, label) in [
+        (json!(30), "Use 30"),
+        (json!(0.5), "Use 0.5"),
+        (json!("fast"), "Use fast"),
+        (json!("two words"), "Use the suggested value"),
+        (json!(""), "Use the suggested value"),
+        (json!(true), "Use the suggested value"),
+        (json!([1]), "Use the suggested value"),
+    ] {
+        assert_eq!(use_label(&value), label, "{value}");
+    }
+}
+
+#[test]
+fn the_review_says_a_value_as_its_page_does_and_a_list_whole() {
+    let schema = decode_schema(
+        json!({"module_id": "a", "schema_digest": format!("sha256:{}", "a".repeat(64)),
+            "schema": {"type": "object", "properties": {
+                "sync": {"type": "boolean"},
+                "level": {"oneOf": [{"const": 1, "title": "Low"}, {"const": 2, "title": "High"}]},
+                "keeper": {"oneOf": [{"const": "local-only", "title": "This computer"},
+                    {"const": "anywhere"}]},
+                "provider": {"type": "string", "enum": ["local_ai", "openai-compatible"]},
+                "folders": {"type": "array", "items": {"type": "string"}}}}})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let says = |path: &str, value: Value| {
+        let known = crate::panes::settings::editing::known_field(&schema, path);
+        approved_value(Some(&value), known)
+    };
+    let plain = |words: &str| (words.to_owned(), false);
+    let code = |words: &str| (words.to_owned(), true);
+    assert_eq!(says("/sync", json!(true)), plain("On"));
+    assert_eq!(says("/sync", json!(false)), plain("Off"));
+    assert_eq!(says("/level", json!(2)), plain("High"));
+    let (folders, as_code) = says("/folders", json!(["one", "two"]));
+    assert!(folders.contains("one") && folders.contains("two") && !as_code);
+    assert_eq!(says("/unknown", json!(true)), plain("true"));
+    // A choice goes by its title, and without one it keeps its spelling.
+    assert_eq!(says("/keeper", json!("local-only")), plain("This computer"));
+    assert_eq!(says("/keeper", json!("anywhere")), code("anywhere"));
+    assert_eq!(
+        says("/provider", json!("openai-compatible")),
+        code("openai-compatible")
+    );
+    assert_eq!(says("/provider", json!("not_listed")), code("not_listed"));
+}
+
+/// No recorded reply says since when approval is on, or where a program
+/// comes from.
+#[test]
+fn a_time_and_an_origin_show_once_the_service_gives_them() {
+    let mut reply = read("config-stamp-v1", "status-stamped.json")["reply"].clone();
+    reply["status"]["approval"] = json!({"on": true, "since_ms": 1_798_121_100_000_i64});
+    let mut page = Approval::default();
+    reread(&mut page, answers(decode_approval(&bytes(&reply)).unwrap()));
+    assert_eq!(
+        page.standing_words(Zone::Utc).as_deref(),
+        Some("On since 24 December 2026")
+    );
+
+    let mut reply = read("config-stamp-v1", "stamp.json")["reply"].clone();
+    let row = |module: &str, origin: &str, signer: Value| {
+        json!({"module_id": module, "name": module, "path": format!("/example/{module}"),
+            "origin": origin, "signer": signer})
+    };
+    let signed = json!({"state": "signed", "name": "Example Inc", "team": "ABCDE12345"});
+    reply["view"]["programs"] = json!([
+        row("a", "release", signed.clone()),
+        row("b", "release", json!({"state": "invalid"})),
+        row("c", "development", signed),
+        row("c", "a later word", json!({"state": "invalid"})),
+        row("c", "other", json!({"state": "unsigned"})),
+        row("c", "other", json!({"state": "not_checked"})),
+        row("c", "other", json!({"state": "a later word"})),
+        row("c", "other", Value::Null)
+    ]);
+    let plan = decode_plan(&bytes(&reply)).unwrap();
+    let (releases, others) =
+        approved_programs(&plan, &SettingsState::default(), &ModuleNames::default());
+    assert_eq!(
+        releases.as_deref(),
+        Some("2 programs from CortexKit releases")
+    );
+    let others: Vec<_> = others
+        .iter()
+        .map(|p| {
+            let signer = p.signer.as_ref();
+            (
+                p.module_id.as_str(),
+                p.path.as_deref(),
+                signer.map(|signer| (signer.words.as_str(), signer.warns)),
+            )
+        })
+        .collect();
+    let c = |signer| ("c", Some("/example/c"), signer);
+    assert_eq!(
+        others,
+        [
+            c(Some(("Signed by Example Inc", false))),
+            c(Some(("The signature doesn\u{2019}t fit this file", true))),
+            c(Some(("Not signed", false))),
+            c(None),
+            c(None),
+            c(None),
+            ("d", None, None),
+        ]
+    );
+}

@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/vault-access-approval-vectors-v1.1/cases.json",
+    "category": "account-id",
+    "sha256": "be9a095426923549bdaf74af585f2d089b17c76495129658c8b47f122ba35547",
+    "reason": "The word `required` in the Credential Vault's list of what a provider's sign-in asks for, not an account."
+  },
+  {
+    "path": "fixtures/vault-access-approval-vectors-v1.1/cases.json",
+    "category": "host",
+    "sha256": "be9a095426923549bdaf74af585f2d089b17c76495129658c8b47f122ba35547",
+    "reason": "AKI.IO, IO.NET and above.dev are the names of model providers in the Credential Vault's list, not addresses that were visited."
+  },
+  {
+    "path": "fixtures/vault-access-approval-vectors-v1.1/login-providers.gateway.json",
+    "category": "account-id",
+    "sha256": "36b6fd94c19bf4eea621df91364ee3f239936b8417d15b6d6f0b35efe380b30b",
+    "reason": "The word `required` in the Credential Vault's list of what a provider's sign-in asks for, not an account."
+  },
+  {
+    "path": "fixtures/vault-access-approval-vectors-v1.1/login-providers.gateway.json",
+    "category": "host",
+    "sha256": "36b6fd94c19bf4eea621df91364ee3f239936b8417d15b6d6f0b35efe380b30b",
+    "reason": "AKI.IO, IO.NET and above.dev are the names of model providers in the Credential Vault's list, not addresses that were visited."
+  }
+]

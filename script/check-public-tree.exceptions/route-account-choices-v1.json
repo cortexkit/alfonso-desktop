@@ -1,0 +1,32 @@
+[
+  {
+    "path": "fixtures/route-account-choices-v1/README.md",
+    "category": "account-id",
+    "sha256": "d480c732584916553a93b9000d59290bd83c4340fba4c124100bd228dd547b97",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-account-choices-v1/every-provider.json",
+    "category": "account-id",
+    "sha256": "68750175c28fda7e71eed112c741fd584a51b8f8cf1902c9480c7d078db88142",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-account-choices-v1/paired-app.json",
+    "category": "account-id",
+    "sha256": "68750175c28fda7e71eed112c741fd584a51b8f8cf1902c9480c7d078db88142",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-account-choices-v1/provider-filter.json",
+    "category": "account-id",
+    "sha256": "52df7e6eb7b28a57801584ba9fa37cdc36dcc02c3c4920e30c5645c96c958d41",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-account-choices-v1/unknown-member.json",
+    "category": "account-id",
+    "sha256": "ad7b05d834c09634e71fa37e2b0ceba230179a3d240c37841cd48744336053cf",
+    "reason": "Invented account names in AI Model Routing's samples."
+  }
+]

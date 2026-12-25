@@ -1,0 +1,1086 @@
+//! The Questions row, driven through the real row as the person drives it:
+//! Change…, the box, the slider by keyboard, pointer and screen reader,
+//! Inherit from Settings, Cancel and Save. A stand-in
+//! Prefrontal answers the configuration reads and records each
+//! `agent.configure`, which are counted apart from the reads.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use alfonso_core::panes::autonomy_level::STOPS;
+use alfonso_core::wire::Op;
+use alfonso_core::wire::agent_configuration::{Hint, HintKind};
+use rune::accesskit::{Action, ActionData};
+use rune::{Key, KeyEvent, Runtime};
+use serde_json::{Value, json};
+use subc_client_rs::CallError;
+
+use super::*;
+use crate::dialog::details::scenes;
+use crate::dialog::details::tests::{Calls, default_reply, press, sent, show, text, window};
+use crate::screen_tests::{rect_of, settle};
+
+mod paired;
+/// The row's states drawn for the comparison with the reference pictures. Its
+/// file sits with the Details dialog's other tests.
+#[path = "../tests/questions_pictures.rs"]
+mod pictures;
+
+/// How the stand-in answers the next `agent.configure`.
+pub(super) enum Answer {
+    /// It saves the change and moves the revision on.
+    Save,
+    /// It refuses with this error frame.
+    Refuse(Value),
+    /// Its answer can't be read: the change may have been saved.
+    Unreadable,
+}
+
+/// What the stand-in Prefrontal holds for the Fonso.
+pub(super) struct Server {
+    pub(super) revision: u64,
+    /// The Fonso's own number as the read gives it; `None` leaves the
+    /// member out, which means the Fonso follows Settings.
+    pub(super) level: Option<Value>,
+    pub(super) supported: bool,
+    pub(super) answers: VecDeque<Answer>,
+}
+
+impl Server {
+    pub(super) fn holding(revision: u64, level: Option<Value>) -> Self {
+        Self {
+            revision,
+            level,
+            supported: true,
+            answers: VecDeque::new(),
+        }
+    }
+
+    pub(super) fn read(&self) -> Value {
+        let mut result = json!({
+            "revision": self.revision, "persona": {"id": "reader"},
+            "capabilities": [], "flows": [], "skills": []
+        });
+        if self.supported {
+            result["supportsAutonomyLevel"] = json!(true);
+        }
+        if let Some(level) = &self.level {
+            result["autonomyLevel"] = level.clone();
+        }
+        json!({ "result": result })
+    }
+
+    /// Answers one `agent.configure` as the next scripted answer says.
+    pub(super) fn configure(&mut self, params: &Value) -> Result<Vec<u8>, CallError> {
+        match self.answers.pop_front().unwrap_or(Answer::Save) {
+            Answer::Save => {
+                self.revision += 1;
+                let level = &params["changes"][0]["level"];
+                self.level = (!level.is_null()).then(|| level.clone());
+                Ok(json!({"result": {"revision": self.revision}})
+                    .to_string()
+                    .into_bytes())
+            }
+            Answer::Refuse(frame) => Err(scenes::refusal(frame)),
+            Answer::Unreadable => Ok(b"{}".to_vec()),
+        }
+    }
+}
+
+type Held = Rc<RefCell<Server>>;
+
+/// The details window, with the stand-in answering for the Fonso.
+fn app(server: Server) -> (Runtime<App>, String, Calls, Held) {
+    let (mut rt, agent, calls) = window();
+    let server = Rc::new(RefCell::new(server));
+    let (seen, held) = (calls.clone(), server.clone());
+    rt.update(|s, _| {
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| match op {
+            Op::CoreAgentConfiguration => {
+                seen.borrow_mut().push((op, params));
+                Ok(held.borrow().read().to_string().into_bytes())
+            }
+            Op::CoreAgentConfigure => {
+                seen.borrow_mut().push((op, params.clone()));
+                held.borrow_mut().configure(&params)
+            }
+            _ => default_reply(&seen, op, params),
+        }));
+    });
+    (rt, agent, calls, server)
+}
+
+pub(super) fn until(rt: &mut Runtime<App>, what: &str, test: impl Fn(&Runtime<App>) -> bool) {
+    for _ in 0..80 {
+        if test(rt) {
+            return;
+        }
+        settle(rt, 1);
+    }
+    panic!("never came: {what}");
+}
+
+/// A recorded call has no live watch: the watch's first frame is given
+/// here, which starts a generation whose read is then made.
+pub(super) fn watch_starts(rt: &mut Runtime<App>, agent: &str) {
+    let hint = Hint {
+        agent: agent.to_owned(),
+        kind: HintKind::Resync,
+        revision: None,
+    };
+    rt.update(|s, _| configurations::hinted(&mut s.data, &hint));
+    until(rt, "a read under the watch", |rt| {
+        writable(&rt.state, agent).is_some()
+    });
+}
+
+/// The details open, with the Fonso's read current under its watch.
+fn ready(server: Server) -> (Runtime<App>, String, Calls, Held) {
+    let (mut rt, agent, calls, server) = app(server);
+    show(&mut rt, &agent);
+    watch_starts(&mut rt, &agent);
+    settle(&mut rt, 2);
+    (rt, agent, calls, server)
+}
+
+pub(super) fn questions(rt: &Runtime<App>) -> &Questions {
+    &opened(&rt.state, crate::state::FIRST)
+        .expect("the details are open")
+        .questions
+}
+
+pub(super) fn editor(rt: &Runtime<App>) -> &Editor {
+    questions(rt).editor.as_ref().expect("the editor is open")
+}
+
+pub(super) fn box_text(rt: &Runtime<App>) -> String {
+    editor(rt).field.text.clone()
+}
+
+pub(super) fn staged(rt: &Runtime<App>) -> Option<Change> {
+    editor(rt).draft().change()
+}
+
+pub(super) fn level(text: &str) -> Level {
+    Level::parse_text(text).unwrap()
+}
+
+pub(super) fn configures(calls: &Calls) -> Vec<Value> {
+    sent(calls, Op::CoreAgentConfigure)
+}
+
+fn reads(calls: &Calls) -> usize {
+    sent(calls, Op::CoreAgentConfiguration).len()
+}
+
+pub(super) fn slider() -> String {
+    level::slider_key(LEVEL)
+}
+
+/// Where the knob's centre stands on the slider at `value`: the knob is as
+/// wide as twice the slider's inset at each end.
+fn on_slider(rt: &Runtime<App>, value: f32) -> (f32, f32) {
+    let [x, y, w, h] = rect_of(rt, &slider()).expect("the slider is drawn");
+    let knob = 18.;
+    (x + knob / 2. + value * (w - knob), y + h / 2.)
+}
+
+/// A pointer picks the stop at `at` in the stops: pressed on the track
+/// there, nudged and let go, so a press that lands on the knob moves it
+/// too.
+pub(super) fn pick(rt: &mut Runtime<App>, at: usize) {
+    let (x, y) = on_slider(rt, STOPS[at].get() as f32);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 1., y);
+    rt.pointer_move(x, y);
+    rt.pointer_up(x, y);
+    settle(rt, 3);
+}
+
+pub(super) fn tap(rt: &mut Runtime<App>, key: Key) {
+    rt.key(KeyEvent::from(key));
+    settle(rt, 3);
+}
+
+pub(super) fn focus(rt: &mut Runtime<App>, key: &str) {
+    assert!(rt.accessibility_action(key, Action::Focus, None), "{key}");
+    settle(rt, 2);
+}
+
+/// What a screen reader says the slider is at.
+fn spoken(rt: &Runtime<App>) -> Option<String> {
+    let tree = rt.accessibility_tree();
+    let key = slider();
+    tree.nodes
+        .iter()
+        .find(|(_, node)| node.author_id() == Some(key.as_str()))
+        .and_then(|(_, node)| node.value().map(str::to_owned))
+}
+
+/// Save's press exactly as shown now, to make later, after what the editor
+/// holds has changed under it. A pointer held on Save while it is drawn again
+/// never reaches the redrawn button, so only a kept press can show what an
+/// earlier drawing's press does.
+pub(super) fn held_save(rt: &Runtime<App>) -> impl Fn(&mut App, &mut Tx) + use<> {
+    held_save_in(rt, rt.state.windows.id_of(crate::state::FIRST))
+}
+
+/// The same, in the window `window`.
+fn held_save_in(rt: &Runtime<App>, window: WindowId) -> impl Fn(&mut App, &mut Tx) + use<> {
+    let s = &rt.state;
+    let opened = opened(s, window).unwrap();
+    let painted = {
+        let mut button = opened.questions.button.borrow_mut();
+        let (last, revision) = &mut *button;
+        Painted::bind(
+            last,
+            revision,
+            drawn(s, opened, window),
+            alfonso_core::panes::hire::SAVE,
+        )
+    };
+    assert!(painted.painted(), "Save was drawn for this change");
+    move |s: &mut App, tx: &mut Tx| press_save(s, &painted, tx)
+}
+
+/// The one change a configure carried.
+pub(super) fn change_of(params: &Value) -> Value {
+    let [change] = params["changes"].as_array().unwrap().as_slice() else {
+        panic!("one change: {params}")
+    };
+    change.clone()
+}
+
+#[test]
+fn the_row_follows_purpose_and_says_the_saved_choice_without_guessing() {
+    let (rt, _, calls, _) = ready(Server::holding(3, None));
+    assert!(text(
+        &rt,
+        "If you don\u{2019}t answer: Inherit from Settings"
+    ));
+    let [_, purpose, ..] = rect_of(&rt, "details-purpose-row").unwrap();
+    let [_, row, ..] = rect_of(&rt, ROW).unwrap();
+    let [_, persona, ..] = rect_of(&rt, "details-persona-row").unwrap();
+    assert!(
+        purpose < row && row < persona,
+        "Questions comes after Purpose"
+    );
+    assert!(rect_of(&rt, CHANGE).is_some());
+    assert!(configures(&calls).is_empty());
+    drop(rt);
+
+    let (rt, _, _, _) = ready(Server::holding(3, Some(json!(0.372))));
+    assert!(text(&rt, "If you don\u{2019}t answer: 0.372"));
+    drop(rt);
+
+    // A service that says nothing of support: no row, and no change.
+    let mut older = Server::holding(3, Some(json!(0.372)));
+    older.supported = false;
+    let (mut rt, agent, calls, _) = app(older);
+    show(&mut rt, &agent);
+    let hint = Hint {
+        agent: agent.clone(),
+        kind: HintKind::Resync,
+        revision: None,
+    };
+    rt.update(|s, _| configurations::hinted(&mut s.data, &hint));
+    settle(&mut rt, 6);
+    assert!(
+        rt.state
+            .data
+            .configurations
+            .of(&agent)
+            .unwrap()
+            .read
+            .is_some()
+    );
+    assert!(text(&rt, "Made of"), "the rest of the details stay");
+    assert!(rect_of(&rt, ROW).is_none());
+    assert!(rect_of(&rt, CHANGE).is_none());
+    assert!(configures(&calls).is_empty());
+}
+
+#[test]
+fn opening_and_moving_focus_read_and_send_nothing_more() {
+    let (mut rt, _, calls, _) = ready(Server::holding(3, Some(json!(0.3))));
+    let before = reads(&calls);
+    press(&mut rt, CHANGE);
+    assert_eq!(box_text(&rt), "0.3");
+    assert_eq!(staged(&rt), None, "an untouched editor stages nothing");
+    focus(&mut rt, &slider());
+    focus(&mut rt, INHERIT);
+    focus(&mut rt, FIELD);
+    settle(&mut rt, 4);
+    assert_eq!(reads(&calls), before);
+    assert!(configures(&calls).is_empty());
+    assert!(questions(&rt).editing());
+}
+
+#[test]
+fn keys_and_a_screen_reader_go_from_the_exact_number_to_the_next_stop() {
+    let (mut rt, _, calls, _) = ready(Server::holding(3, Some(json!(0.372))));
+    press(&mut rt, CHANGE);
+    focus(&mut rt, &slider());
+    assert_eq!(box_text(&rt), "0.372", "focus moves nothing");
+    tap(&mut rt, Key::Right);
+    assert_eq!(box_text(&rt), "0.4");
+    tap(&mut rt, Key::Right);
+    assert_eq!(box_text(&rt), "0.9");
+    tap(&mut rt, Key::Left);
+    tap(&mut rt, Key::Left);
+    assert_eq!(box_text(&rt), "0");
+    tap(&mut rt, Key::PageUp);
+    assert_eq!(box_text(&rt), "0.4", "a page key moves one stop");
+    assert!(rt.accessibility_action(&slider(), Action::Increment, None));
+    settle(&mut rt, 3);
+    assert_eq!(box_text(&rt), "0.9");
+    assert!(rt.accessibility_action(&slider(), Action::Decrement, None));
+    settle(&mut rt, 3);
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.4"))));
+    assert_eq!(spoken(&rt).as_deref(), Some("0.4"));
+    // A value a screen reader sets goes to the stop nearest it.
+    assert!(rt.accessibility_action(
+        &slider(),
+        Action::SetValue,
+        Some(ActionData::NumericValue(0.7))
+    ));
+    settle(&mut rt, 3);
+    assert_eq!(box_text(&rt), "0.9");
+    tap(&mut rt, Key::End);
+    assert_eq!(box_text(&rt), "1");
+    tap(&mut rt, Key::Right);
+    assert_eq!(box_text(&rt), "1", "no stop above 1");
+    tap(&mut rt, Key::Home);
+    assert_eq!(staged(&rt), Some(Change::Set(Level::MIN)));
+    tap(&mut rt, Key::Left);
+    assert_eq!(box_text(&rt), "0", "no stop below 0");
+    assert!(configures(&calls).is_empty(), "nothing is sent before Save");
+}
+
+#[test]
+fn each_stop_sets_its_number_and_save_sends_it_once() {
+    let (mut rt, agent, calls, server) = ready(Server::holding(3, Some(json!(0.372))));
+    press(&mut rt, CHANGE);
+    // Partial typing gives way to a stop.
+    tap(&mut rt, Key::Text("5".into()));
+    assert_eq!(box_text(&rt), "0.3725");
+    for (at, expected) in [(3, "1"), (0, "0"), (1, "0.4"), (2, "0.9")] {
+        pick(&mut rt, at);
+        assert_eq!(box_text(&rt), expected);
+        assert_eq!(staged(&rt), Some(Change::Set(level(expected))));
+    }
+    assert!(configures(&calls).is_empty());
+    let reads_before = reads(&calls);
+    crate::gate::take_authorized();
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    let [params] = sent.as_slice() else {
+        panic!("one configure, got {sent:?}")
+    };
+    assert_eq!(params["agentId"], json!(agent));
+    assert_eq!(params["expectedRevision"], json!(3));
+    assert!(params["requestKey"].is_string());
+    assert_eq!(
+        params["changes"],
+        json!([{"kind": "autonomy", "level": 0.9}])
+    );
+    assert_eq!(crate::gate::take_authorized().len(), 1);
+    until(&mut rt, "the saved number shown", |rt| {
+        text(rt, "If you don\u{2019}t answer: 0.9")
+    });
+    assert!(!questions(&rt).editing());
+    assert_eq!(reads(&calls), reads_before + 1, "a success reads once");
+    assert_eq!(server.borrow().level, Some(json!(0.9)));
+    settle(&mut rt, 6);
+    assert_eq!(configures(&calls).len(), 1, "no second send");
+}
+
+#[test]
+fn typed_text_stays_as_typed_and_only_a_whole_number_in_range_can_save() {
+    let (mut rt, _, calls, _) = ready(Server::holding(2, None));
+    press(&mut rt, CHANGE);
+    assert_eq!(box_text(&rt), "");
+    for (typed, change) in [
+        ("0.", Some(Change::Set(Level::MIN))),
+        (".4", Some(Change::Set(level("0.4")))),
+        ("00.3720", Some(Change::Set(level("0.372")))),
+        ("0.372", Some(Change::Set(level("0.372")))),
+        ("-0", None),
+        ("1.5", None),
+        ("1e-2", None),
+        ("0,4", None),
+        ("", None),
+    ] {
+        rt.update(|s, _| {
+            let window = s.windows.first_id();
+            let editor = opened_mut(s, window)
+                .and_then(|opened| opened.questions.editor.as_mut())
+                .unwrap();
+            editor.field = TextEdit::new(typed);
+        });
+        settle(&mut rt, 3);
+        assert_eq!(box_text(&rt), typed, "never reformatted");
+        assert_eq!(staged(&rt), change, "{typed:?}");
+        let note = text(&rt, INVALID);
+        assert_eq!(note, change.is_none() && !typed.is_empty(), "{typed:?}");
+        let save_ready = drawn(
+            &rt.state,
+            opened(&rt.state, crate::state::FIRST).unwrap(),
+            rt.state.windows.first_id(),
+        )
+        .is_some();
+        assert_eq!(save_ready, change.is_some(), "{typed:?}");
+    }
+    // Empty text after a valid number is no choice to follow Settings.
+    press(&mut rt, SAVE);
+    focus(&mut rt, CANCEL);
+    assert_eq!(box_text(&rt), "", "losing focus changes nothing");
+    assert!(configures(&calls).is_empty());
+    // Typing by keys reaches the box as the person typed it.
+    focus(&mut rt, FIELD);
+    tap(&mut rt, Key::Text("0.372".into()));
+    assert_eq!(box_text(&rt), "0.372");
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.372"))));
+    tap(&mut rt, Key::Enter);
+    assert_eq!(
+        configures(&calls).iter().map(change_of).collect::<Vec<_>>(),
+        [json!({"kind": "autonomy", "level": 0.372})],
+        "Return in the box saves once"
+    );
+}
+
+#[test]
+fn following_settings_reads_as_such_and_always_wait_saves_a_numeric_zero() {
+    let (mut rt, _, calls, _) = ready(Server::holding(0, None));
+    press(&mut rt, CHANGE);
+    assert!(text(
+        &rt,
+        "If you don\u{2019}t answer: Inherit from Settings"
+    ));
+    assert_eq!(spoken(&rt).as_deref(), Some(level::INHERIT));
+    assert!(rect_of(&rt, FIELD).is_some(), "the box stays for typing");
+    let nothing_yet = drawn(
+        &rt.state,
+        opened(&rt.state, crate::state::FIRST).unwrap(),
+        rt.state.windows.first_id(),
+    );
+    assert!(nothing_yet.is_none(), "nothing to save yet");
+    // The first step up from following Settings is the stop above the
+    // lower end the slider rests at.
+    focus(&mut rt, &slider());
+    tap(&mut rt, Key::Right);
+    assert_eq!(box_text(&rt), "0.4");
+    press(&mut rt, INHERIT);
+    assert_eq!(box_text(&rt), "");
+    assert_eq!(staged(&rt), Some(Change::Inherit));
+    // Already following Settings: Inherit from Settings has nothing to
+    // stage, and Save nothing to send.
+    press(&mut rt, SAVE);
+    assert!(configures(&calls).is_empty());
+    pick(&mut rt, 0);
+    assert_eq!(staged(&rt), Some(Change::Set(Level::MIN)));
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    let [params] = sent.as_slice() else {
+        panic!("one configure, got {sent:?}")
+    };
+    assert_eq!(params["expectedRevision"], json!(0));
+    let level = &change_of(params)["level"];
+    assert!(level.is_number() && level.as_f64() == Some(0.), "{level}");
+}
+
+#[test]
+fn removing_an_override_sends_null_and_cancel_or_escape_change_nothing() {
+    let (mut rt, _, calls, _) = ready(Server::holding(4, Some(json!(0.5))));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 2);
+    press(&mut rt, CANCEL);
+    assert!(!questions(&rt).editing());
+    assert!(text(&rt, "If you don\u{2019}t answer: 0.5"));
+    press(&mut rt, CHANGE);
+    assert_eq!(box_text(&rt), "0.5", "a cancelled draft is gone");
+    pick(&mut rt, 1);
+    tap(&mut rt, Key::Escape);
+    assert!(!questions(&rt).editing());
+    assert!(configures(&calls).is_empty());
+
+    press(&mut rt, CHANGE);
+    press(&mut rt, INHERIT);
+    assert!(text(
+        &rt,
+        "If you don\u{2019}t answer: Inherit from Settings"
+    ));
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    let [params] = sent.as_slice() else {
+        panic!("one configure, got {sent:?}")
+    };
+    assert_eq!(
+        params["changes"],
+        json!([{"kind": "autonomy", "level": null}])
+    );
+    until(&mut rt, "the row follows Settings", |rt| {
+        text(rt, "If you don\u{2019}t answer: Inherit from Settings")
+    });
+}
+
+#[test]
+fn a_pointer_settles_on_the_nearest_stop_only_when_it_lets_go() {
+    let (mut rt, _, calls, _) = ready(Server::holding(1, Some(json!(0.372))));
+    press(&mut rt, CHANGE);
+    let at = |rt: &Runtime<App>, value: f32| on_slider(rt, value);
+    // A click on the knob that never moves it keeps the exact number.
+    let (kx, ky) = at(&rt, 0.372);
+    rt.pointer_move(kx, ky);
+    rt.pointer_down(kx, ky);
+    rt.pointer_up(kx, ky);
+    settle(&mut rt, 3);
+    assert_eq!(box_text(&rt), "0.372");
+    assert_eq!(staged(&rt), None);
+    // A press on the track goes to the stop nearest it; nothing is settled
+    // until release.
+    let (tx_, ty) = at(&rt, 0.8);
+    rt.pointer_move(tx_, ty);
+    rt.pointer_down(tx_, ty);
+    settle(&mut rt, 2);
+    assert_eq!(staged(&rt), None, "a held pointer stages nothing");
+    assert_eq!(editor(&rt).preview, Some(level("0.9")));
+    rt.pointer_up(tx_, ty);
+    settle(&mut rt, 3);
+    assert_eq!(box_text(&rt), "0.9");
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.9"))));
+    // Escape during a drag goes back to exactly what was staged.
+    let (dx, dy) = at(&rt, 0.9);
+    let (lx, _) = at(&rt, 0.5);
+    rt.pointer_move(dx, dy);
+    rt.pointer_down(dx, dy);
+    rt.pointer_move(lx, dy);
+    settle(&mut rt, 2);
+    assert_eq!(editor(&rt).preview, Some(level("0.4")));
+    rt.key(KeyEvent::from(Key::Escape));
+    settle(&mut rt, 2);
+    rt.pointer_up(lx, dy);
+    settle(&mut rt, 3);
+    assert_eq!(box_text(&rt), "0.9");
+    assert!(editor(&rt).preview.is_none());
+    assert!(configures(&calls).is_empty(), "a drag never writes");
+}
+
+#[test]
+fn a_refused_save_keeps_its_reason_and_a_conflict_reads_again() {
+    let mut server = Server::holding(1, None);
+    server.answers.push_back(Answer::Refuse(json!({
+        "code": "operator_carrier_required",
+        "message": "echo key-1234 level 0.9",
+    })));
+    let (mut rt, agent, calls, held) = ready(server);
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 2);
+    let reads_before = reads(&calls);
+    press(&mut rt, SAVE);
+    settle(&mut rt, 4);
+    assert_eq!(configures(&calls).len(), 1);
+    assert!(rect_of(&rt, NOTICE).is_some(), "the refusal's reason shows");
+    assert_eq!(reads(&calls), reads_before, "no read for a plain refusal");
+    assert!(questions(&rt).editing());
+
+    // The same change again, at the same revision: the same request, under
+    // the same key.
+    held.borrow_mut().answers.push_back(Answer::Refuse(json!({
+        "code": "configuration_changed",
+        "message": "changed",
+        "detail": {"currentRevision": 6},
+    })));
+    // A press drawn now is drawn over revision 1.
+    let early = held_save(&rt);
+    held.borrow_mut().revision = 6;
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "a retry is the same request");
+    // The conflict reads again; the read at revision 6 still follows
+    // Settings. The draft stays and the reason clears.
+    until(&mut rt, "the read at revision 6", |rt| {
+        held_revision(&rt.state, &agent) == Some(6)
+    });
+    settle(&mut rt, 3);
+    assert_eq!(reads(&calls), reads_before + 1);
+    assert_eq!(box_text(&rt), "0.9");
+    assert!(rect_of(&rt, NOTICE).is_none());
+    rt.update(|s, tx| early(s, tx));
+    settle(&mut rt, 3);
+    assert_eq!(
+        configures(&calls).len(),
+        2,
+        "a press drawn before the read sends nothing"
+    );
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2]["expectedRevision"], json!(6));
+    assert_ne!(sent[2]["requestKey"], sent[1]["requestKey"]);
+    assert_eq!(
+        change_of(&sent[2]),
+        json!({"kind": "autonomy", "level": 0.9})
+    );
+}
+
+#[test]
+fn a_read_that_already_holds_the_draft_leaves_nothing_to_save() {
+    let mut server = Server::holding(1, Some(json!(0.2)));
+    server.answers.push_back(Answer::Refuse(json!({
+        "code": "configuration_changed",
+        "message": "changed",
+        "detail": {"currentRevision": 2},
+    })));
+    let (mut rt, agent, calls, held) = ready(server);
+    press(&mut rt, CHANGE);
+    press(&mut rt, INHERIT);
+    {
+        let mut held = held.borrow_mut();
+        held.revision = 2;
+        held.level = None;
+    }
+    press(&mut rt, SAVE);
+    until(&mut rt, "the read at revision 2", |rt| {
+        held_revision(&rt.state, &agent) == Some(2)
+    });
+    settle(&mut rt, 3);
+    assert_eq!(staged(&rt), Some(Change::Inherit));
+    press(&mut rt, SAVE);
+    assert_eq!(configures(&calls).len(), 1, "inheritance is already saved");
+}
+
+#[test]
+fn a_retry_reuses_its_key_and_an_old_answer_never_settles_it() {
+    let mut server = Server::holding(5, None);
+    server.answers.push_back(Answer::Unreadable);
+    let (mut rt, _, calls, held) = ready(server);
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    let reads_before = reads(&calls);
+    let mut first = None;
+    rt.update(|s, tx| {
+        held_press(s, tx);
+        first = questions_of(s).attempts.sending;
+    });
+    settle(&mut rt, 4);
+    assert!(
+        rect_of(&rt, NOTICE).is_some(),
+        "an unread answer may have saved"
+    );
+    assert_eq!(
+        reads(&calls),
+        reads_before,
+        "nothing is read again by itself"
+    );
+    assert_eq!(
+        configures(&calls).len(),
+        1,
+        "nothing is sent again by itself"
+    );
+    let first = first.expect("the first attempt was on its way");
+
+    // B: the same change again. A's answer, arriving again while B waits,
+    // is passed over; only B's own answer settles B.
+    let mut second = None;
+    rt.update(|s, tx| {
+        held_press(s, tx);
+        second = questions_of(s).attempts.sending;
+        let request = questions_of(s)
+            .attempts
+            .last
+            .as_ref()
+            .unwrap()
+            .request
+            .clone();
+        let window = s.windows.first_id();
+        let late = Saved {
+            attempt: first,
+            request,
+            result: Ok(alfonso_core::wire::agent_configuration::Configured { revision: 99 }),
+        };
+        assert!(!answered(s, window, late, tx));
+        assert_eq!(questions_of(s).attempts.sending, second);
+    });
+    let second = second.expect("the retry was on its way");
+    assert_ne!(first, second, "each attempt is told apart");
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "same key, same change");
+    until(&mut rt, "the retry's success", |rt| {
+        !questions(rt).editing()
+    });
+
+    // A changed operation gets a new key, even at the same revision: null
+    // and zero differ.
+    held.borrow_mut().answers.push_back(Answer::Unreadable);
+    until(&mut rt, "Change\u{2026} offered again", |rt| {
+        rect_of(rt, CHANGE).is_some()
+    });
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 0);
+    assert_eq!(staged(&rt), Some(Change::Set(Level::MIN)));
+    press(&mut rt, SAVE);
+    settle(&mut rt, 3);
+    assert_eq!(configures(&calls).len(), 3, "zero was sent");
+    assert!(
+        questions(&rt).editing(),
+        "the editor stays after a lost answer"
+    );
+    press(&mut rt, INHERIT);
+    assert_eq!(staged(&rt), Some(Change::Inherit));
+    assert_eq!(
+        questions(&rt).attempts.sending,
+        None,
+        "the lost answer landed"
+    );
+    assert!(
+        drawn(
+            &rt.state,
+            opened(&rt.state, crate::state::FIRST).unwrap(),
+            rt.state.windows.first_id(),
+        )
+        .is_some(),
+        "Save is drawn for following Settings"
+    );
+    crate::gate::take_attempted();
+    // Two clicks on Save at one place in quick succession make a double
+    // click, which the gate refuses; this press comes from the keyboard.
+    rt.update(held_press);
+    settle(&mut rt, 3);
+    let asked = crate::gate::take_attempted();
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 4, "null was sent; the gate was asked {asked:?}");
+    assert_eq!(change_of(&sent[2])["level"], json!(0.0));
+    assert!(change_of(&sent[3])["level"].is_null());
+    assert_eq!(sent[2]["expectedRevision"], sent[3]["expectedRevision"]);
+    let keys: std::collections::BTreeSet<String> = sent
+        .iter()
+        .map(|params| params["requestKey"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), 3);
+}
+
+fn questions_of(s: &App) -> &Questions {
+    &opened(s, crate::state::FIRST).unwrap().questions
+}
+
+/// A press on Save as it is drawn now, made at once.
+fn held_press(s: &mut App, tx: &mut Tx) {
+    let window = s.windows.first_id();
+    let opened = opened(s, window).unwrap();
+    let painted = {
+        let mut button = opened.questions.button.borrow_mut();
+        let (last, revision) = &mut *button;
+        Painted::bind(
+            last,
+            revision,
+            drawn(s, opened, window),
+            alfonso_core::panes::hire::SAVE,
+        )
+    };
+    press_save(s, &painted, tx);
+}
+
+#[test]
+fn a_press_held_while_the_number_changed_and_came_back_sends_nothing() {
+    let (mut rt, _, calls, _) = ready(Server::holding(2, Some(json!(0.3))));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    let held = held_save(&rt);
+    pick(&mut rt, 2);
+    pick(&mut rt, 1);
+    rt.update(|s, tx| held(s, tx));
+    settle(&mut rt, 3);
+    assert!(configures(&calls).is_empty());
+    press(&mut rt, SAVE);
+    assert_eq!(configures(&calls).len(), 1, "a fresh press sends");
+}
+
+#[test]
+fn a_stale_read_keeps_the_draft_and_offers_no_change() {
+    let (mut rt, agent, calls, _) = ready(Server::holding(2, Some(json!(0.3))));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 2);
+    let held = held_save(&rt);
+    // The watch ends: the read is the last good one, not a current one.
+    rt.update(|s, _| {
+        crate::shown::Shown::apply(&mut s.data.configurations, |held| {
+            held.reads
+                .get_mut(&agent)
+                .is_some_and(|followed| followed.failed.replace("gone".into()).is_none())
+        });
+    });
+    settle(&mut rt, 2);
+    assert_eq!(box_text(&rt), "0.9");
+    rt.update(|s, tx| held(s, tx));
+    press(&mut rt, SAVE);
+    settle(&mut rt, 3);
+    assert!(configures(&calls).is_empty());
+    press(&mut rt, CANCEL);
+    assert!(
+        text(&rt, "If you don\u{2019}t answer: 0.3"),
+        "the last value read"
+    );
+    assert!(
+        rect_of(&rt, CHANGE).is_none(),
+        "no Change\u{2026} while stale"
+    );
+}
+
+#[test]
+fn a_window_driven_by_a_script_sends_nothing() {
+    let (mut rt, _, calls, _) = ready(Server::holding(2, None));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    press(&mut rt, SAVE);
+    tap(&mut rt, Key::Enter);
+    settle(&mut rt, 3);
+    assert!(configures(&calls).is_empty());
+}
+
+#[test]
+fn two_windows_each_send_only_over_the_read_their_press_was_drawn_on() {
+    let (mut rt, agent, calls, _) = ready(Server::holding(2, None));
+    rt.update(crate::windows::new_window);
+    let keys = rt.shared_window_keys();
+    let b = keys[0].to_owned();
+    let (id, target) = (agent.clone(), b.clone());
+    rt.update(move |s, _| {
+        let now = crate::gate::now(s);
+        *s.windows.get_mut(Some(target.as_str())).gate = alfonso_core::gate::Gate::settled(now);
+    });
+    rt.with_window(&b, |w| {
+        w.update(|s, tx| crate::dialog::details::open(s, &id, tx));
+        until(w, "the second window's row", |w| {
+            rect_of(w, CHANGE).is_some()
+        });
+        press(w, CHANGE);
+        pick(w, 2);
+    })
+    .expect("the second window is open");
+    let in_b = held_save_in(&rt, rt.state.windows.id_of(Some(b.as_str())));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    press(&mut rt, SAVE);
+    until(&mut rt, "the first window's save read back", |rt| {
+        held_revision(&rt.state, &agent) == Some(3)
+    });
+    // The second window's press was drawn over revision 2.
+    rt.with_window(&b, |w| {
+        w.update(|s, tx| in_b(s, tx));
+        settle(w, 3);
+    });
+    assert_eq!(configures(&calls).len(), 1);
+    let watched = agent.clone();
+    rt.with_window(&b, |w| {
+        until(w, "the second window's Save over revision 3", |w| {
+            writable(&w.state, &watched).is_some_and(|now| now.stamp.revision == 3)
+        });
+        settle(w, 2);
+        press(w, SAVE);
+    });
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["expectedRevision"], json!(2));
+    assert_eq!(sent[1]["expectedRevision"], json!(3));
+    assert_eq!(
+        change_of(&sent[1]),
+        json!({"kind": "autonomy", "level": 0.9})
+    );
+    assert_ne!(sent[0]["requestKey"], sent[1]["requestKey"]);
+}
+
+#[test]
+fn a_reconnect_keeps_the_draft_but_its_old_connection_never_sends() {
+    let (mut rt, agent, calls, _) = ready(Server::holding(2, Some(json!(0.3))));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 2);
+    let held = held_save(&rt);
+    rt.update(|s, _| {
+        s.data.sign_ins_transport_epoch = Some(s.data.sign_ins_transport_epoch.unwrap_or(1) + 7);
+    });
+    settle(&mut rt, 3);
+    watch_starts(&mut rt, &agent);
+    assert_eq!(box_text(&rt), "0.9");
+    rt.update(|s, tx| held(s, tx));
+    press(&mut rt, SAVE);
+    settle(&mut rt, 3);
+    assert!(
+        configures(&calls).is_empty(),
+        "nothing over the old connection"
+    );
+    // Opened again over the new connection, a fresh press sends.
+    press(&mut rt, CANCEL);
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 2);
+    press(&mut rt, SAVE);
+    assert_eq!(configures(&calls).len(), 1);
+}
+
+#[test]
+fn a_success_that_lands_after_the_details_reopened_reads_once_and_changes_no_draft() {
+    let (mut rt, agent, calls, _) = ready(Server::holding(2, None));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    let reads_before = reads(&calls);
+    let id = agent.clone();
+    rt.update(move |s, tx| {
+        held_press(s, tx);
+        // The answer waits in the inbox while the details close and open
+        // again.
+        crate::dialog::close(s, tx);
+        crate::dialog::details::open(s, &id, tx);
+    });
+    until(&mut rt, "the saved number read back", |rt| {
+        text(rt, "If you don\u{2019}t answer: 0.4")
+    });
+    settle(&mut rt, 4);
+    assert!(!questions(&rt).editing());
+    assert_eq!(configures(&calls).len(), 1);
+    assert_eq!(
+        reads(&calls),
+        reads_before + 1,
+        "one read after the success"
+    );
+}
+
+/// Presses Save as drawn now and holds its answer back from the window,
+/// as a slow service would. Returns the held answer.
+fn save_and_hold(rt: &mut Runtime<App>) -> crate::source::agent_dialogs::Reply {
+    let mut held = None;
+    rt.update(|s, tx| {
+        held_press(s, tx);
+        held = s.data.agent_dialogs.replies.pop();
+    });
+    let held = held.expect("the answer, held back");
+    assert!(
+        matches!(&held, crate::source::agent_dialogs::Reply::Details(reply)
+            if matches!(reply.answer, crate::source::agent_dialogs::details::Answer::Questions(_))),
+        "the held answer is the save's"
+    );
+    settle(rt, 3);
+    held
+}
+
+/// Lets the held answer reach the window, and waits until it is taken.
+fn deliver(rt: &mut Runtime<App>, held: crate::source::agent_dialogs::Reply) {
+    rt.update(move |s, _| s.data.agent_dialogs.replies.push(held));
+    until(rt, "the answer taken", |rt| {
+        questions(rt).attempts.sending.is_none()
+    });
+    settle(rt, 3);
+}
+
+#[test]
+fn a_late_success_keeps_a_newer_choice_for_a_fresh_save_over_the_new_read() {
+    let (mut rt, agent, calls, _) = ready(Server::holding(2, None));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    let reads_before = reads(&calls);
+    let held = save_and_hold(&mut rt);
+    assert_eq!(configures(&calls).len(), 1);
+    pick(&mut rt, 2);
+    assert_eq!(box_text(&rt), "0.9");
+    deliver(&mut rt, held);
+    until(&mut rt, "the read after the success", |rt| {
+        held_revision(&rt.state, &agent) == Some(3)
+    });
+    settle(&mut rt, 3);
+    assert!(questions(&rt).editing(), "the newer choice stays");
+    assert_eq!(box_text(&rt), "0.9");
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.9"))));
+    assert_eq!(
+        reads(&calls),
+        reads_before + 1,
+        "one read after the success"
+    );
+    assert_eq!(configures(&calls).len(), 1, "nothing is sent by itself");
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 2, "a fresh press sends the newer choice");
+    assert_eq!(sent[1]["expectedRevision"], json!(3));
+    assert_ne!(sent[1]["requestKey"], sent[0]["requestKey"]);
+    assert_eq!(
+        change_of(&sent[1]),
+        json!({"kind": "autonomy", "level": 0.9})
+    );
+}
+
+#[test]
+fn a_late_success_keeps_typing_not_yet_counted_and_a_pointer_on_the_knob() {
+    let (mut rt, agent, calls, _) = ready(Server::holding(2, None));
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    let held = save_and_hold(&mut rt);
+    // The answer lands in the same turn as text typed into the box, before
+    // the editor has counted that text as an edit.
+    rt.update(move |s, _| {
+        let window = s.windows.first_id();
+        let editor = opened_mut(s, window)
+            .and_then(|opened| opened.questions.editor.as_mut())
+            .unwrap();
+        editor.field = TextEdit::new("0.55");
+        s.data.agent_dialogs.replies.push(held);
+    });
+    until(&mut rt, "the answer taken", |rt| {
+        questions(rt).attempts.sending.is_none()
+    });
+    settle(&mut rt, 3);
+    assert!(questions(&rt).editing(), "the typed text stays");
+    assert_eq!(box_text(&rt), "0.55");
+    assert_eq!(staged(&rt), Some(Change::Set(level("0.55"))));
+    until(&mut rt, "the read after the success", |rt| {
+        held_revision(&rt.state, &agent) == Some(3)
+    });
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["expectedRevision"], json!(3));
+    assert_eq!(
+        change_of(&sent[1]),
+        json!({"kind": "autonomy", "level": 0.55})
+    );
+
+    // Again, with a pointer holding the knob when the answer lands.
+    until(&mut rt, "the second save's read", |rt| {
+        held_revision(&rt.state, &agent) == Some(4) && !questions(rt).editing()
+    });
+    press(&mut rt, CHANGE);
+    pick(&mut rt, 1);
+    let held = save_and_hold(&mut rt);
+    let number = editor(&rt).number;
+    rt.update(move |s, tx| {
+        let window = s.windows.first_id();
+        edit(s, window, number, Edit::Preview(level("0.9")), tx);
+        s.data.agent_dialogs.replies.push(held);
+    });
+    until(&mut rt, "the answer taken", |rt| {
+        questions(rt).attempts.sending.is_none()
+    });
+    settle(&mut rt, 3);
+    assert!(questions(&rt).editing(), "the held pointer's editor stays");
+    assert_eq!(editor(&rt).preview, Some(level("0.9")));
+    rt.update(move |s, tx| {
+        let window = s.windows.first_id();
+        edit(s, window, number, Edit::Release(level("0.9")), tx);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(box_text(&rt), "0.9");
+    until(&mut rt, "the read after the third success", |rt| {
+        held_revision(&rt.state, &agent) == Some(5)
+    });
+    assert_eq!(configures(&calls).len(), 3, "nothing is sent by itself");
+    press(&mut rt, SAVE);
+    let sent = configures(&calls);
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[3]["expectedRevision"], json!(5));
+    assert_eq!(
+        change_of(&sent[3]),
+        json!({"kind": "autonomy", "level": 0.9})
+    );
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/login-google-v1/desktop.json",
+    "category": "account-id",
+    "sha256": "8dd82c3ead77163133cee5b3bf1b6d84757169b4bdc10682fe661391f04f7033",
+    "reason": "Invented account names in the Credential Vault's samples."
+  }
+]

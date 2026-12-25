@@ -1,0 +1,69 @@
+#!/bin/bash
+# Hand-written source files stay under 5,000 lines, so an edit to one rebuilds
+# quickly and no file grows into the one every feature passes through.
+#
+#   script/file-sizes
+#
+# A file's count stops at its test module (`#[cfg(test)]` and then a `mod`
+# line at the left margin), so tests don't count. A file already over the
+# limit is named below with the number of lines it has. It may not grow past
+# that, and when it shrinks its number is lowered to match, so it can't grow
+# back. Each is split by area the next time it is worked in, and its line is
+# removed once it is under the limit.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+limit=5000
+# path, lines, and why it is over
+exceptions='
+'
+
+lines_of() {
+    awk '
+        /^#\[cfg\(test\)\]$/ {
+            if ((getline next_line) > 0) {
+                if (next_line ~ /^(pub(\([a-z]+\))? )?mod [a-z_0-9]+ \{/) exit
+                count += 2
+                next
+            }
+        }
+        { count++ }
+        END { print count + 0 }
+    ' "$1"
+}
+
+# The files of the tree as it stands: tracked ones that are still there, and
+# new ones not added yet. The list of tracked files alone names a file that
+# was just deleted and misses one that was just created, and a check run
+# before a commit meets both.
+failed=0
+while read -r path; do
+    [ -f "$path" ] || continue
+    lines=$(lines_of "$path")
+    allowed=$(awk -v p="$path" '$1 == p { print $2 }' <<<"$exceptions")
+    if [ -z "$allowed" ]; then
+        if [ "$lines" -ge "$limit" ]; then
+            echo "$path has $lines lines; split it by area to keep it under $limit"
+            failed=1
+        fi
+    elif [ "$lines" -gt "$allowed" ]; then
+        echo "$path grew to $lines lines from $allowed; it may not grow until it is split by area"
+        failed=1
+    elif [ "$lines" -lt "$limit" ]; then
+        echo "$path is under $limit lines now ($lines); remove its line from script/file-sizes"
+        failed=1
+    elif [ "$lines" -lt "$allowed" ]; then
+        echo "$path shrank to $lines lines; lower its number in script/file-sizes from $allowed to $lines"
+        failed=1
+    fi
+done < <(git ls-files --cached --others --exclude-standard '*.rs' | sort -u)
+
+# A named file that is gone, renamed or moved leaves a line that guards nothing.
+while read -r path _; do
+    [ -z "$path" ] || git ls-files --error-unmatch "$path" >/dev/null 2>&1 || {
+        echo "script/file-sizes names $path, which isn't tracked any more; remove its line"
+        failed=1
+    }
+done <<<"$exceptions"
+
+exit "$failed"

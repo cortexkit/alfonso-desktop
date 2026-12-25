@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/fusiform-time-windows-pretag/served-payloads.json",
+    "category": "host",
+    "sha256": "2be7e5cf50b6a90f6e5424bc2456b09b72fecbc3805cb8d352ec51ebee96f536",
+    "reason": "Model Catalog's recorded replies: the public pages its models and prices were read from."
+  },
+  {
+    "path": "fixtures/fusiform-time-windows-pretag/served-payloads.json",
+    "category": "private-repo",
+    "sha256": "2be7e5cf50b6a90f6e5424bc2456b09b72fecbc3805cb8d352ec51ebee96f536",
+    "reason": "Model Catalog's recorded replies: the CortexKit repository whose list of models it was checked against."
+  }
+]

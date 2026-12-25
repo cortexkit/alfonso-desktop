@@ -1,0 +1,38 @@
+[
+  {
+    "path": "fixtures/phone-reader-persistent-reasoning-v1/api_deadline-details.json",
+    "category": "execution-id",
+    "sha256": "0c3daac920b438a2dd49ff2a48d4b8ff3471833fa873560d21668b1d23b20ba7",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-persistent-reasoning-v1/api_deadline-page.json",
+    "category": "execution-id",
+    "sha256": "a8abbd1b9e25edbf091211526323661ef7d967117b72835f0fec33e5e0e17867",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-persistent-reasoning-v1/chatgpt-details.json",
+    "category": "execution-id",
+    "sha256": "cbd9f28cbfea22d83535cd2db33a8a732f0ed6e284f11b22fdd507368d23b30a",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-persistent-reasoning-v1/chatgpt-page.json",
+    "category": "execution-id",
+    "sha256": "36a6754212c52fca626f62efd51a6a64c8a0fc295f8889554c03db9552b1308e",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-persistent-reasoning-v1/chatgpt_sleeping-details.json",
+    "category": "execution-id",
+    "sha256": "c3138af4a79434e8da7f015e4b98ae6529a82ff41d4a5a927af3fd5fea8d00d7",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-persistent-reasoning-v1/chatgpt_sleeping-page.json",
+    "category": "execution-id",
+    "sha256": "5049ec0c2f79f5f3e0b54396658a897e81f21c246239a6c79ac3e26325630e25",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

@@ -1,0 +1,7 @@
+[
+  {"t": 0.2, "type": "tap", "key": "prompt-words"},
+  {"t": 0.4, "type": "type", "text": "A first line, typed", "every": 0.01},
+  {"t": 0.8, "type": "key", "name": "Enter", "shift": true},
+  {"t": 0.9, "type": "type", "text": "and a second after Shift+Return", "every": 0.01},
+  {"t": 1.6, "type": "mark", "name": "end"}
+]

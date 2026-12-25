@@ -1,0 +1,90 @@
+{
+  "asked": false,
+  "op": "config.safety_question",
+  "texts": {
+    "balanced": {
+      "headline": [
+        {
+          "module_id": "daemon",
+          "path": "/settings_changes"
+        }
+      ],
+      "nutshell": [
+        "Fonsos work freely inside their own projects.",
+        "No Fonso can read your passwords and keys.",
+        "Anything that widens what they can do asks you first, in the Alfonso app.",
+        "Dangerous actions also ask you to verify it's you.",
+        "You can change the level later in Settings. Lowering it asks you to verify it's you."
+      ],
+      "sentence": "Fonsos work freely in their own projects. Anything that widens what they can do asks you."
+    },
+    "careful": {
+      "headline": [
+        {
+          "module_id": "daemon",
+          "path": "/settings_changes"
+        },
+        {
+          "module_id": "daemon",
+          "path": "/confirm_update_undo"
+        }
+      ],
+      "nutshell": [
+        "Fonsos work in their own projects, and you approve more of what they start.",
+        "No Fonso can read your passwords and keys.",
+        "Every settings change and every new project folder asks you.",
+        "Dangerous actions also ask you to verify it's you.",
+        "You can change the level later in Settings. Lowering it asks you to verify it's you."
+      ],
+      "sentence": "You approve more of what Fonsos start."
+    },
+    "locked": {
+      "headline": [
+        {
+          "module_id": "daemon",
+          "path": "/settings_changes"
+        },
+        {
+          "module_id": "daemon",
+          "path": "/routine_actions"
+        },
+        {
+          "module_id": "daemon",
+          "path": "/screen_reader_actions"
+        },
+        {
+          "module_id": "daemon",
+          "path": "/dangerous_from_terminal"
+        },
+        {
+          "module_id": "daemon",
+          "path": "/confirm_module_control"
+        }
+      ],
+      "nutshell": [
+        "Fonsos can write only inside the project folder.",
+        "No Fonso can read your passwords and keys.",
+        "Almost every change asks you, even routine ones in the Alfonso app.",
+        "Dangerous actions are approved only in the Alfonso app, after you verify it's you.",
+        "You can change the level later in Settings. Lowering it asks you to verify it's you."
+      ],
+      "sentence": "Fonsos stay inside the project folder. Almost every change asks you."
+    },
+    "open": {
+      "headline": [
+        {
+          "module_id": "daemon",
+          "path": "/settings_changes"
+        }
+      ],
+      "nutshell": [
+        "You watch your Fonsos yourself; they rarely ask you anything.",
+        "Settings changes apply at once.",
+        "One approval covers every website and app.",
+        "Dangerous actions still ask you to verify it's you.",
+        "You can change the level later in Settings. Raising it needs nothing."
+      ],
+      "sentence": "You watch your Fonsos yourself and want almost no questions."
+    }
+  }
+}

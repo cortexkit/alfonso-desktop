@@ -1,0 +1,38 @@
+{
+  "result": {
+    "harnesses": [
+      {
+        "harness": "claude-code",
+        "label": "verified",
+        "path": "/fixture/harnesses/claude-code/2.1.8/package/claude",
+        "sign_ins": [
+          "oauth:anthropic"
+        ],
+        "source": "thalamus",
+        "state": "ready",
+        "update_available": false,
+        "version": "2.1.8"
+      },
+      {
+        "download_bytes": 148000000,
+        "harness": "antigravity",
+        "sign_ins": [
+          "antigravity:google"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "harness": "opencode",
+        "sign_ins": [
+          "apikey:opencode-zen"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "harness": "pi",
+        "sign_ins": [],
+        "state": "not_installed"
+      }
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+[package]
+# The plug-in that keeps the picked icon color in the macOS Dock while Alfonso
+# is closed. `script/bundle.sh` wraps this library in
+# `Alfonso.app/Contents/PlugIns/AlfonsoDockTile.docktileplugin`, and the Dock
+# loads it into a process of the system. On other systems it is empty.
+name = "alfonso-dock-tile"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# There is no Rust interface to document or to test in examples.
+doctest = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
+alfonso-dock-tile-pick = { path = "pick" }
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSCell", "NSControl", "NSDockTile", "NSImage", "NSImageCell", "NSImageView", "NSResponder", "NSView",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSDictionary", "NSDistributedNotificationCenter", "NSGeometry", "NSNotification", "NSObject", "NSString",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# For the example, which loads the finished bundle as the Dock does.
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSData", "NSDate", "NSRunLoop"] }

@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/usage-runs-v1/detail-run.json",
+    "category": "execution-id",
+    "sha256": "0e0032d34b11430a27017c64ae2f192816f20b11d0441a932f6dbda9ca6b8472",
+    "reason": "The id of the run Spending Tracker's sample records. It opens nothing outside the computer it was recorded on."
+  },
+  {
+    "path": "fixtures/usage-runs-v1/list-all.json",
+    "category": "execution-id",
+    "sha256": "05fb67491c31b3ddcfa6ba3ab64b896ca249b013488d30fad85ab69abe15ab45",
+    "reason": "The id of the run Spending Tracker's sample records. It opens nothing outside the computer it was recorded on."
+  }
+]

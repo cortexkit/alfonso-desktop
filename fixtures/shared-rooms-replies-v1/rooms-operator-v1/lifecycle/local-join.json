@@ -1,0 +1,14 @@
+{
+  "reply": {
+    "eventId": "local-ev:19:<local-room-id>:1:6",
+    "roomId": "<local-room-id>",
+    "state": "committed"
+  },
+  "request": {
+    "method": "rooms.join",
+    "params": {
+      "roomId": "<local-room-id>",
+      "sendId": "local-join"
+    }
+  }
+}

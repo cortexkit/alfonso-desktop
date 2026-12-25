@@ -1,0 +1,71 @@
+{
+  "result": {
+    "computer": "0123456789abcdef0123456789abcdef",
+    "created_at_ms": 1800000000000,
+    "expires_at_ms": 1802592000000,
+    "groups": [
+      {
+        "counts": {
+          "memories": 7,
+          "not_synced": 1,
+          "observations": 2
+        },
+        "group": "memories_local",
+        "label": "7 project memories only on this computer",
+        "scope": "this_computer"
+      },
+      {
+        "counts": {
+          "answers": 1
+        },
+        "group": "answers_local",
+        "label": "1 stored answer only on this computer",
+        "scope": "this_computer"
+      },
+      {
+        "chats": [
+          {
+            "harness": "opencode",
+            "session_id": "legacy"
+          },
+          {
+            "harness": "opencode2",
+            "runner": "thalamus-harness",
+            "session_id": "s"
+          }
+        ],
+        "counts": {
+          "chats": 2,
+          "notes_in_chats": 3,
+          "summaries": 2
+        },
+        "group": "chats",
+        "label": "Summaries and search index of 2 chats",
+        "scope": "this_computer"
+      },
+      {
+        "counts": {
+          "notes": 2
+        },
+        "group": "notes",
+        "label": "2 project notes",
+        "scope": "this_computer"
+      },
+      {
+        "counts": {
+          "answer_candidates": 0,
+          "docs_proposals": 0,
+          "indexed_commits": 0,
+          "keeper_rows": 0,
+          "task_runs": 3
+        },
+        "group": "records",
+        "label": "Nightly-task records and code index",
+        "scope": "this_computer"
+      }
+    ],
+    "review_digest": "d2942d512f62ae9f92f339f14707e28114e57c66d35880a4b5648ee78be1b8b9",
+    "review_id": "61ada125c6ebbcd8921c46289b70ed55",
+    "sharing": "off"
+  }
+}

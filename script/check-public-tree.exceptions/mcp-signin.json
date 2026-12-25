@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/mcp-signin/login-providers.gateway.json",
+    "category": "account-id",
+    "sha256": "cb7ea9b6d8f1907d37eaef52e5e1887b3747da47e876f027f191d236cc3d3eb8",
+    "reason": "The word `required` in the Credential Vault's list of what a provider's sign-in asks for, not an account."
+  },
+  {
+    "path": "fixtures/mcp-signin/login-providers.gateway.json",
+    "category": "host",
+    "sha256": "cb7ea9b6d8f1907d37eaef52e5e1887b3747da47e876f027f191d236cc3d3eb8",
+    "reason": "AKI.IO, IO.NET and above.dev are the names of model providers in the Credential Vault's list, not addresses that were visited."
+  }
+]

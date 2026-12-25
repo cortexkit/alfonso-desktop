@@ -1,0 +1,20 @@
+[
+  {
+    "path": "fixtures/phone-reader-broca-renumber-v1/01-before-newest-page.json",
+    "category": "execution-id",
+    "sha256": "6755fdfdfc1723e8bceb0cd42e83a610a0bfef7673c824c418814351a248a5f5",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-broca-renumber-v1/02-after-newest-page.json",
+    "category": "execution-id",
+    "sha256": "474ca60525fe7d9bf7c8ca93ad58aeaf749b1f6e33031755c652838a4dbf6254",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-broca-renumber-v1/03-after-claim-held-before.json",
+    "category": "execution-id",
+    "sha256": "7e9ebb60e84929e9d31c97847c2fbaf11cc65cae338ee1dcf3d4453048b95f32",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

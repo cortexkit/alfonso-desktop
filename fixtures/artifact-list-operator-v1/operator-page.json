@@ -1,0 +1,24 @@
+{
+  "reply": "{\"result\":{\"items\":[{\"artifact_id\":\"art_0000000000000022\",\"byte_count\":null,\"created_at\":1700000000000,\"kind\":\"link\",\"mime\":\"text/html\",\"owner_agent_id\":\"agent_0000000000000001\",\"project_id\":\"phone-reader-project\",\"sealed\":true,\"title\":\"Report\",\"url\":\"https://example.com/document\"}],\"next_cursor\":\"WzE3MDAwMDAwMDAwMDAsImFydF8wMDAwMDAwMDAwMDAwMDIyIl0\"}}",
+  "request": {
+    "method": "artifact.list",
+    "params": {
+      "agent_id": "agent_0000000000000001",
+      "callerDirectory": "/phone",
+      "harness": "ckios",
+      "limit": 1,
+      "session": "ambient-install"
+    },
+    "route": {
+      "harness": "fed-phone:artifact-reader-fixture",
+      "operator": true,
+      "principal": "reserved:callosum",
+      "project_id": null,
+      "session": "unregistered-phone-install"
+    }
+  },
+  "tags": [
+    "artifact.list",
+    "operator-page"
+  ]
+}

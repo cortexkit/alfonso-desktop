@@ -1,0 +1,1814 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "User and project settings for the prefrontal module.",
+  "properties": {
+    "$schema": {
+      "description": "Editor schema URI.",
+      "title": "Schema URI",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "artifacts": {
+      "description": "Artifacts.",
+      "properties": {
+        "max_bytes": {
+          "description": "Max bytes.",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Maximum size (bytes)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Artifacts",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "athena": {
+      "description": "Athena.",
+      "properties": {
+        "gather": {
+          "default": {
+            "max_steps": 80
+          },
+          "description": "Gather.",
+          "properties": {
+            "max_steps": {
+              "default": 80,
+              "description": "Max steps.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "title": "Maximum steps",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            }
+          },
+          "title": "Evidence gathering",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        },
+        "rigor": {
+          "default": {
+            "user_ceiling": "r2"
+          },
+          "description": "Rigor.",
+          "properties": {
+            "user_ceiling": {
+              "default": "r2",
+              "description": "User ceiling.",
+              "enum": [
+                "r1",
+                "r2",
+                "r3"
+              ],
+              "title": "Maximum requested rigor",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            }
+          },
+          "title": "Rigor limits",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ]
+        }
+      },
+      "title": "Athena consultations",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "attachments": {
+      "description": "Attachments.",
+      "properties": {
+        "max_bytes": {
+          "description": "Max bytes.",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "title": "Maximum size (bytes)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Attachments",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "autonomy": {
+      "description": "Autonomy.",
+      "properties": {
+        "block_threshold": {
+          "description": "Block threshold.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Blocking threshold",
+          "type": "number",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "danger_zone_floor": {
+          "description": "Danger zone floor.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Damage-risk autonomy floor",
+          "type": "number",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "fyi_threshold": {
+          "description": "Fyi threshold.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "FYI threshold",
+          "type": "number",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "k": {
+          "description": "K.",
+          "exclusiveMinimum": 0,
+          "title": "Reversibility exponent",
+          "type": "number",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "preset": {
+          "description": "Preset.",
+          "enum": [
+            "hands_off",
+            "plan_gate",
+            "checkpoint",
+            "close_watch"
+          ],
+          "title": "Silence behavior",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "quiet_hours": {
+          "description": "Local clock window during which routine wake-ups and notices are held.",
+          "properties": {
+            "end": {
+              "description": "End.",
+              "pattern": "^\\d{2}:\\d{2}$",
+              "title": "End time (HH:MM)",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ],
+              "x-ck-required": false
+            },
+            "start": {
+              "description": "Start.",
+              "pattern": "^\\d{2}:\\d{2}$",
+              "title": "Start time (HH:MM)",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "title": "Quiet hours",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "wait_max_ms": {
+          "description": "Wait max ms.",
+          "exclusiveMinimum": 0,
+          "title": "Maximum wait (milliseconds)",
+          "type": "number",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Autonomy",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "board": {
+      "description": "Board.",
+      "properties": {
+        "enabled": {
+          "description": "Enabled.",
+          "title": "Enabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Board",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "cache": {
+      "description": "Keeps this Alfonso's prompt cache warm during the hours you set.",
+      "properties": {
+        "hours": {
+          "description": "The local time window for scheduled cache warming.",
+          "properties": {
+            "from": {
+              "description": "Start of the daily warming window, HH:MM in tz.",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "title": "Start time (HH:MM)",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ],
+              "x-ck-required": false
+            },
+            "to": {
+              "description": "End of the daily warming window, as HH:MM; the window may cross midnight.",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "title": "End time (HH:MM)",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ],
+              "x-ck-required": false
+            },
+            "tz": {
+              "description": "IANA time zone of the cache warming window.",
+              "minLength": 1,
+              "title": "Time zone",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "tz"
+          ],
+          "title": "Warming window",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "keep_warm": {
+          "description": "When the runner should keep its prompt cache warm.",
+          "enum": [
+            "off",
+            "hours",
+            "always",
+            "auto"
+          ],
+          "title": "Warming mode",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Prompt cache",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "disabled_agents": {
+      "description": "Agents switched off; a workspace or project can't switch one back on.",
+      "patternProperties": {
+        "^.+$": {
+          "description": "Whether this agent is disabled.",
+          "title": "Disabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-bound": "raise_only",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-ordering": [
+            false,
+            true
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Disabled agents",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "disabled_tools": {
+      "description": "Tools switched off; a workspace or project can't switch one back on.",
+      "patternProperties": {
+        "^.+$": {
+          "description": "Whether this tool is disabled.",
+          "title": "Disabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-bound": "raise_only",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-ordering": [
+            false,
+            true
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Disabled tools",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "experimental": {
+      "description": "Experimental tool surface controls.",
+      "properties": {
+        "max_tools": {
+          "description": "Maximum number of tools in a runner-head tool surface.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Maximum tool count",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Experimental tools",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "flows": {
+      "description": "Flows.",
+      "properties": {
+        "install": {
+          "description": "Install.",
+          "properties": {
+            "llm_token_cap_ceiling": {
+              "description": "Llm token cap ceiling.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "title": "LLM budget ceiling (tokens)",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "net_hosts": {
+              "description": "Net hosts.",
+              "items": {
+                "description": "Net hosts entry.",
+                "minLength": 1,
+                "title": "Host name",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": false
+              },
+              "title": "Allowed network hosts",
+              "type": "array",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "self": {
+              "description": "Self.",
+              "enum": [
+                "allow",
+                "ask"
+              ],
+              "title": "Own-agent installs",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "workspace": {
+              "description": "Workspace.",
+              "enum": [
+                "allow",
+                "ask"
+              ],
+              "title": "Workspace installs",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Installation approvals",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Flows",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "harness": {
+      "description": "Harness.",
+      "properties": {
+        "attach": {
+          "description": "Attach.",
+          "properties": {
+            "attach_all": {
+              "description": "Attach all.",
+              "title": "Attach to all sessions",
+              "type": "boolean",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "attach_sessions": {
+              "description": "Attach sessions.",
+              "items": {
+                "description": "Attach sessions entry.",
+                "minLength": 1,
+                "title": "Session ID",
+                "type": "string",
+                "x-ck-apply": "module_restart",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": false
+              },
+              "title": "Sessions to attach",
+              "type": "array",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "event_buffer_capacity": {
+              "description": "Event buffer capacity.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "title": "Event buffer capacity (events)",
+              "type": "integer",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "reconnect_initial_ms": {
+              "description": "Reconnect initial ms.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "title": "Initial reconnect delay (milliseconds)",
+              "type": "integer",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "reconnect_max_ms": {
+              "description": "Reconnect max ms.",
+              "maximum": 30000,
+              "minimum": 1,
+              "title": "Maximum reconnect delay (milliseconds)",
+              "type": "integer",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "ring_entries": {
+              "description": "Ring entries.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "title": "Event ring capacity (entries)",
+              "type": "integer",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "watcher_capacity": {
+              "description": "Watcher capacity.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "title": "Watcher queue capacity (events)",
+              "type": "integer",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Event streams",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Harness",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "hires": {
+      "description": "Hires.",
+      "properties": {
+        "enabled": {
+          "description": "Enabled.",
+          "title": "Enabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Hires",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "initiation": {
+      "description": "Initiation.",
+      "properties": {
+        "enabled": {
+          "description": "Enabled.",
+          "title": "Enabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Project initiation",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "knowhow": {
+      "description": "How knowhow search ranks skills: word matching, plus meaning-based ranking when a provider is set.",
+      "properties": {
+        "api_key": {
+          "description": "Vault reference to the endpoint's API key, such as {\"vault_ref\": \"apikey:<name>\"}; never the key itself.",
+          "title": "API key reference",
+          "type": "object",
+          "x-ck-apply": "live",
+          "x-ck-kind": "credential_ref",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "endpoint": {
+          "description": "Embeddings URL for the openai-compatible provider.",
+          "pattern": "^https?://[^\\s/?#@]+(?:[/?][^\\s#]*)?$",
+          "title": "Embeddings URL",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "max_input_tokens": {
+          "description": "Most tokens the endpoint takes in one input; a longer skill is cut to fit.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Input limit (tokens)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "model": {
+          "description": "Embedding model name sent to the endpoint.",
+          "pattern": "\\S",
+          "title": "Embedding model",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "provider": {
+          "default": "synapse",
+          "description": "Where ranking vectors come from: synapse on this computer, an openai-compatible endpoint, or off.",
+          "enum": [
+            "synapse",
+            "openai-compatible",
+            "off"
+          ],
+          "title": "Ranking provider",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "rerank_endpoint": {
+          "description": "Optional rerank URL; it receives the same API key, so use only a service you trust with it.",
+          "pattern": "^https?://[^\\s/?#@]+(?:[/?][^\\s#]*)?$",
+          "title": "Rerank URL",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "rerank_model": {
+          "description": "Rerank model name; required when a rerank URL is set.",
+          "pattern": "\\S",
+          "title": "Rerank model",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "semantic_ranking": {
+          "default": true,
+          "description": "Set false to keep this project's skills on word matching, never sent to a ranking provider.",
+          "title": "Meaning-based ranking in this project",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-bound": "lower_only",
+          "x-ck-layers": [
+            "project"
+          ],
+          "x-ck-ordering": [
+            false,
+            true
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Knowhow search",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "notices": {
+      "description": "Notices.",
+      "properties": {
+        "decision_wait_minutes": {
+          "default": 180,
+          "description": "Minutes to wait for your answer to an agent's question before reminding you it's still waiting.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Unanswered-question notice delay (minutes)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Notices",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "phone_push": {
+      "description": "Phone push.",
+      "properties": {
+        "sender_keys": {
+          "default": [
+            "kem:mac-push:1"
+          ],
+          "description": "Vault keys that sign pushes to paired phones, current key first; the others are older keys kept while phones switch.",
+          "items": {
+            "description": "Sender keys entry.",
+            "pattern": "^kem:[A-Za-z0-9_.:-]+$",
+            "title": "Vault key name",
+            "type": "string",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user"
+            ],
+            "x-ck-required": false
+          },
+          "minItems": 1,
+          "title": "Signing keys",
+          "type": "array",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Phone push",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "recovery": {
+      "description": "Recovery.",
+      "properties": {
+        "parked_owner_backstop_ms": {
+          "description": "Parked owner backstop ms.",
+          "maximum": 9007199254740991,
+          "minimum": 60000,
+          "title": "Parked-owner delay (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Recovery",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "release_branches": {
+      "description": "Local branches whose tips count as shipped when checking for settled but unshipped work.",
+      "items": {
+        "description": "Release branches entry.",
+        "minLength": 1,
+        "pattern": "^[^*?\\[]+$",
+        "title": "Branch name",
+        "type": "string",
+        "x-ck-apply": "live",
+        "x-ck-layers": [
+          "project"
+        ],
+        "x-ck-required": false
+      },
+      "title": "Release branches",
+      "type": "array",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "remote_exec": {
+      "description": "Remote build and test execution policy.",
+      "properties": {
+        "default_demand": {
+          "description": "Default remote runner demand when remote execution is enabled.",
+          "minLength": 1,
+          "title": "Default runner requirements",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "enabled": {
+          "description": "Permit remote execution only when the user enables it; workspace and project settings can opt out.",
+          "title": "Enabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-bound": "lower_only",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-ordering": [
+            false,
+            true
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Remote builds",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "remote_tools": {
+      "description": "Allow runner heads to use tools on paired computers.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Lets agents run tools marked remote on another of your computers; off unless you turn it on.",
+          "title": "Enabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-bound": "lower_only",
+          "x-ck-layers": [
+            "user",
+            "project"
+          ],
+          "x-ck-ordering": [
+            false,
+            true
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Remote tools",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "retention": {
+      "description": "Retention.",
+      "properties": {
+        "dead_session_board_days": {
+          "description": "Dead session board days.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Inactive board retirement (days)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "enabled": {
+          "description": "Enabled.",
+          "title": "Enabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "llm_attempt_payload_days": {
+          "description": "Llm attempt payload days.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "LLM attempt payloads (days)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "persona_revision_days": {
+          "description": "Persona revision days.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Persona revisions (days)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "persona_served_material_days": {
+          "description": "Persona served material days.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Served persona material (days)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "task_blob_days": {
+          "description": "Task blob days.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Task data (days)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "wake_fire_days": {
+          "description": "Wake fire days.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Wake events (days)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Data retention",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ],
+      "x-ck-required": false
+    },
+    "session_retention": {
+      "description": "How many days runners keep the chat of finished delegated work, by kind of work.",
+      "properties": {
+        "athena": {
+          "default": 30,
+          "description": "Days to keep the chats of Athena reviews, spec panels and evidence gathering; 0 keeps none.",
+          "maximum": 3650,
+          "minimum": 0,
+          "title": "Athena",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "masons": {
+          "default": 30,
+          "description": "Days to keep a finished mason's chat; 0 keeps none.",
+          "maximum": 3650,
+          "minimum": 0,
+          "title": "Masons",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "sidekicks": {
+          "default": 30,
+          "description": "Days to keep a finished sidekick's chats; 0 keeps none.",
+          "maximum": 3650,
+          "minimum": 0,
+          "title": "Sidekicks",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Chat retention",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ]
+    },
+    "sidekick": {
+      "description": "Sidekick.",
+      "properties": {
+        "map_inline_tokens": {
+          "description": "Map inline tokens.",
+          "maximum": 100000,
+          "minimum": 1000,
+          "title": "Map excerpt budget (tokens)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Sidekick",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "tools": {
+      "description": "Tools.",
+      "properties": {
+        "compat": {
+          "description": "Compat.",
+          "properties": {
+            "session_addressing_retired": {
+              "description": "Session addressing retired.",
+              "title": "Reject legacy session addressing",
+              "type": "boolean",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Compatibility",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "meetings": {
+          "description": "Enable meeting and meeting_wait tools; default false",
+          "title": "Meetings",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Tools",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "websearch": {
+      "description": "Websearch.",
+      "enum": [
+        "off",
+        "plexus"
+      ],
+      "title": "Web search",
+      "type": "string",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "workers": {
+      "description": "Workers.",
+      "properties": {
+        "build_jobs": {
+          "description": "Build jobs.",
+          "maximum": 1024,
+          "minimum": 0,
+          "title": "Parallel compiler jobs",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "compaction": {
+          "description": "Lets Broca workers in this project compact a long context to stay under its limit; off by default.",
+          "title": "Context compaction",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "max_depth": {
+          "description": "Max depth.",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Maximum delegation depth",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "max_running": {
+          "description": "Max running.",
+          "exclusiveMinimum": 0,
+          "maximum": 4294967295,
+          "title": "Maximum running workers",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "no_edits_since_launch_after_ms": {
+          "description": "No edits since launch after ms.",
+          "maximum": 9007199254740991,
+          "minimum": 60000,
+          "title": "No-edit warning delay (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "silent_stall_consecutive_probes": {
+          "description": "Silent stall consecutive probes.",
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Consecutive probes before resuming",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "silent_stall_probe_interval_ms": {
+          "description": "Silent stall probe interval ms.",
+          "maximum": 9007199254740991,
+          "minimum": 30000,
+          "title": "Probe interval (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "silent_stall_resume_check_ms": {
+          "description": "Silent stall resume check ms.",
+          "maximum": 9007199254740991,
+          "minimum": 60000,
+          "title": "Resume check delay (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "silent_stall_stale_after_ms": {
+          "description": "Silent stall stale after ms.",
+          "maximum": 9007199254740991,
+          "minimum": 60000,
+          "title": "Inactivity before probing (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "silent_stall_terminalize_after_ms": {
+          "description": "Silent stall terminalize after ms.",
+          "maximum": 9007199254740991,
+          "minimum": 1200000,
+          "title": "Inactivity before stopping (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "stall": {
+          "description": "Stall watchdog notice thresholds.",
+          "properties": {
+            "no_progress_minutes": {
+              "default": 120,
+              "description": "Minutes without a worktree or commit change before a stall notice.",
+              "maximum": 10080,
+              "minimum": 1,
+              "title": "No-progress notice delay (minutes)",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            },
+            "renotify_minutes": {
+              "default": 120,
+              "description": "Minimum minutes between notices for the same stall.",
+              "maximum": 10080,
+              "minimum": 1,
+              "title": "Repeat notice interval (minutes)",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            },
+            "tool_call_minutes": {
+              "default": 30,
+              "description": "Minutes that one tool call can run before a stall notice.",
+              "maximum": 10080,
+              "minimum": 1,
+              "title": "Tool call duration before notice (minutes)",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user",
+                "workspace",
+                "project"
+              ]
+            }
+          },
+          "title": "Stall notices",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "test_threads": {
+          "description": "Test threads.",
+          "maximum": 1024,
+          "minimum": 0,
+          "title": "Test threads per worker",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "unbound_launch_timeout_ms": {
+          "description": "Unbound launch timeout ms.",
+          "maximum": 9007199254740991,
+          "minimum": 30000,
+          "title": "Session binding timeout (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Workers",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    },
+    "worktrees": {
+      "description": "Worktrees.",
+      "properties": {
+        "cleanup": {
+          "description": "Cleanup.",
+          "properties": {
+            "build_output": {
+              "description": "Build output.",
+              "properties": {
+                "enabled": {
+                  "description": "Enabled.",
+                  "title": "Enabled",
+                  "type": "boolean",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": false
+                },
+                "max_checkouts_per_pass": {
+                  "description": "Max checkouts per pass.",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "title": "Maximum checkouts per pass",
+                  "type": "integer",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": false
+                },
+                "pass_budget_ms": {
+                  "description": "Pass budget ms.",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "title": "Pass time budget (milliseconds)",
+                  "type": "integer",
+                  "x-ck-apply": "live",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": false
+                }
+              },
+              "title": "Build output",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "inactive_timeout_ms": {
+              "description": "Inactive timeout ms.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "title": "Inactive checkout timeout (milliseconds)",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Cleanup",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "enabled": {
+          "description": "Enabled.",
+          "title": "Enabled",
+          "type": "boolean",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "hydrate": {
+          "description": "Hydrate.",
+          "properties": {
+            "copy": {
+              "description": "Copy.",
+              "items": {
+                "description": "Copy entry.",
+                "minLength": 1,
+                "title": "Path",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": false
+              },
+              "title": "Paths to copy",
+              "type": "array",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "enabled": {
+              "description": "Enabled.",
+              "title": "Enabled",
+              "type": "boolean",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "exclude": {
+              "description": "Exclude.",
+              "items": {
+                "description": "Exclude entry.",
+                "minLength": 1,
+                "title": "Path",
+                "type": "string",
+                "x-ck-apply": "live",
+                "x-ck-layers": [
+                  "user"
+                ],
+                "x-ck-required": false
+              },
+              "title": "Paths to exclude",
+              "type": "array",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "strategy": {
+              "description": "How dependencies and local inputs are copied to new worker checkouts.",
+              "enum": [
+                "copy_on_write",
+                "copy",
+                "none"
+              ],
+              "title": "Copying strategy",
+              "type": "string",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Local inputs",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "pool": {
+          "description": "Pool.",
+          "properties": {
+            "enabled": {
+              "description": "Enabled.",
+              "title": "Enabled",
+              "type": "boolean",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "load_threshold_1m": {
+              "description": "Load threshold 1m.",
+              "minimum": 0,
+              "title": "One-minute load threshold",
+              "type": "number",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "size": {
+              "description": "Most pre-warmed worker checkouts kept ready, across all repositories.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "title": "Ready slots",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            },
+            "slot_max_age_ms": {
+              "description": "Slot max age ms.",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "title": "Maximum slot age (milliseconds)",
+              "type": "integer",
+              "x-ck-apply": "live",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": false
+            }
+          },
+          "title": "Pre-warmed pool",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "prepare": {
+          "description": "Commands that prepare each worker checkout; an empty list turns off inherited commands.",
+          "items": {
+            "description": "Prepare entry.",
+            "minLength": 1,
+            "pattern": "[^\\s\\uFEFF]",
+            "title": "Command",
+            "type": "string",
+            "x-ck-apply": "live",
+            "x-ck-layers": [
+              "user",
+              "workspace",
+              "project"
+            ],
+            "x-ck-required": false
+          },
+          "title": "Preparation commands",
+          "type": "array",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user",
+            "workspace",
+            "project"
+          ],
+          "x-ck-required": false
+        },
+        "review_grace_ms": {
+          "description": "Review grace ms.",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "title": "Review grace period (milliseconds)",
+          "type": "integer",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "root": {
+          "description": "Root.",
+          "minLength": 1,
+          "title": "Root directory",
+          "type": "string",
+          "x-ck-apply": "live",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Worktrees",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user",
+        "workspace",
+        "project"
+      ],
+      "x-ck-required": false
+    }
+  },
+  "title": "Agent coordination",
+  "type": "object",
+  "unevaluatedProperties": false
+}

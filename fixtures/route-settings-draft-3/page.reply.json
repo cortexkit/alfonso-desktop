@@ -1,0 +1,1692 @@
+{
+ "base": {
+  "generation": 17,
+  "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+ },
+ "edits": [],
+ "catalog": {
+  "state": "ready",
+  "id": "catalog-example-1",
+  "version": "1040"
+ },
+ "quality_scale": {
+  "top_score": {
+   "value": null,
+   "source": {
+    "from": "built_in"
+   },
+   "locked": null,
+   "min": 1500,
+   "max": 2300
+  },
+  "strongest_score": 2300,
+  "marks": [
+   {
+    "model": "anthropic/claude-opus-5-6",
+    "score": 2300
+   },
+   {
+    "model": "openai/gpt-6.3-astra",
+    "score": 2198
+   },
+   {
+    "model": "openai/gpt-6.2-sol",
+    "score": 1970
+   },
+   {
+    "model": "openai/gpt-6.1-terra",
+    "score": 1678
+   },
+   {
+    "model": "xai/grok-4.7",
+    "score": 1623
+   },
+   {
+    "model": "openai/gpt-6-luna",
+    "score": 1515
+   }
+  ]
+ },
+ "tasks": [
+  {
+   "id": "head",
+   "title": "Fonso chats",
+   "module": "striatum",
+   "choice": {
+    "value": "chat",
+    "source": {
+     "from": "built_in"
+    },
+    "locked": "chosen_in_chat"
+   },
+   "jobs": null,
+   "mix": null,
+   "refused": null,
+   "ranges": [],
+   "order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "entries": []
+   },
+   "below_bar": null,
+   "speed": null,
+   "panels": null,
+   "children": []
+  },
+  {
+   "id": "example.untitled",
+   "title": null,
+   "module": "example",
+   "choice": {
+    "value": "automatic",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "automatic",
+     "order"
+    ],
+    "locked": null
+   },
+   "jobs": {
+    "days": 14,
+    "total": 0
+   },
+   "mix": [],
+   "refused": {
+    "jobs": 0,
+    "percent": 0
+   },
+   "ranges": [
+    {
+     "from_iq": 0,
+     "to_iq": 39,
+     "model": "openai/gpt-6-luna"
+    },
+    {
+     "from_iq": 40,
+     "to_iq": 53,
+     "model": "openai/gpt-6.1-terra"
+    },
+    {
+     "from_iq": 54,
+     "to_iq": 84,
+     "model": "openai/gpt-6.2-sol"
+    },
+    {
+     "from_iq": 85,
+     "to_iq": 100,
+     "model": "openai/gpt-6.3-astra"
+    }
+   ],
+   "order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "entries": []
+   },
+   "below_bar": {
+    "value": "best_effort",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "refuse",
+     "best_effort"
+    ],
+    "locked": null
+   },
+   "speed": {
+    "value": "standard",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "standard",
+     "fast"
+    ],
+    "locked": null
+   },
+   "panels": null,
+   "children": []
+  },
+  {
+   "id": "prefrontal.mason",
+   "title": "Delegated work",
+   "module": "prefrontal",
+   "choice": {
+    "value": "automatic",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "automatic",
+     "order"
+    ],
+    "locked": null
+   },
+   "jobs": {
+    "days": 14,
+    "total": 852
+   },
+   "mix": [
+    {
+     "model": "openai/gpt-6.2-sol",
+     "jobs": 470,
+     "percent": 55.2
+    },
+    {
+     "model": "anthropic/claude-opus-5-6",
+     "jobs": 344,
+     "percent": 40.4
+    },
+    {
+     "model": "openai/gpt-6.1-terra",
+     "jobs": 38,
+     "percent": 4.5
+    }
+   ],
+   "refused": {
+    "jobs": 0,
+    "percent": 0.0
+   },
+   "ranges": [
+    {
+     "from_iq": 0,
+     "to_iq": 47,
+     "model": "openai/gpt-6.1-terra"
+    },
+    {
+     "from_iq": 48,
+     "to_iq": 74,
+     "model": "openai/gpt-6.2-sol"
+    },
+    {
+     "from_iq": 75,
+     "to_iq": 100,
+     "model": "anthropic/claude-opus-5-6"
+    }
+   ],
+   "order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "entries": []
+   },
+   "below_bar": {
+    "value": "refuse",
+    "source": {
+     "from": "own"
+    },
+    "options": [
+     "refuse",
+     "best_effort"
+    ],
+    "locked": null
+   },
+   "speed": {
+    "value": "standard",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "standard",
+     "fast"
+    ],
+    "locked": null
+   },
+   "panels": null,
+   "children": []
+  },
+  {
+   "id": "prefrontal.sidekick",
+   "title": "Quick lookups",
+   "module": "prefrontal",
+   "choice": {
+    "value": "automatic",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "automatic",
+     "order"
+    ],
+    "locked": null
+   },
+   "jobs": {
+    "days": 14,
+    "total": 0
+   },
+   "mix": [],
+   "refused": {
+    "jobs": 0,
+    "percent": 0
+   },
+   "ranges": [
+    {
+     "from_iq": 0,
+     "to_iq": 54,
+     "model": "openai/gpt-6-luna"
+    },
+    {
+     "from_iq": 55,
+     "to_iq": 73,
+     "model": "openai/gpt-6.1-terra"
+    },
+    {
+     "from_iq": 74,
+     "to_iq": 100,
+     "model": "openai/gpt-6.2-sol"
+    }
+   ],
+   "order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "entries": []
+   },
+   "below_bar": {
+    "value": "best_effort",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "refuse",
+     "best_effort"
+    ],
+    "locked": null
+   },
+   "speed": {
+    "value": "standard",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "standard",
+     "fast"
+    ],
+    "locked": null
+   },
+   "panels": null,
+   "children": []
+  },
+  {
+   "id": "prefrontal.athena",
+   "title": "Research",
+   "module": "prefrontal",
+   "choice": {
+    "value": "panel",
+    "source": {
+     "from": "built_in"
+    },
+    "locked": "no_choice"
+   },
+   "jobs": null,
+   "mix": null,
+   "refused": null,
+   "ranges": [],
+   "order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "entries": []
+   },
+   "below_bar": {
+    "value": "best_effort",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "refuse",
+     "best_effort"
+    ],
+    "locked": null
+   },
+   "speed": {
+    "value": "standard",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "standard",
+     "fast"
+    ],
+    "locked": null
+   },
+   "panels": [
+    {
+     "class": "audit",
+     "wanted": {
+      "value": 3,
+      "source": {
+       "from": "built_in"
+      },
+      "locked": null,
+      "min": 1,
+      "max": 8
+     },
+     "seats": [
+      {
+       "model": "anthropic/claude-opus-5-6",
+       "variant": "xhigh"
+      },
+      {
+       "model": "openai/gpt-6.3-astra",
+       "variant": "xhigh"
+      }
+     ],
+     "missing": "diversity_unmeetable"
+    }
+   ],
+   "children": []
+  },
+  {
+   "id": "magic-context.summary",
+   "title": "Chat summaries",
+   "module": "magic-context",
+   "choice": {
+    "value": "order",
+    "source": {
+     "from": "own"
+    },
+    "options": [
+     "automatic",
+     "order"
+    ],
+    "locked": null
+   },
+   "jobs": null,
+   "mix": null,
+   "refused": null,
+   "ranges": [],
+   "order": {
+    "source": {
+     "from": "own"
+    },
+    "locked": null,
+    "entries": [
+     {
+      "value": "google/antigravity-claude-sonnet-5-5:high",
+      "model": "google/antigravity-claude-sonnet-5-5",
+      "variant": "high",
+      "state": "unavailable",
+      "reason": "no_sign_in"
+     },
+     {
+      "value": "openai/gpt-6.2-sol:high",
+      "model": "openai/gpt-6.2-sol",
+      "variant": "high",
+      "state": "ready",
+      "reason": null
+     },
+     {
+      "value": "example/retired-model:high",
+      "model": "example/retired-model",
+      "variant": "high",
+      "state": "unavailable",
+      "reason": "retired"
+     }
+    ]
+   },
+   "below_bar": {
+    "value": "best_effort",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "refuse",
+     "best_effort"
+    ],
+    "locked": null
+   },
+   "speed": {
+    "value": "standard",
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     "standard",
+     "fast"
+    ],
+    "locked": null
+   },
+   "panels": null,
+   "children": []
+  }
+ ],
+ "plans": [
+  {
+   "id": "anthropic",
+   "name": "Claude plan",
+   "maker": "Anthropic",
+   "billing": "subscription",
+   "accounts": [
+    {
+     "account_id": "acct-claude-1",
+     "label": "Personal",
+     "used_percent": 22,
+     "window": "weekly",
+     "resets_at_ms": 1798200000000,
+     "state": "ready"
+    },
+    {
+     "account_id": "acct-claude-2",
+     "label": "Work",
+     "used_percent": 100,
+     "window": "weekly",
+     "resets_at_ms": 1798200000000,
+     "state": "out_of_quota"
+    }
+   ],
+   "keep_free_percent": {
+    "value": 30,
+    "source": {
+     "from": "own"
+    },
+    "locked": null,
+    "min": 0,
+    "max": 100
+   },
+   "strategy": {
+    "value": "sticky",
+    "source": {
+     "from": "all"
+    },
+    "options": [
+     "sticky",
+     "round_robin",
+     "hybrid",
+     "ordered"
+    ],
+    "locked": null
+   },
+   "account_order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "account_ids": []
+   },
+   "paid_automatic": null,
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "example.untitled": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.mason": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.sidekick": {
+     "state": "never",
+     "source": {
+      "from": "own"
+     },
+     "locked": null
+    },
+    "prefrontal.athena": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "magic-context.summary": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    }
+   }
+  },
+  {
+   "id": "openai",
+   "name": "ChatGPT plan",
+   "maker": "OpenAI",
+   "billing": "subscription",
+   "accounts": [
+    {
+     "account_id": "acct-openai-1",
+     "label": "Personal",
+     "used_percent": 51,
+     "window": "weekly",
+     "resets_at_ms": 1798200000000,
+     "state": "ready"
+    },
+    {
+     "account_id": "acct-openai-2",
+     "label": "Work",
+     "used_percent": 70,
+     "window": "weekly",
+     "resets_at_ms": 1798200000000,
+     "state": "ready"
+    }
+   ],
+   "keep_free_percent": {
+    "value": 0,
+    "source": {
+     "from": "all"
+    },
+    "locked": null,
+    "min": 0,
+    "max": 100
+   },
+   "strategy": {
+    "value": "sticky",
+    "source": {
+     "from": "all"
+    },
+    "options": [
+     "sticky",
+     "round_robin",
+     "hybrid",
+     "ordered"
+    ],
+    "locked": null
+   },
+   "account_order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "account_ids": []
+   },
+   "paid_automatic": null,
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.mason": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.sidekick": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    }
+   }
+  },
+  {
+   "id": "xai",
+   "name": "SuperGrok plan",
+   "maker": "xAI",
+   "billing": "subscription",
+   "accounts": [
+    {
+     "account_id": "acct-xai-1",
+     "label": "Personal",
+     "used_percent": 100,
+     "window": "weekly",
+     "resets_at_ms": 1798200000000,
+     "state": "out_of_quota"
+    }
+   ],
+   "keep_free_percent": {
+    "value": 0,
+    "source": {
+     "from": "all"
+    },
+    "locked": null,
+    "min": 0,
+    "max": 100
+   },
+   "strategy": {
+    "value": "sticky",
+    "source": {
+     "from": "all"
+    },
+    "options": [
+     "sticky",
+     "round_robin",
+     "hybrid",
+     "ordered"
+    ],
+    "locked": null
+   },
+   "account_order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "account_ids": []
+   },
+   "paid_automatic": null,
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.mason": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.sidekick": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    }
+   }
+  },
+  {
+   "id": "openai-platform",
+   "name": "OpenAI API key",
+   "maker": "OpenAI",
+   "billing": "pay_per_token",
+   "accounts": [
+    {
+     "account_id": "apikey:openai:example",
+     "label": "API key",
+     "used_percent": null,
+     "window": null,
+     "resets_at_ms": null,
+     "state": "ready"
+    }
+   ],
+   "keep_free_percent": null,
+   "strategy": {
+    "value": "sticky",
+    "source": {
+     "from": "all"
+    },
+    "options": [
+     "sticky",
+     "round_robin",
+     "hybrid",
+     "ordered"
+    ],
+    "locked": null
+   },
+   "account_order": {
+    "source": {
+     "from": "built_in"
+    },
+    "locked": null,
+    "account_ids": []
+   },
+   "paid_automatic": {
+    "value": false,
+    "source": {
+     "from": "built_in"
+    },
+    "options": [
+     false,
+     true
+    ],
+    "locked": null
+   },
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "example.untitled": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.mason": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.sidekick": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "prefrontal.athena": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    },
+    "magic-context.summary": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null
+    }
+   }
+  }
+ ],
+ "models": [
+  {
+   "id": "anthropic/claude-opus-5-6",
+   "name": "Claude Opus 5.6",
+   "plan": "anthropic",
+   "scores": {
+    "iq": 2300,
+    "eq": 2273
+   },
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "named",
+     "source": {
+      "from": "plan",
+      "id": "anthropic"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.mason": {
+     "state": "automatic",
+     "source": {
+      "from": "own"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.sidekick": {
+     "state": "never",
+     "source": {
+      "from": "plan",
+      "id": "anthropic"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "own"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "magic-context.summary": {
+     "state": "named",
+     "source": {
+      "from": "plan",
+      "id": "anthropic"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    }
+   }
+  },
+  {
+   "id": "openai/gpt-6.3-astra",
+   "name": "GPT-6.3 Astra",
+   "plan": "openai",
+   "scores": {
+    "iq": 2198,
+    "eq": 1920
+   },
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.mason": {
+     "state": "named",
+     "source": {
+      "from": "own"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 71
+     },
+     "fixed": null
+    },
+    "prefrontal.sidekick": {
+     "state": "never",
+     "source": {
+      "from": "own"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 71
+     },
+     "fixed": null
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    }
+   }
+  },
+  {
+   "id": "openai/gpt-6.2-sol",
+   "name": "GPT-6.2 Sol",
+   "plan": "openai",
+   "scores": {
+    "iq": 1970,
+    "eq": 1660
+   },
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 84,
+      "eq": 76
+     },
+     "fixed": null
+    },
+    "prefrontal.mason": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 74,
+      "eq": 47
+     },
+     "fixed": null
+    },
+    "prefrontal.sidekick": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.athena": {
+     "state": "never",
+     "source": {
+      "from": "own"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 74,
+      "eq": 47
+     },
+     "fixed": null
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 84,
+      "eq": 76
+     },
+     "fixed": null
+    }
+   }
+  },
+  {
+   "id": "openai/gpt-6.1-terra",
+   "name": "GPT-6.1 Terra",
+   "plan": "openai",
+   "scores": {
+    "iq": 1678,
+    "eq": 1629
+   },
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 53,
+      "eq": 72
+     },
+     "fixed": null
+    },
+    "prefrontal.mason": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 47,
+      "eq": 44
+     },
+     "fixed": null
+    },
+    "prefrontal.sidekick": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 73,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 47,
+      "eq": 44
+     },
+     "fixed": null
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 53,
+      "eq": 72
+     },
+     "fixed": null
+    }
+   }
+  },
+  {
+   "id": "xai/grok-4.7",
+   "name": "Grok 4.7",
+   "plan": "xai",
+   "scores": {
+    "iq": 1623,
+    "eq": 1610
+   },
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "xai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 48,
+      "eq": 70
+     },
+     "fixed": null
+    },
+    "prefrontal.mason": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "xai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 42,
+      "eq": 43
+     },
+     "fixed": null
+    },
+    "prefrontal.sidekick": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "xai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 66,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "xai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 42,
+      "eq": 43
+     },
+     "fixed": null
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "xai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 48,
+      "eq": 70
+     },
+     "fixed": null
+    }
+   }
+  },
+  {
+   "id": "openai/gpt-6-luna",
+   "name": "GPT-6 Luna",
+   "plan": "openai",
+   "scores": {
+    "iq": 1515,
+    "eq": 1555
+   },
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 39,
+      "eq": 63
+     },
+     "fixed": null
+    },
+    "prefrontal.mason": {
+     "state": "never",
+     "source": {
+      "from": "own"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 35,
+      "eq": 39
+     },
+     "fixed": null
+    },
+    "prefrontal.sidekick": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 54,
+      "eq": 96
+     },
+     "fixed": null
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 35,
+      "eq": 39
+     },
+     "fixed": null
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 39,
+      "eq": 63
+     },
+     "fixed": null
+    }
+   }
+  },
+  {
+   "id": "openai-platform/gpt-6.2-sol",
+   "name": "GPT-6.2 Sol",
+   "plan": "openai-platform",
+   "scores": {
+    "iq": 1970,
+    "eq": 1660
+   },
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 84,
+      "eq": 76
+     },
+     "fixed": null
+    },
+    "prefrontal.mason": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 74,
+      "eq": 47
+     },
+     "fixed": null
+    },
+    "prefrontal.sidekick": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 100,
+      "eq": 100
+     },
+     "fixed": null
+    },
+    "prefrontal.athena": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 74,
+      "eq": 47
+     },
+     "fixed": null
+    },
+    "magic-context.summary": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": {
+      "iq": 84,
+      "eq": 76
+     },
+     "fixed": null
+    }
+   }
+  },
+  {
+   "id": "example/new-model",
+   "name": "New Model",
+   "plan": "openai",
+   "scores": null,
+   "variants": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": null
+    },
+    "example.untitled": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_score"
+    },
+    "prefrontal.mason": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_score"
+    },
+    "prefrontal.sidekick": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_score"
+    },
+    "prefrontal.athena": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_score"
+    },
+    "magic-context.summary": {
+     "state": "automatic",
+     "source": {
+      "from": "plan",
+      "id": "openai"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_score"
+    }
+   }
+  },
+  {
+   "id": "google/antigravity-claude-sonnet-5-5",
+   "name": "Claude Sonnet 5.5",
+   "plan": "google",
+   "scores": null,
+   "variants": [],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_sign_in"
+    },
+    "example.untitled": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_sign_in"
+    },
+    "prefrontal.mason": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_sign_in"
+    },
+    "prefrontal.sidekick": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_sign_in"
+    },
+    "prefrontal.athena": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_sign_in"
+    },
+    "magic-context.summary": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "no_sign_in"
+    }
+   }
+  },
+  {
+   "id": "example/retired-model",
+   "name": null,
+   "plan": "example",
+   "scores": null,
+   "variants": [],
+   "tasks": {
+    "head": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "retired"
+    },
+    "example.untitled": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "retired"
+    },
+    "prefrontal.mason": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "retired"
+    },
+    "prefrontal.sidekick": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "retired"
+    },
+    "prefrontal.athena": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "retired"
+    },
+    "magic-context.summary": {
+     "state": "named",
+     "source": {
+      "from": "built_in"
+     },
+     "locked": null,
+     "reach": null,
+     "fixed": "retired"
+    }
+   }
+  }
+ ],
+ "notices": [
+  {
+   "code": "one_account_left",
+   "task": "prefrontal.mason",
+   "from_iq": 75,
+   "jobs": 344,
+   "percent": 40.4,
+   "account": {
+    "plan": "anthropic",
+    "account_id": "acct-claude-1",
+    "label": "Personal"
+   },
+   "suggestion": {
+    "change": {
+     "kind": "quality_scale",
+     "top_score": 2189
+    },
+    "percent_after": 3.3
+   }
+  }
+ ],
+ "changes": null
+}

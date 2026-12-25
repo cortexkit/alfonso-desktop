@@ -1,0 +1,127 @@
+//! In tests, every time a pane has taken a change of its chat its rows are
+//! held to the ones made from the top of the chat's items, which are right
+//! by definition ([`alfonso_chat::rows::rows_with`]).
+
+use std::cell::Cell;
+use std::collections::HashMap;
+
+use alfonso_chat::rows::{self as whole, rows_with};
+
+use super::super::call_facts::HeldFacts;
+use super::super::fold::Summary as Line;
+use super::super::items::{Item, Pinned};
+use super::super::rows::{Above, Held, Summary, What};
+use super::PaneChat;
+use super::shared::Shared;
+
+thread_local! {
+    /// How many names of rows Rune read on this thread.
+    pub(super) static NAMES_READ: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What one row shows, in words that compare.
+fn words(above: Above, what: &What, stretch: Option<&str>, standing: bool) -> String {
+    let what = match what {
+        What::Item(item) => format!("{item:?}"),
+        What::Entry(entry) => format!("{entry:?}"),
+        What::Line { summary, open } => {
+            let Summary {
+                phrases,
+                failed,
+                long,
+                took,
+                tokens,
+                ..
+            } = &**summary;
+            line(phrases, *failed, &(long, took, tokens), *open)
+        }
+        What::Now(now) => format!("{now:?}"),
+        What::End => "the end".into(),
+    };
+    format!("{above:?} {stretch:?} {standing} {what}")
+}
+
+fn line(phrases: &[String], failed: usize, rest: &dyn std::fmt::Debug, open: bool) -> String {
+    format!("line {phrases:?} {failed} {rest:?} {open}")
+}
+
+/// `row`, made from the top, as the rows of its own that each entry of its
+/// block is in the list.
+fn split(row: &whole::Row) -> Vec<String> {
+    let stretch = row.stretch.as_deref();
+    let one = |above, what: String| {
+        let standing = row.show_standing;
+        format!("{above:?} {stretch:?} {standing} {what}")
+    };
+    let room = Above::Room(row.above);
+    match &row.what {
+        whole::What::Item(item) => vec![one(room, format!("{item:?}"))],
+        whole::What::Block(entries) => entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| {
+                let above = if at == 0 { room } else { Above::SameBlock };
+                one(above, format!("{entry:?}"))
+            })
+            .collect(),
+        whole::What::Stretch { summary, open, .. } => {
+            let Line {
+                phrases,
+                failed,
+                long,
+                took,
+                tokens,
+                ..
+            } = summary;
+            let words = line(phrases, *failed, &(long, took, tokens), *open);
+            vec![one(room, words)]
+        }
+        whole::What::Now(now) => vec![one(room, format!("{now:?}"))],
+        whole::What::End => vec![one(room, "the end".into())],
+    }
+}
+
+impl PaneChat {
+    /// Fails with the first row that differs. `items` and `facts` are what
+    /// `chat` was last made of.
+    pub(super) fn check(&self, chat: &Shared, items: &[Item], facts: &HeldFacts) {
+        assert_eq!(self.taken, chat.number(), "the pane took the last change");
+        let chosen: HashMap<String, bool> = self
+            .chosen()
+            .iter()
+            .map(|(key, open)| (key.to_string(), *open))
+            .collect();
+        let whole = rows_with(items, &self.settings, &chosen, self.live, facts);
+        let expected: Vec<String> = whole.iter().flat_map(split).collect();
+        let row = |held: &Held| {
+            let row = &held.row;
+            words(
+                row.above,
+                &row.what,
+                row.stretch.as_deref(),
+                row.show_standing,
+            )
+        };
+        let drawn: Vec<String> = self.list.rows().iter().map(row).collect();
+        if let Some(at) =
+            (0..drawn.len().max(expected.len())).find(|at| drawn.get(*at) != expected.get(*at))
+        {
+            panic!(
+                "row {at} differs from the one made from the top\n   is {:?}\n  not {:?}",
+                drawn.get(at),
+                expected.get(at)
+            );
+        }
+        // The calls whose records a line in sight has read, as well.
+        let lines = whole.iter().filter_map(|row| match &row.what {
+            whole::What::Stretch { summary, .. } => Some((&row.key, &summary.calls)),
+            _ => None,
+        });
+        let parts = self.parts.get();
+        for (key, calls) in lines {
+            let under: Vec<&Pinned> = self.view.calls_under(&parts, key).map(|c| &**c).collect();
+            let calls: Vec<&Pinned> = calls.iter().map(|call| &**call).collect();
+            assert_eq!(under, calls, "the calls under {key}");
+        }
+    }
+}

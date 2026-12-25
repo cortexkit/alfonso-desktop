@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/answer-history-v1.1-pretag/README.md",
+    "category": "home-path",
+    "sha256": "85a309c8bd99e04443478bceba9805e97c42ea47607a04e02ad09af55c84fe12",
+    "reason": "Invented person Zoe in Approvals' own recorded test: her made-up home folder"
+  },
+  {
+    "path": "fixtures/answer-history-v1.1-pretag/pages.json",
+    "category": "home-path",
+    "sha256": "e49b3fe5d5ed4f2195ea7c11b5eed73cdb1e186f24c1deca352f8f3e7c51b57e",
+    "reason": "Invented person Zoe in Approvals' own recorded test: her made-up home folder"
+  }
+]

@@ -1,0 +1,209 @@
+{
+ "title": "To be dropped, and dropped",
+ "note": "A stamped call's result is to be dropped from what the Alfonso keeps in mind. It carries a seal, like the round seal on an official paper: a small red ring with very small letters all the way round and a dot in the middle, a little turned and faint, at the row's very end, after the result. A part already dropped carries no seal. It is dimmed and has grey stripes across it.",
+ "data": {
+  "level": 4,
+  "agent": "Clio",
+  "items": [
+   {
+    "kind": "caption",
+    "text": "A run with stamped calls"
+   },
+   {
+    "kind": "work",
+    "id": "b1",
+    "entries": [
+     {
+      "kind": "call",
+      "id": "x1",
+      "icon": "search",
+      "title": "open_orders",
+      "trailing": {
+       "kind": "text",
+       "text": "No matches"
+      },
+      "subtitle": "src/pages",
+      "took": "42 ms",
+      "tokens": "118",
+      "stamped": true
+     },
+     {
+      "kind": "call",
+      "id": "x2",
+      "icon": "search",
+      "title": "scroll_to_slot",
+      "trailing": {
+       "kind": "text",
+       "text": "18 matches"
+      },
+      "subtitle": "src",
+      "took": "13 ms",
+      "tokens": "604",
+      "stamped": true
+     },
+     {
+      "kind": "call",
+      "id": "x3",
+      "icon": "file-text",
+      "title": "pickup_day_draw.rs",
+      "trailing": {
+       "kind": "text",
+       "text": "2,188 lines"
+      },
+      "subtitle": "src/pages",
+      "truncate": "middle",
+      "took": "10 ms",
+      "tokens": "22,640",
+      "stamped": true
+     },
+     {
+      "kind": "call",
+      "id": "x4",
+      "icon": "pencil",
+      "title": "orders_view.rs",
+      "trailing": {
+       "kind": "changes",
+       "added": 45,
+       "removed": 11
+      },
+      "subtitle": "src",
+      "truncate": "middle",
+      "took": "38 ms",
+      "tokens": "286"
+     },
+     {
+      "kind": "call",
+      "id": "x5",
+      "icon": "square-terminal",
+      "title": "Linux: lint and the email tests",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 101",
+       "tone": "danger"
+      },
+      "failed": true,
+      "took": "2 m 47 s",
+      "tokens": "1,318",
+      "stamped": true
+     },
+     {
+      "kind": "call",
+      "id": "x6",
+      "icon": "square-terminal",
+      "title": "Picture the order at three widths",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 0"
+      },
+      "took": "48 s",
+      "tokens": "197"
+     }
+    ]
+   },
+   {
+    "kind": "caption",
+    "text": "Dropped calls and dropped reasoning"
+   },
+   {
+    "kind": "work",
+    "id": "b2",
+    "entries": [
+     {
+      "kind": "reasoning",
+      "id": "y1",
+      "dropped": {
+       "tokens": "842"
+      },
+      "text": "The pickup slip can only be opened with the mouse, and no key gets there, but the shop wants every step to work from the keyboard. The links in the menu are the same."
+     },
+     {
+      "kind": "call",
+      "id": "x7",
+      "icon": "search",
+      "title": "orders_view::slip",
+      "trailing": {
+       "kind": "text",
+       "text": "1 match"
+      },
+      "subtitle": "src/pages",
+      "took": "13 ms",
+      "dropped": true
+     },
+     {
+      "kind": "call",
+      "id": "x8",
+      "icon": "file-text",
+      "title": "time.rs",
+      "trailing": {
+       "kind": "text",
+       "text": "84 lines"
+      },
+      "subtitle": "calendar/crates/cal/src",
+      "truncate": "middle",
+      "took": "10 ms",
+      "dropped": true
+     },
+     {
+      "kind": "reasoning",
+      "id": "y2",
+      "text": "The test page can press a button by its name. A press step in the picture script would then reach links and slips too."
+     },
+     {
+      "kind": "call",
+      "id": "x9",
+      "icon": "pencil",
+      "title": "page_photos.rs",
+      "trailing": {
+       "kind": "changes",
+       "added": 76,
+       "removed": 2
+      },
+      "subtitle": "src",
+      "truncate": "middle",
+      "took": "31 ms",
+      "tokens": "463",
+      "stamped": true
+     }
+    ]
+   },
+   {
+    "kind": "caption",
+    "text": "Long names, and a stamped call that failed"
+   },
+   {
+    "kind": "work",
+    "id": "b3",
+    "entries": [
+     {
+      "kind": "call",
+      "id": "x10",
+      "icon": "file-text",
+      "title": "an_order_placed_for_a_picture_is_never_sent_out.rs",
+      "trailing": {
+       "kind": "text",
+       "text": "388 lines"
+      },
+      "subtitle": "crates/shop/src/orders/tests/fixtures/pickups",
+      "truncate": "middle",
+      "took": "9 ms",
+      "tokens": "4,115",
+      "stamped": true
+     },
+     {
+      "kind": "call",
+      "id": "x11",
+      "icon": "square-terminal",
+      "title": "Linux: lint in full, all tests, and six price checks with old lists",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 0"
+      },
+      "took": "3 m 50 s",
+      "tokens": "1,984",
+      "stamped": true
+     }
+    ]
+   }
+  ]
+ }
+}

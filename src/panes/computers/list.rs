@@ -1,0 +1,540 @@
+//! The computer rows share a single surface. Rune builds only those near the viewport.
+
+use std::rc::Rc;
+
+use alfonso_core::panes::computers::pairing as pairing_rules;
+use alfonso_core::panes::computers::{self as rules, Disclosure, Fold, Link, Mark, ThisComputer};
+use alfonso_core::wire::computers::Candidate;
+use rune::{Cursor, El, GrowthSpec, TextStyle, col, el, row, text};
+
+use super::{
+    Storyboard, computer_detail, cursor, disclose, display_name, local_name, narrow, pane_key,
+    remote, toggle_removed,
+};
+use crate::dialog::frame_text;
+use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, COPY};
+use crate::palette::Palette;
+use crate::state::{App, InWindow};
+use crate::ui::scale::{CONTROL_CHIP, RADIUS_CONTROL, S4, S6, S8, S10, S12};
+use crate::ui::{MEDIUM, REGULAR, SEMIBOLD, icon, key_cap, pressable};
+
+const HEAD: f32 = 38.;
+pub(super) const INSET: f32 = 14.;
+pub(super) const DETAIL_INSET: f32 = 37.;
+const REMOVED: &str = "removed-computers";
+
+enum Entry {
+    Here(ThisComputer),
+    Account(Candidate),
+    Removed(String, Fold),
+}
+
+impl Entry {
+    fn id(&self) -> &str {
+        match self {
+            Self::Here(_) => rules::LOCAL_ROW,
+            Self::Account(c) => &c.fingerprint,
+            Self::Removed(..) => REMOVED,
+        }
+    }
+}
+
+fn list_key(pane: u64) -> String {
+    format!("computer-rows-{pane}")
+}
+
+/// The key of the Copy control beside the pairing id in row `id`.
+pub(super) fn copy_key(pane: u64, id: &str) -> String {
+    format!("computers-{pane}-copy-id-{id}")
+}
+
+pub(super) fn row_key(pane: u64, id: &str) -> String {
+    format!("{}/{id}", list_key(pane))
+}
+
+pub(super) fn rows(
+    s: &InWindow,
+    pane: u64,
+    local: Option<ThisComputer>,
+    shown: Vec<Candidate>,
+    removed: Option<(String, Fold)>,
+) -> Option<El> {
+    let window = s.id();
+    let local_network = local
+        .as_ref()
+        .is_some_and(|here| here.local_network_refused);
+    let mut entries: Vec<_> = local.map(Entry::Here).into_iter().collect();
+    let mut removed = removed.map(|(heading, fold)| Entry::Removed(heading, fold));
+    for computer in shown {
+        if computer.state == "unavailable" {
+            entries.extend(removed.take());
+        }
+        entries.push(Entry::Account(computer));
+    }
+    entries.extend(removed);
+    if entries.is_empty() {
+        return None;
+    }
+    // The row builders run during layout. Read the opened row's state here
+    // so a kept pane refreshes when a hold, code or last-heard time changes.
+    if s.window()
+        .panes
+        .computers
+        .open(pane)
+        .is_some_and(|id| id != rules::LOCAL_ROW)
+    {
+        let _ = (
+            &*s.windows.get(window).holds,
+            &*s.data.remote_pairing,
+            &*s.panes.computers,
+            &*s.data.main_computer,
+            &*s.data.hub_commands,
+            s.data.sign_ins_transport_epoch,
+            s.fleet_model().now,
+        );
+    }
+    // A pairing changes a row's summary even while the row is closed, and so
+    // does removing the computer from the account.
+    let _ = &*s.data.computer_pairing;
+    if super::removal::offered(s) {
+        let _ = &*s.panes.computers;
+    }
+    // This computer's open row shows its name and the field that renames
+    // it, from the rename's state and the field's text.
+    if s.window().panes.computers.open(pane) == Some(rules::LOCAL_ROW) {
+        let _ = (&*s.data.computers, &*s.panes.computers);
+    }
+    // An open row, this computer's or a paired one's, shows its approvals
+    // row, which draws from the approval keys. A typed confirmation's
+    // Confirm there depends on the width its words had at the last layout,
+    // read here so a resize builds the pane again.
+    let approval_room = s.window().panes.computers.open(pane).and_then(|id| {
+        let _ = s.data.approval_keys.seen();
+        super::approvals::room(s, pane, id)
+    });
+    let focused = crate::panes::shows_ring(s, pane);
+    let picked = cursor(s, window, pane).map(str::to_owned);
+    let narrow = narrow(s, pane);
+    // A long name may give way, but the connection still needs room to read.
+    let status_space = crate::panes::room(pane).map_or(156., |[width, _]| (width / 3.).min(156.));
+    let count = entries.len();
+    let entries = Rc::new(entries);
+    let keys = Rc::clone(&entries);
+    let p = &s.palette;
+    Some(
+        col()
+            .key(list_key(pane))
+            .role("list")
+            .label("Computers")
+            .w_full()
+            .min_w(0.)
+            .radius(12.)
+            .clip_rounded(12.)
+            .fill(p.sheet)
+            .border(1., p.rule)
+            .border_layout()
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                HEAD,
+                move |_: &App, i| keys[i].id().to_owned().into(),
+                move |s: &App, i| {
+                    // Rune builds the rows in sight later, handing each the app.
+                    let s = &InWindow::new(s, window);
+                    let entry = &entries[i];
+                    let id = entry.id();
+                    let open = s.window().panes.computers.open(pane) == Some(id);
+                    let selected = picked.as_deref() == Some(id);
+                    let head = Head {
+                        pane,
+                        id,
+                        open,
+                        selected,
+                        focused,
+                        status_space,
+                    };
+                    let item = match entry {
+                        Entry::Here(here) => col()
+                            .child(head.draw(
+                                s,
+                                display_name(s, &here.name),
+                                &here.name,
+                                here.summary,
+                                None,
+                            ))
+                            .children(local_network.then(|| super::local_network::line(s, pane)))
+                            .children(open.then(|| {
+                                detail_column()
+                                    .children(super::rename::name_row(s, pane))
+                                    .child(pairing_id(
+                                        s,
+                                        copy_key(pane, id),
+                                        here.pairing_id.clone(),
+                                        here.fingerprint.clone(),
+                                        true,
+                                    ))
+                                    .children(super::approvals::here_section(
+                                        s,
+                                        pane,
+                                        approval_room,
+                                    ))
+                            })),
+                        Entry::Account(computer) => {
+                            account_row(s, head, computer, narrow, approval_room)
+                        }
+                        Entry::Removed(heading, fold) => removed_row(s, pane, heading, fold),
+                    };
+                    let item = if i != 0 {
+                        item.child(
+                            el().absolute(0., 0.)
+                                .w_full()
+                                .h(1.)
+                                .fill(s.palette.rule)
+                                .a11y_hidden(),
+                        )
+                    } else {
+                        item
+                    };
+                    item.min_w(0.).w_full()
+                },
+            ),
+    )
+}
+
+struct Head<'a> {
+    pane: u64,
+    id: &'a str,
+    open: bool,
+    selected: bool,
+    focused: bool,
+    status_space: f32,
+}
+
+impl Head<'_> {
+    fn draw(&self, s: &App, name: &str, full: &str, summary: &str, mark: Option<Mark>) -> El {
+        let p = &s.palette;
+        let ink = if matches!(mark, Some(Mark::Removed)) {
+            p.ink_3
+        } else {
+            p.ink
+        };
+        let id = self.id.to_owned();
+        let pane = self.pane;
+        row()
+            .key(format!("computers-{pane}-computer-{id}"))
+            .role("button")
+            .label(format!("{full}, {summary}"))
+            .expanded(self.open)
+            .focusable(false)
+            .focus_selected(self.selected)
+            .cursor(Cursor::Pointer)
+            .h(HEAD)
+            .px(INSET)
+            .gap(S8)
+            .w_full()
+            .min_w(0.)
+            .center_y()
+            .fill(if self.selected && self.focused {
+                p.sheet_2
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .child(
+                icon(
+                    if self.open {
+                        &CHEVRON_DOWN
+                    } else {
+                        &CHEVRON_RIGHT
+                    },
+                    14.,
+                    p.ink_3,
+                )
+                .a11y_hidden(),
+            )
+            .child(status_mark(mark, p).a11y_hidden())
+            .child(
+                super::line(name, 13., SEMIBOLD, ink)
+                    .min_w(0.)
+                    .shrink()
+                    .truncate()
+                    .help(full),
+            )
+            .child(
+                super::line(summary, 12., REGULAR, p.ink_3)
+                    .min_w(self.status_space)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            )
+            .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+                if cursor(s, tx.window_key(), pane) != Some(id.as_str()) {
+                    let own = &mut s.windows.get_mut(tx.window_key()).panes.computers;
+                    own.pick(pane, id.clone());
+                }
+                disclose(s, tx.window_key(), pane, &id, Disclosure::Toggle);
+                crate::ui::focus(tx, pane_key(pane));
+            })
+    }
+}
+
+fn status_mark(mark: Option<Mark>, p: &Palette) -> El {
+    let dot = el().size(8., 8.).radius(4.);
+    match mark {
+        Some(Mark::Paired(link)) => dot.fill(match link {
+            Link::Up => p.ok,
+            Link::Coming => p.warn,
+            Link::Down => p.ink_4,
+            Link::Unknown => p.ink_3,
+        }),
+        Some(Mark::Unpaired) => dot.border(1., p.ink_3).border_layout(),
+        Some(Mark::Removed) => dot.border(1., p.ink_4).border_layout(),
+        None => dot,
+    }
+}
+
+fn detail_column() -> El {
+    col()
+        .key("computer-details")
+        .gap(S8)
+        .pl(DETAIL_INSET)
+        .pr(INSET)
+        .pb(S12)
+        .min_w(0.)
+}
+
+pub(super) fn fact(label: &str, value: String, mono: bool, p: &Palette) -> El {
+    let size = 12.;
+    let style = TextStyle::new(size, REGULAR).lh(size * crate::panes::LINE_HEIGHT);
+    row()
+        .min_w(0.)
+        .gap(S10)
+        .items_start()
+        .child(super::line(label, size, REGULAR, p.ink_3).w(88.).nowrap())
+        .child(
+            text(value)
+                .font(if mono { style.mono() } else { style })
+                .color(p.ink_2)
+                .min_w(0.)
+                .shrink()
+                .wrap_anywhere(),
+        )
+}
+
+/// A Copy with no border, drawn as its glyph and `label`. A screen reader
+/// calls it `spoken`.
+pub(super) fn quiet_copy(
+    key: String,
+    label: &str,
+    spoken: String,
+    p: &Palette,
+    press: impl Fn(&mut App, &mut rune::Tx) + Clone + 'static,
+) -> El {
+    pressable(
+        row()
+            .key(key)
+            .role("button")
+            .label(spoken)
+            .focusable(true)
+            .keyboard_focus_only()
+            .cursor(Cursor::Pointer)
+            .h(CONTROL_CHIP)
+            .px(S6)
+            .gap(S4)
+            .center_y()
+            .radius(RADIUS_CONTROL)
+            .hover(p.sheet_2)
+            .child(icon(&COPY, 14., p.ink_2).a11y_hidden())
+            .child(frame_text(label, 11., 15., MEDIUM, p.ink_2).a11y_hidden()),
+        press,
+    )
+}
+
+/// A computer's pairing id, which a person checks by hand against another
+/// screen or types into a `ck` command there. It reads in groups of four
+/// (`shown`) and can be selected; Copy puts `bare` on the clipboard, the
+/// id without the spaces, as the command takes it. `keyed` while the pane's
+/// copy key copies it too, and not a command the row shows.
+pub(super) fn pairing_id(
+    s: &InWindow,
+    key: String,
+    shown: String,
+    bare: String,
+    keyed: bool,
+) -> El {
+    let p = &s.palette;
+    let size = 12.;
+    let style = TextStyle::new(size, REGULAR)
+        .lh(size * crate::panes::LINE_HEIGHT)
+        .mono();
+    let copy = quiet_copy(key, "Copy", "Copy pairing id".into(), p, move |s, tx| {
+        crate::panes::document::copy_text(s, bare.clone(), tx)
+    });
+    // The controls stand as tall as one line of the id, so the label, the
+    // id's first line and Copy share a line even when a narrow pane wraps
+    // the id.
+    row()
+        .min_w(0.)
+        .gap(S10)
+        .items_start()
+        .child(
+            super::line(rules::PAIRING_ID, size, REGULAR, p.ink_3)
+                .w(88.)
+                .nowrap(),
+        )
+        .child(
+            text(shown)
+                .font(style)
+                .color(p.ink_2)
+                .min_w(0.)
+                .shrink()
+                .wrap_anywhere()
+                // As with the app's other text: selectable, except in a
+                // window a script drives.
+                .selectable(!s.window().gate.looks_only()),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(5.)
+                .child(copy)
+                .children(keyed.then(|| key_cap(rules::COPY_ID_KEY, p))),
+        )
+}
+
+fn account_row(
+    s: &InWindow,
+    head: Head<'_>,
+    computer: &Candidate,
+    narrow: bool,
+    approval_room: Option<f32>,
+) -> El {
+    let device = rules::details(s.data.computers.inventory.as_ref(), head.id);
+    let has_link = s.panes.computers.linked.contains(head.id)
+        || (s.panes.computers.storyboard == Some(Storyboard::Joined) && computer.state == "paired");
+    let name = display_name(s, &computer.name);
+    let alias;
+    let named = if name == computer.name {
+        computer
+    } else {
+        alias = Candidate {
+            name: name.into(),
+            ..computer.clone()
+        };
+        &alias
+    };
+    let mut card = rules::card(
+        named,
+        device,
+        head.open,
+        local_name(s),
+        has_link,
+        s.fleet_model().now,
+        s.zone(),
+    );
+    let off = super::removal::on_way(s, head.id);
+    if super::removal::offered(s) {
+        let state = super::removal::state(s, head.id);
+        rules::removal::into_row(&mut card, &s.data.computers, head.id, state);
+    }
+    let summary = if pairing_rules::under_way(&s.data.computer_pairing, head.id) {
+        pairing_rules::summary(computer)
+    } else {
+        card.summary
+    };
+    let header = head.draw(s, &card.name, &computer.name, &summary, Some(card.mark));
+    col().child(header).children(card.detail.map(|detail| {
+        let body = || {
+            detail_column().children(
+                (name != computer.name)
+                    .then(|| fact("Name", computer.name.clone(), false, &s.palette)),
+            )
+        };
+        if let Some(note) = pairing_rules::offline_note(
+            computer,
+            &s.data.computer_pairing,
+            s.fleet_model().now,
+            s.zone(),
+        ) {
+            // A lost computer doesn't answer, so its row offers the removal,
+            // too.
+            return body()
+                .child(super::pairing::strip_words(note, s.palette.ink_2))
+                .children(super::removal::row_button_alone(s, head.pane, head.id));
+        }
+        // A computer this one can pair with, or is pairing with, shows its
+        // pairing id and the pairing strip in place of its other details.
+        // Once paired, the strip goes on to the app in the same place. So the
+        // row never offers to pair the app before the two computers.
+        // While the computer is being removed from the account, nothing goes
+        // on in its row.
+        let onward = (!off)
+            .then(|| super::onward::strip(s, head.pane, computer, narrow, approval_room))
+            .flatten();
+        let strip = onward.or_else(|| {
+            pairing_rules::shows(computer, &s.data.computer_pairing)
+                .then(|| super::pairing::strip(s, head.pane, computer, narrow, !off))
+        });
+        if let Some(strip) = strip {
+            let keyed = super::pairing::open_command(s, s.id(), head.pane).is_none();
+            return body()
+                .child(pairing_id(
+                    s,
+                    copy_key(head.pane, head.id),
+                    detail.pairing_id,
+                    head.id.to_owned(),
+                    keyed,
+                ))
+                .child(strip)
+                .children(super::removal::row_button_alone(s, head.pane, head.id));
+        }
+        let body = {
+            let panel = remote::panel(s, head.pane, head.id);
+            let panel = panel.filter(|_| !super::desktop::confirms_here(s, head.id));
+            body()
+                .child(computer_detail(
+                    s,
+                    head.pane,
+                    head.id,
+                    &card.name,
+                    detail,
+                    narrow,
+                    approval_room,
+                ))
+                .children(panel)
+        };
+        body.children(
+            (!off)
+                .then(|| super::desktop::on_computer(s, head.pane, head.id, &card.name))
+                .flatten(),
+        )
+    }))
+}
+
+fn removed_row(s: &App, pane: u64, heading: &str, fold: &Fold) -> El {
+    let p = &s.palette;
+    row()
+        .key(format!("removed-computers-{pane}"))
+        .role("button")
+        .label(fold.label)
+        .expanded(fold.open)
+        .focusable(false)
+        .cursor(Cursor::Pointer)
+        .h(HEAD)
+        .px(INSET)
+        .gap(S8)
+        .center_y()
+        .child(icon(
+            if fold.open {
+                &CHEVRON_DOWN
+            } else {
+                &CHEVRON_RIGHT
+            },
+            14.,
+            p.ink_3,
+        ))
+        .child(super::caption(heading, p))
+        .on_press(move |s: &mut App, tx: &mut rune::Tx| {
+            toggle_removed(s, tx.window_key(), pane);
+            crate::ui::focus(tx, pane_key(pane));
+        })
+}

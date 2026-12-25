@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "login_sharing": {
+      "default": true,
+      "description": "Share logins with paired computers; turning it off also removes the copies this computer received.",
+      "title": "Share logins with paired computers",
+      "type": "boolean",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "title": "Credential Vault",
+  "type": "object",
+  "unevaluatedProperties": false
+}

@@ -1,0 +1,33 @@
+[package]
+name = "alfonso-settings"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+alfonso-analytics = { path = "../analytics" }
+alfonso-wire = { path = "../wire" }
+base64.workspace = true
+hex.workspace = true
+serde.workspace = true
+regex.workspace = true
+# preserve_order: a tool's parameters show in the order its schema lists
+# them, as the model reads them. Naming it here keeps that order when this
+# crate builds alone.
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+serde_jcs.workspace = true
+sha2.workspace = true
+subc-client-rs.workspace = true
+subc-protocol.workspace = true
+subc-control.workspace = true
+tokio.workspace = true
+
+[features]
+# Sample data built from the test vectors, for the tests of the crates above.
+test-support = ["alfonso-analytics/test-support", "alfonso-wire/test-support"]
+
+[dev-dependencies]
+alfonso-wire = { path = "../wire", features = ["test-support"] }
+alfonso-analytics = { path = "../analytics", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

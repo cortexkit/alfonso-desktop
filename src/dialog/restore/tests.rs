@@ -1,0 +1,342 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use alfonso_core::{gate::Gate, wire::Op};
+use rune::{Key, KeyEvent, Runtime};
+use serde_json::{Value, json};
+
+use super::{scenes::Seeds, *};
+use crate::dialog::agent_scenes::value;
+use crate::screen_tests::{click, rect_of, settle, window_of};
+
+type Sent = Rc<RefCell<Vec<Op>>>;
+
+fn window(link_locked: bool) -> (Runtime<App>, Seeds, Sent) {
+    let mut rt = window_of((1400., 1000.));
+    let calls = Sent::default();
+    let seen = calls.clone();
+    let mut seeds = None;
+    rt.update(|s, _| {
+        let data = scenes::seed(s);
+        if !link_locked { s.model.agents[1].place = None; }
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        *s.windows.first_mut().window_active = true;
+        let listing = s.data.archive_fleet.listing.clone().unwrap();
+        let listing = json!({"result":{"protection":"account_keys", "archives":listing.archives.iter().map(row).collect::<Vec<_>>()}});
+        let agent = data.agent.clone();
+        let status = value(scenes::ROUNDTRIP).as_array().unwrap().iter()
+            .find(|row| row["op"] == "agent.restore_status").unwrap()["reply"].clone();
+        let cut = status["result"]["cut_id"].clone();
+        let mut status = status;
+        status["result"]["agent_id"] = json!(agent);
+        let mut told_wrong = false;
+        s.data.archive_fleet.calls = Some(Box::new(move |op, params| {
+            seen.borrow_mut().push(op);
+            let reply = match op {
+                Op::ArchiveList => listing.clone(),
+                Op::AgentArchiveTargets => json!({"result":{"agent_id": params["agent_id"], "targets":[]}}),
+                Op::AgentRestore => json!({"result":{"cut_id":cut}}),
+                Op::AgentRestoreStatus => status.clone(),
+                Op::ArchiveDelete => value(scenes::IN_USE)["reply"].clone(),
+                Op::ArchiveTicket if !told_wrong => {
+                    told_wrong = true;
+                    value(scenes::WRONG)["reply"].clone()
+                }
+                Op::ArchiveTicket => {
+                    value(include_str!("../../../fixtures/engram-archive-v1/ticket-restore.json"))["reply"].clone()
+                }
+                other => panic!("unexpected call {other:?}"),
+            };
+            Ok(reply.to_string().into_bytes())
+        }));
+        seeds = Some(data);
+    });
+    settle(&mut rt, 4);
+    (rt, seeds.unwrap(), calls)
+}
+
+fn row(file: &wire::File) -> Value {
+    json!({"archiveId":file.archive_id,"createdAt":file.created_at,"size":file.size,
+        "protection":if file.locked {"password"} else {"account_keys"},"locked":file.locked,"spent":file.spent,
+        "label":file.label.as_ref().map(|label| json!({"agentId":label.agent_id,"name":label.name,"computerName":label.computer_name,"participants":[]}))})
+}
+
+fn press(rt: &mut Runtime<App>, key: &str) {
+    let rect = rect_of(rt, key).unwrap_or_else(|| panic!("control {key} is missing"));
+    click(rt, rect);
+    settle(rt, 4);
+}
+
+fn text(rt: &Runtime<App>, words: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+}
+
+fn seen(calls: &Sent, op: Op) -> usize {
+    calls.borrow().iter().filter(|&&sent| sent == op).count()
+}
+
+fn select(rt: &mut Runtime<App>, file: &str) -> u64 {
+    let pane = scenes::pane(&rt.state);
+    press(rt, &format!("fleet-{pane}-archive-{file}"));
+    pane
+}
+
+#[test]
+fn archived_alfonso_leaves_the_rail_and_shows_in_fleet() {
+    let (rt, seeds, _) = window(true);
+    let pane = scenes::pane(&rt.state);
+    assert!(rect_of(&rt, &format!("fleet-{pane}-archive-{}", seeds.account)).is_some());
+    assert!(
+        rect_of(&rt, &format!("rail-{}", seeds.agent)).is_none(),
+        "an archived Fonso must not stay on the rail"
+    );
+    let words = crate::panes::fleet::archived::date(
+        &rt.state,
+        rt.state
+            .data
+            .archive_fleet
+            .listing
+            .as_ref()
+            .unwrap()
+            .archives[0]
+            .created_at,
+        false,
+    );
+    assert!(text(&rt, &format!("Archived {words} on mac-garden")));
+    assert!(text(&rt, &format!("Archived {words}")));
+}
+
+#[test]
+fn archived_card_only_offers_file_actions_for_a_local_file() {
+    let (mut rt, seeds, _) = window(true);
+    let pane = select(&mut rt, &seeds.elsewhere);
+    assert!(text(&rt, rules::BRING_BACK_WHERE_FILE_IS));
+    for action in ["bring", "save", "retire", "delete"] {
+        assert!(rect_of(&rt, &format!("fleet-{pane}-{action}-{}", seeds.elsewhere)).is_none());
+    }
+    select(&mut rt, &seeds.account);
+    for action in ["bring", "save", "retire", "delete"] {
+        assert!(rect_of(&rt, &format!("fleet-{pane}-{action}-{}", seeds.account)).is_some());
+    }
+}
+
+#[test]
+fn restore_starts_once_on_the_bring_back_press() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = select(&mut rt, &seeds.account);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.account));
+    assert_eq!(seen(&calls, Op::AgentRestore), 0);
+    press(&mut rt, START);
+    settle(&mut rt, 6);
+    assert_eq!(seen(&calls, Op::AgentRestore), 1);
+}
+
+#[test]
+fn restore_locked_file_stays_unnamed_until_the_password_opens_it() {
+    let (mut rt, seeds, calls) = window(false);
+    let pane = select(&mut rt, &seeds.password);
+    press(&mut rt, &format!("fleet-{pane}-bring-{}", seeds.password));
+    let title = rules::bring_back_title("Casey");
+    assert!(text(&rt, rules::LOCKED_TITLE));
+    assert!(text(&rt, rules::LOCKED_FILE));
+    assert!(!text(&rt, &title));
+    press(&mut rt, PASSWORD);
+    rt.key(KeyEvent::from(Key::Text("not-the-password".into())));
+    settle(&mut rt, 3);
+    press(&mut rt, OPEN);
+    assert!(text(&rt, rules::WRONG_PASSWORD));
+    assert_eq!(
+        opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .password
+            .text,
+        "not-the-password"
+    );
+    assert!(!text(&rt, "not-the-password"));
+    assert!(!text(&rt, &title));
+    assert_eq!(seen(&calls, Op::AgentRestore), 0);
+    rt.frame(0.7);
+    rt.key(KeyEvent::from(Key::Text("-corrected".into())));
+    settle(&mut rt, 3);
+    press(&mut rt, OPEN);
+    assert_eq!(seen(&calls, Op::ArchiveTicket), 2);
+    assert!(text(&rt, &title));
+    assert!(
+        opened(&rt.state, crate::state::FIRST)
+            .unwrap()
+            .password
+            .text
+            .is_empty()
+    );
+    assert_eq!(seen(&calls, Op::AgentRestore), 0);
+}
+
+#[test]
+fn archived_unspent_delete_requires_a_full_hold_and_never_retries_refusal() {
+    let (mut rt, seeds, calls) = window(true);
+    let pane = select(&mut rt, &seeds.account);
+    let key = crate::panes::fleet::archived::delete_key(pane, &seeds.account);
+    press(&mut rt, &key);
+    assert_eq!(
+        seen(&calls, Op::ArchiveDelete),
+        0,
+        "a single press cannot delete an unspent file"
+    );
+    rt.frame(0.7);
+    let [x, y, w, h] = rect_of(&rt, &key).unwrap();
+    let (x, y) = (x + w / 2., y + h / 2.);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(0.);
+    rt.frame(1.4);
+    assert_eq!(
+        seen(&calls, Op::ArchiveDelete),
+        0,
+        "the authorization is not usable before 1.5 seconds"
+    );
+    rt.frame(0.12);
+    rt.frame(0.08);
+    rt.pointer_up(x, y);
+    settle(&mut rt, 4);
+    assert_eq!(seen(&calls, Op::ArchiveDelete), 1);
+    assert!(text(&rt, rules::FILE_IN_USE));
+    rt.frame(5.);
+    settle(&mut rt, 4);
+    assert_eq!(
+        seen(&calls, Op::ArchiveDelete),
+        1,
+        "an in-use refusal cannot resend a write"
+    );
+}
+
+/// Fleet before any read of the archive files here, which engram refuses
+/// until the returned switch is on. No Fonso is known to be archived.
+fn unread_window() -> (Runtime<App>, Seeds, Sent, Rc<Cell<bool>>) {
+    let mut rt = window_of((1400., 1000.));
+    let calls = Sent::default();
+    let answers = Rc::new(Cell::new(false));
+    let (seen, on) = (calls.clone(), answers.clone());
+    let mut seeds = None;
+    rt.update(|s, _| {
+        let data = scenes::seed(s);
+        for agent in &mut s.model.agents {
+            agent.place = None;
+        }
+        let listing = s.data.archive_fleet.listing.take().unwrap();
+        let listing = json!({"result": {
+            "protection": "account_keys",
+            "archives": listing.archives.iter().map(row).collect::<Vec<_>>(),
+        }});
+        s.data.archive_fleet.calls = Some(Box::new(move |op, _| {
+            assert_eq!(op, Op::ArchiveList);
+            seen.borrow_mut().push(op);
+            if on.get() {
+                Ok(listing.to_string().into_bytes())
+            } else {
+                Err(subc_client_rs::CallError::Module(
+                    subc_protocol::ErrorBody::new("storage_error", "not now"),
+                ))
+            }
+        }));
+        seeds = Some(data);
+    });
+    settle(&mut rt, 4);
+    (rt, seeds.unwrap(), calls, answers)
+}
+
+fn seconds(rt: &mut Runtime<App>, count: usize) {
+    for _ in 0..count {
+        rt.frame(1.);
+    }
+}
+
+/// A first read of the archive files that fails is read again after a pause
+/// while Fleet shows, says so with Try again, and is silent about a later
+/// failure, which leaves what was read.
+#[test]
+fn an_archive_list_never_read_says_so_and_is_read_again() {
+    let (mut rt, seeds, calls, answers) = unread_window();
+    let pane = scenes::pane(&rt.state);
+    let again = format!("fleet-{pane}-archive-again");
+    let card = format!("fleet-{pane}-archive-{}", seeds.account);
+    assert!(text(&rt, rules::ARCHIVE_UNREAD));
+    assert_eq!(seen(&calls, Op::ArchiveList), 1);
+    seconds(&mut rt, 25);
+    assert_eq!(seen(&calls, Op::ArchiveList), 1, "read again at once");
+    seconds(&mut rt, 7);
+    assert_eq!(seen(&calls, Op::ArchiveList), 2, "never read again");
+    assert!(text(&rt, rules::ARCHIVE_UNREAD));
+
+    answers.set(true);
+    press(&mut rt, &again);
+    assert_eq!(seen(&calls, Op::ArchiveList), 3, "Try again read nothing");
+    assert!(!text(&rt, rules::ARCHIVE_UNREAD) && rect_of(&rt, &again).is_none());
+    assert!(
+        rect_of(&rt, &card).is_some(),
+        "the archived file is missing"
+    );
+
+    answers.set(false);
+    rt.update(|s, _| source::refresh(&mut s.data));
+    settle(&mut rt, 3);
+    assert_eq!(seen(&calls, Op::ArchiveList), 4);
+    assert!(
+        !text(&rt, rules::ARCHIVE_UNREAD),
+        "a later failure spoke up"
+    );
+    assert!(rect_of(&rt, &card).is_some(), "it took away what was read");
+}
+
+#[test]
+fn an_archive_list_never_read_is_read_at_once_over_a_new_link() {
+    let (mut rt, _, calls, answers) = unread_window();
+    answers.set(true);
+    rt.update(|s, _| {
+        let restored = subc_client_rs::ConnectionState::Restored { epoch: 2 };
+        crate::source::connection::connection_changed(&mut s.data, restored);
+    });
+    settle(&mut rt, 3);
+    assert_eq!(seen(&calls, Op::ArchiveList), 2);
+    assert!(!text(&rt, rules::ARCHIVE_UNREAD));
+}
+
+/// Windows share the list, so another window's poll neither ends its read
+/// nor starts one, whatever that window shows.
+#[test]
+fn another_window_leaves_the_archive_list_of_a_shown_fleet_alone() {
+    use crate::views::{Component, Node};
+
+    let (mut rt, _, calls, answers) = unread_window();
+    answers.set(true);
+    let again = format!("fleet-{}-archive-again", scenes::pane(&rt.state));
+    press(&mut rt, &again);
+    let read = seen(&calls, Op::ArchiveList);
+    rt.update(|s, tx| {
+        let now = tx.clock();
+        let shows_fleet = |s: &App, window: Option<&str>| {
+            s.shown_panes(window)
+                .iter()
+                .any(|&(_, pane)| pane == Component::Fleet)
+        };
+        // A test's second window opens on the first one's page.
+        s.open_test_window("b");
+        s.windows.get_mut(Some("b")).on_screen = true;
+        s.windows.get_mut(Some("b")).view.root = Node::pane(2, Component::Quotas);
+        assert!(shows_fleet(s, None) && !shows_fleet(s, Some("b")));
+        source::poll(s, None, now);
+
+        // Fleet goes from one window to the other without a gap.
+        let fleet = s.windows.first().view.clone();
+        *s.windows.get_mut(Some("b")).view = fleet;
+        source::poll(s, None, now);
+        s.windows.first_mut().on_screen = false;
+        source::poll(s, None, now);
+        s.windows.first_mut().on_screen = true;
+        source::poll(s, None, now);
+    });
+    assert_eq!(seen(&calls, Op::ArchiveList), read, "it was read again");
+}

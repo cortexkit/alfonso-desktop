@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/token-key-v1/scoped-refusals.json",
+    "category": "account-id",
+    "sha256": "ff6b3882eb6544956681e6a1a6a1da4a5aaf3d9a5f4f1e29100159e2dba521c0",
+    "reason": "Invented account names in the Credential Vault's samples."
+  }
+]

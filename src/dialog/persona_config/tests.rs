@@ -1,0 +1,508 @@
+use alfonso_core::panes::persona_config::{self as rules, Item, Tab, workers};
+use alfonso_core::wire::Op;
+use alfonso_core::wire::agent_configuration::{Hint, HintKind};
+use rune::{Key, KeyEvent, Mods, Runtime};
+use serde_json::json;
+
+use super::*;
+use crate::dialog::details::tests::{Calls, default_reply, element, press, sent, show, text};
+use crate::screen_tests::settle;
+
+mod abilities;
+mod flow_save;
+mod flow_switches;
+mod flow_window;
+mod flows;
+mod plugins;
+mod save_route;
+mod served_by;
+mod skills;
+mod tabs;
+
+/// What the row says for Prefrontal's recorded read, which has no skill
+/// inventory. It gives skills only as the persona lists them, which say
+/// nothing of what an existing Alfonso has, so the row names none.
+const FRESH_MADE_OF: &str = "13 capabilities, 2 flows, its memory profile";
+
+/// The details of the sample Alfonso, open, with Prefrontal answering a
+/// save with `configure`'s sample reply.
+fn window(configure: &'static str) -> (Runtime<App>, String, Calls) {
+    let (mut rt, id, calls) = crate::dialog::details::tests::window();
+    let seen = calls.clone();
+    rt.update(|s, _| {
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            if op != Op::CoreAgentConfigure {
+                return default_reply(&seen, op, params);
+            }
+            seen.borrow_mut().push((op, params));
+            let reply = scenes::case(configure)["reply"].clone();
+            if reply.get("code").is_some() {
+                return Err(subc_client_rs::CallError::Module(
+                    serde_json::from_value(reply).expect("a recorded refusal"),
+                ));
+            }
+            Ok(reply.to_string().into_bytes())
+        }));
+    });
+    show(&mut rt, &id);
+    (rt, id, calls)
+}
+
+/// Draws frames until `done` holds, failing after a second's worth.
+fn wait_for(rt: &mut Runtime<App>, what: &str, done: impl Fn(&Runtime<App>) -> bool) {
+    for _ in 0..60 {
+        if done(rt) {
+            return;
+        }
+        settle(rt, 1);
+    }
+    panic!("waited in vain for {what}");
+}
+
+fn page_open(rt: &Runtime<App>) -> bool {
+    matches!(
+        &*rt.state.windows.first().dialog,
+        Some(Dialog::PersonaConfig(_))
+    )
+}
+
+/// Opens the page from the Made of row, once the row has counted the read.
+fn open_page(rt: &mut Runtime<App>) {
+    wait_for(rt, "the Made of row's count", |rt| text(rt, FRESH_MADE_OF));
+    press(rt, crate::dialog::details::MADE_OF);
+    wait_for(rt, "the page's rows", |rt| {
+        page_open(rt) && text(rt, "Code reading")
+    });
+}
+
+/// The tab the page in the first window shows.
+fn shown_tab(rt: &Runtime<App>) -> Tab {
+    opened(&rt.state, crate::state::FIRST)
+        .expect("the page is open")
+        .tab
+}
+
+/// Shows the tab `tab` with a press on it, and waits for its panel.
+fn show_tab(rt: &mut Runtime<App>, tab: Tab) {
+    press(rt, &tab_key(tab));
+    wait_for(rt, "the tab's panel", |rt| {
+        shown_tab(rt) == tab && crate::screen_tests::rect_of(rt, &list_key(tab)).is_some()
+    });
+}
+
+/// Brings a control into the viewport of the shown tab's panel.
+fn reveal(rt: &mut Runtime<App>, key: &str) {
+    use crate::screen_tests::rect_of;
+    let list = list_key(shown_tab(rt));
+    let [x, y, w, h] = rect_of(rt, &list).expect("the shown tab's panel is drawn");
+    let [_, row_y, _, row_h] =
+        rect_of(rt, key).unwrap_or_else(|| panic!("the control {key} is drawn"));
+    if row_y < y || row_y + row_h > y + h {
+        let delta = y + h / 2. - (row_y + row_h / 2.);
+        rt.wheel(x + w / 2., y + h / 2., delta);
+        settle(rt, 1);
+    }
+}
+
+fn press_row(rt: &mut Runtime<App>, key: &str) {
+    reveal(rt, key);
+    press(rt, key);
+}
+
+fn shell() -> Item {
+    Item::capability("shell.exec/v1")
+}
+
+fn note(rt: &Runtime<App>) -> Option<String> {
+    element(rt, |e| e.key.as_deref() == Some("persona-config-note")).and_then(|e| e.text)
+}
+
+/// The Made of row counts what Prefrontal's read checks, and Change… opens
+/// the page on that same read, over the details, on its Tools tab, and
+/// reads it once more, since opening the page asks for it afresh.
+#[test]
+fn made_of_counts_the_read_and_opens_the_page_on_it() {
+    let (mut rt, id, calls) = window("agent_moving");
+    open_page(&mut rt);
+    settle(&mut rt, 5);
+    assert_eq!(
+        sent(&calls, Op::CoreAgentConfiguration),
+        [json!({"agentId": id}), json!({"agentId": id})]
+    );
+    let name = rt.state.agent(&id).unwrap().name.clone();
+    assert!(text(&rt, &rules::title(&name)));
+    assert_eq!(shown_tab(&rt), Tab::Tools);
+    assert!(text(&rt, "15 capabilities"));
+    assert!(text(&rt, &rules::tools_about(&name).words));
+    assert!(
+        rt.state
+            .windows
+            .first()
+            .covered_dialogs
+            .iter()
+            .any(|(dialog, _)| matches!(dialog, Dialog::Details(_))),
+        "the details stay under the page"
+    );
+}
+
+#[test]
+fn details_made_of_keeps_its_count_when_reopened_before_a_fresh_answer() {
+    let (mut rt, id, calls) = window("agent_moving");
+    let count = FRESH_MADE_OF;
+    wait_for(&mut rt, "the Made of count", |rt| text(rt, count));
+    rt.key(KeyEvent::from(Key::Escape));
+    wait_for(&mut rt, "Details to close", |rt| {
+        rt.state.windows.first().dialog.is_none()
+    });
+    let seen = calls.clone();
+    rt.update(move |s, _| {
+        s.data.agent_dialogs.calls = Some(Box::new(move |op, params| {
+            if op == Op::CoreAgentConfiguration {
+                seen.borrow_mut().push((op, params));
+                return Err(subc_client_rs::CallError::NotSent(
+                    std::io::Error::other("not ready").into(),
+                ));
+            }
+            default_reply(&seen, op, params)
+        }));
+    });
+    rt.update(|s, tx| crate::dialog::details::open(s, &id, tx));
+    wait_for(&mut rt, "the reopened Details row", |rt| {
+        crate::screen_tests::rect_of(rt, crate::dialog::details::MADE_OF).is_some()
+    });
+    assert!(text(&rt, count), "Made of lost its count on return");
+    wait_for(&mut rt, "the configuration refresh", |_| {
+        sent(&calls, Op::CoreAgentConfiguration).len() == 2
+    });
+}
+
+/// Checking a row only changes the draft. One press on Save authorizes
+/// one send. When Prefrontal refuses because the configured Alfonso is
+/// moving to another computer, the draft stays open and the app does not
+/// retry on its own. A second press sends the same request and key.
+#[test]
+fn save_sends_the_batch_once_and_a_retry_keeps_its_key() {
+    let (mut rt, id, calls) = window("agent_moving");
+    open_page(&mut rt);
+    press_row(&mut rt, &control_key(&shell(), "check"));
+    wait_for(&mut rt, "one change", |rt| {
+        note(rt).as_deref() == Some("1 change")
+    });
+    assert!(
+        sent(&calls, Op::CoreAgentConfigure).is_empty(),
+        "checking sends nothing"
+    );
+    let _ = crate::gate::take_authorized();
+    press(&mut rt, SAVE);
+    wait_for(&mut rt, "the move refusal's words", |rt| {
+        note(rt).as_deref()
+            == Some("It is moving to another computer. Make the change after the move.")
+    });
+    settle(&mut rt, 30);
+    let first = sent(&calls, Op::CoreAgentConfigure);
+    assert_eq!(
+        first.len(),
+        1,
+        "a refused batch is never sent again by the app"
+    );
+    assert_eq!(first[0]["agentId"], json!(id));
+    assert_eq!(first[0]["expectedRevision"], json!(0));
+    assert_eq!(
+        first[0]["changes"],
+        json!([{"kind": "capability", "id": "shell.exec/v1", "checked": true}])
+    );
+    let authorized = crate::gate::take_authorized();
+    assert_eq!(authorized.len(), 1);
+    assert_eq!(authorized[0].kind, "agent.configure");
+    assert_eq!(authorized[0].target, id);
+    assert!(page_open(&rt), "a refusal leaves the page as it was");
+    press(&mut rt, SAVE);
+    wait_for(&mut rt, "the second press's batch", |_| {
+        sent(&calls, Op::CoreAgentConfigure).len() == 2
+    });
+    let again = sent(&calls, Op::CoreAgentConfigure);
+    assert_eq!(
+        again[1], again[0],
+        "the retry is the same request, key and all"
+    );
+}
+
+/// A pointer held on Save while the batch changes and then changes back,
+/// over separate frames or within one update, does nothing when released:
+/// the button it was pressed on was drawn for another batch. A fresh
+/// press then sends the batch once, and so does Return on Save while it
+/// holds the keyboard.
+#[test]
+fn a_held_save_across_a_changed_then_restored_batch_does_nothing() {
+    let (mut rt, _, calls) = window("agent_moving");
+    open_page(&mut rt);
+    press_row(&mut rt, &control_key(&shell(), "check"));
+    wait_for(&mut rt, "one change", |rt| {
+        note(rt).as_deref() == Some("1 change")
+    });
+    let [x, y, width, height] = crate::screen_tests::rect_of(&rt, SAVE).expect("Save");
+    let (x, y) = (x + width / 2., y + height / 2.);
+    for frames in [true, false] {
+        let _ = crate::gate::take_authorized();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.update(|s, tx| toggle(s, &shell(), tx));
+        if frames {
+            settle(&mut rt, 3);
+            assert_eq!(note(&rt), None, "the change undone");
+        }
+        rt.update(|s, tx| toggle(s, &shell(), tx));
+        if frames {
+            settle(&mut rt, 3);
+        }
+        rt.pointer_up(x, y);
+        settle(&mut rt, 10);
+        assert_eq!(note(&rt).as_deref(), Some("1 change"), "restored");
+        assert!(
+            sent(&calls, Op::CoreAgentConfigure).is_empty(),
+            "frames between: {frames}: the held press saved"
+        );
+        assert!(crate::gate::take_authorized().is_empty());
+    }
+    press(&mut rt, SAVE);
+    wait_for(&mut rt, "the fresh press's batch", |_| {
+        sent(&calls, Op::CoreAgentConfigure).len() == 1
+    });
+    // The move refusal leaves the page open; Return on Save saves again.
+    wait_for(&mut rt, "the move refusal's words", |rt| {
+        note(rt).as_deref()
+            == Some("It is moving to another computer. Make the change after the move.")
+    });
+    rt.update(|_, tx| crate::ui::focus(tx, SAVE));
+    settle(&mut rt, 3);
+    rt.key(KeyEvent::from(Key::Enter));
+    wait_for(&mut rt, "Return's batch", |_| {
+        sent(&calls, Op::CoreAgentConfigure).len() == 2
+    });
+}
+
+/// An accepted batch closes the page, back to the details, and the
+/// configuration is read again: the change now waits as the next plan.
+#[test]
+fn an_accepted_save_closes_the_page_and_reads_again() {
+    let (mut rt, _, calls) = window("configure");
+    open_page(&mut rt);
+    press_row(&mut rt, &control_key(&shell(), "check"));
+    let reads = sent(&calls, Op::CoreAgentConfiguration).len();
+    press(&mut rt, SAVE);
+    wait_for(&mut rt, "the details again", |rt| {
+        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_)))
+    });
+    wait_for(&mut rt, "a read after the save", |_| {
+        sent(&calls, Op::CoreAgentConfiguration).len() == reads + 1
+    });
+}
+
+/// From the keyboard: Space checks the row whose check holds the keyboard,
+/// and Cmd+Return (Ctrl+Enter elsewhere) saves.
+#[test]
+fn space_checks_and_the_save_chord_saves() {
+    let (mut rt, _, calls) = window("agent_moving");
+    open_page(&mut rt);
+    let check = control_key(&shell(), "check");
+    reveal(&mut rt, &check);
+    rt.update(|_, tx| crate::ui::focus(tx, check.clone()));
+    settle(&mut rt, 3);
+    rt.key(KeyEvent::from(Key::Text(" ".into())));
+    wait_for(&mut rt, "the checked row", |rt| {
+        note(rt).as_deref() == Some("1 change")
+    });
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    wait_for(&mut rt, "the chord's batch", |_| {
+        sent(&calls, Op::CoreAgentConfigure).len() == 1
+    });
+}
+
+/// A mandatory row's check can't be pressed: the persona keeps it on.
+#[test]
+fn a_mandatory_row_stays_checked() {
+    let (mut rt, _, calls) = window("agent_moving");
+    open_page(&mut rt);
+    let board = control_key(&Item::capability("board/v1"), "check");
+    let check = element(&rt, |e| e.key.as_deref() == Some(board.as_str())).unwrap();
+    assert_eq!(check.role, "checkbox");
+    assert!(
+        !check.focusable,
+        "Tab passes a check the person can't change"
+    );
+    press_row(&mut rt, &board);
+    assert_eq!(note(&rt), None, "nothing changed");
+    assert!(sent(&calls, Op::CoreAgentConfigure).is_empty());
+}
+
+/// A window a script drives sends nothing, Save included.
+#[test]
+fn a_look_only_window_sends_no_save() {
+    let (mut rt, _, calls) = window("configure");
+    open_page(&mut rt);
+    rt.update(|s, _| s.windows.first_mut().gate.look_only());
+    press_row(&mut rt, &control_key(&shell(), "check"));
+    press(&mut rt, SAVE);
+    settle(&mut rt, 10);
+    assert!(sent(&calls, Op::CoreAgentConfigure).is_empty());
+    assert!(page_open(&rt));
+}
+
+/// Each of the watch's hints makes the app read again, whether it names a
+/// newer revision or the one already held: the skills can change without a
+/// new revision of the configuration.
+#[test]
+fn a_hint_of_the_held_or_a_newer_revision_reads_again() {
+    let (mut rt, id, calls) = window("configure");
+    open_page(&mut rt);
+    settle(&mut rt, 5);
+    let reads = sent(&calls, Op::CoreAgentConfiguration).len();
+    let hint = |revision| Hint {
+        agent: id.clone(),
+        kind: HintKind::Changed,
+        revision: Some(revision),
+    };
+    for (more, revision) in [(1, 0), (2, 1)] {
+        let hint = hint(revision);
+        rt.update(|s, _| source::hinted(&mut s.data, &hint));
+        settle(&mut rt, 5);
+        assert_eq!(
+            sent(&calls, Op::CoreAgentConfiguration).len(),
+            reads + more,
+            "one read for the hint of revision {revision}"
+        );
+    }
+}
+
+/// Opening a capability lists its single tools; unchecking one is a change.
+#[test]
+fn an_opened_capability_unchecks_a_single_tool() {
+    let (mut rt, _, _) = window("configure");
+    open_page(&mut rt);
+    let read = Item::capability("code.read/v1");
+    press_row(&mut rt, &control_key(&read, "open"));
+    wait_for(&mut rt, "the opened tools", |rt| {
+        element(rt, |e| {
+            e.key.as_deref() == Some(tool_key(&read, "outline").as_str())
+        })
+        .is_some()
+    });
+    press_row(&mut rt, &tool_key(&read, "outline"));
+    wait_for(&mut rt, "one change", |rt| {
+        note(rt).as_deref() == Some("1 change")
+    });
+    assert!(text(&rt, "Off"));
+    assert!(!text(&rt, "unchecked by you"));
+}
+
+fn worker_reads(calls: &Calls) -> usize {
+    sent(calls, Op::CoreWorkerRoles).len()
+}
+
+/// The sample's sidekicks run a role the persona picked.
+fn persona_role_shown(rt: &Runtime<App>) -> bool {
+    text(rt, "persona-reader 1.0.0") && text(rt, workers::FROM_PERSONA)
+}
+
+/// The details alone read no worker roles. Opening the page reads them
+/// with the Alfonso's id and shows them, and each opening reads them again:
+/// they change in the Catalog, which nothing here watches.
+#[test]
+fn opening_the_page_reads_the_worker_roles() {
+    let (mut rt, id, calls) = window("configure");
+    wait_for(&mut rt, "the Made of row's count", |rt| {
+        text(rt, FRESH_MADE_OF)
+    });
+    assert_eq!(worker_reads(&calls), 0, "the details read no worker roles");
+    open_page(&mut rt);
+    show_tab(&mut rt, Tab::Workers);
+    wait_for(&mut rt, "the persona's role", persona_role_shown);
+    assert_eq!(sent(&calls, Op::CoreWorkerRoles), [json!({"agent_id": id})]);
+    assert!(text(&rt, workers::WORKERS));
+    assert!(text(&rt, workers::WORKERS_ABOUT));
+    rt.update(crate::dialog::close);
+    // Frames drawn first, so the press lands on the details rather than on
+    // the page as it was last drawn.
+    settle(&mut rt, 4);
+    assert!(
+        matches!(&*rt.state.windows.first().dialog, Some(Dialog::Details(_))),
+        "the details again"
+    );
+    open_page(&mut rt);
+    wait_for(&mut rt, "a second read as the page opens again", |_| {
+        worker_reads(&calls) == 2
+    });
+}
+
+/// A hint that makes the configuration due reads the worker roles again
+/// too, while the page is open.
+#[test]
+fn a_hint_reads_the_worker_roles_again() {
+    let (mut rt, id, calls) = window("configure");
+    open_page(&mut rt);
+    show_tab(&mut rt, Tab::Workers);
+    wait_for(&mut rt, "the persona's role", persona_role_shown);
+    assert_eq!(worker_reads(&calls), 1);
+    let newer = Hint {
+        agent: id.clone(),
+        kind: HintKind::Changed,
+        revision: Some(1),
+    };
+    rt.update(|s, _| source::hinted(&mut s.data, &newer));
+    wait_for(&mut rt, "the roles read after the hint", |_| {
+        worker_reads(&calls) == 2
+    });
+}
+
+/// An Alfonso that moves to another computer starts its workers there,
+/// and this computer's Prefrontal can't answer for it: the open page stops
+/// showing what was read here and asks this computer no more. What it is
+/// made of is read from that computer, once its link has answered.
+#[test]
+fn an_alfonso_read_elsewhere_shows_no_worker_roles() {
+    const WORKSHOP: &str = "workshop-fingerprint";
+    const WORKSHOP_BOX: &str = "0123456789abcdef0123456789abcdef";
+    let (mut rt, id, calls) = window("configure");
+    open_page(&mut rt);
+    show_tab(&mut rt, Tab::Workers);
+    wait_for(&mut rt, "the persona's role", persona_role_shown);
+    let moved = id.clone();
+    let workshop = crate::source::reach::fake::Recorder::new();
+    rt.update(move |s, _| {
+        s.data.links.stand_in(
+            &[(WORKSHOP, WORKSHOP_BOX)],
+            [(WORKSHOP.to_owned(), Some(workshop.link()))],
+        );
+        let place = crate::source::reach::tests::elsewhere(&moved, WORKSHOP_BOX, "Workshop");
+        s.data.places.by_agent.insert(moved.clone(), place);
+        s.data.decide_for_test(&moved);
+    });
+    settle(&mut rt, 3);
+    assert!(rt.state.data.elsewhere(&id), "the Fonso moved");
+    assert!(page_open(&rt), "the page stays open over the moved Fonso");
+    wait_for(&mut rt, "rows not read", |rt| {
+        !text(rt, "persona-reader 1.0.0") && text(rt, workers::NOT_READ_YET)
+    });
+    let newer = Hint {
+        agent: id.clone(),
+        kind: HintKind::Changed,
+        revision: Some(1),
+    };
+    let reads = sent(&calls, Op::CoreAgentConfiguration).len();
+    rt.update(|s, _| source::hinted(&mut s.data, &newer));
+    wait_for(&mut rt, "the configuration read after the hint", |_| {
+        sent(&calls, Op::CoreAgentConfiguration).len() == reads + 1
+    });
+    settle(&mut rt, 10);
+    assert_eq!(
+        worker_reads(&calls),
+        1,
+        "no roles read for a Fonso elsewhere"
+    );
+}

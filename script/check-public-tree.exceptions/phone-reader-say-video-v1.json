@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/phone-reader-say-video-v1/clip.mp4",
+    "category": "host",
+    "sha256": "28a62ba38694bad7cfb8d1959e70f99aedd2f06dc96f7ab870d74265db9990e3",
+    "reason": "The public website of the encoder that made the sample video, which the encoder writes into the file."
+  }
+]

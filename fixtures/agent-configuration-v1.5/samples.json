@@ -1,0 +1,5539 @@
+{
+  "after_catalog_install": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": true
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "pinned",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": true,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "settings": {
+              "tone": "short"
+            },
+            "state": "served",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          },
+          {
+            "checked": true,
+            "locked": false,
+            "need": "optional",
+            "package": "@example/hello-flow",
+            "requires": {
+              "modules": []
+            },
+            "state": "needs_setup",
+            "title": "@example/hello-flow"
+          }
+        ],
+        "options": [
+          {
+            "applied": "while_working",
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 5,
+        "skills": [
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "after_changes": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": true
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "pinned",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": true,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "settings": {
+              "tone": "short"
+            },
+            "state": "served",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 1,
+        "skills": [
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "after_option_save": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": true
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "pinned",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": true,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "settings": {
+              "tone": "short"
+            },
+            "state": "served",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          }
+        ],
+        "options": [
+          {
+            "applied": "while_working",
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "end_of_turn",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 2,
+        "skills": [
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "agent_moving": {
+    "reply": {
+      "code": "agent_moving",
+      "message": "This Alfonso is moving to another computer. Make the change after the move."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [],
+        "expectedRevision": 1,
+        "requestKey": "move"
+      }
+    }
+  },
+  "catalog_persona_not_found": {
+    "reply": {
+      "code": "persona_not_found",
+      "message": "No built-in or installed persona has that id."
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "personaId": "@example/catalog-persona"
+      }
+    }
+  },
+  "configuration_changed": {
+    "reply": {
+      "code": "configuration_changed",
+      "detail": {
+        "currentRevision": 1
+      },
+      "message": "The configuration changed since it was read. Read it again (`detail.currentRevision`) and resend the changes."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [],
+        "expectedRevision": 0,
+        "requestKey": "configuration_changed"
+      }
+    }
+  },
+  "configure": {
+    "reply": {
+      "result": {
+        "revision": 1
+      }
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "id": "code.read/v1",
+            "kind": "capability",
+            "unticked_tools": [
+              "outline"
+            ]
+          },
+          {
+            "checked": true,
+            "delivery": "pinned",
+            "id": "web.search/v1",
+            "kind": "capability"
+          },
+          {
+            "checked": true,
+            "id": "phone-template",
+            "kind": "flow",
+            "settings": {
+              "tone": "short"
+            }
+          },
+          {
+            "checked": true,
+            "id": "fixture-notes",
+            "kind": "skill"
+          }
+        ],
+        "expectedRevision": 0,
+        "requestKey": "change"
+      }
+    }
+  },
+  "default_head_configuration": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:code.ast_grep/v1",
+            "title": "aft:code.ast_grep/v1",
+            "tools": [
+              {
+                "name": "ast_grep_search",
+                "unticked": false
+              },
+              {
+                "name": "ast_grep_replace",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:code.imports/v1",
+            "title": "aft:code.imports/v1",
+            "tools": [
+              {
+                "name": "aft_import",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:git.conflicts/v1",
+            "title": "aft:git.conflicts/v1",
+            "tools": [
+              {
+                "name": "aft_conflicts",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:safety/v1",
+            "title": "aft:safety/v1",
+            "tools": [
+              {
+                "name": "aft_safety",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "cerebellum"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "cerebellum",
+            "state": "served",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": [
+              {
+                "name": "browser_use",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Answers who calls what, and what a change affects.",
+            "tag": "code.callgraph/v1",
+            "title": "Call graph",
+            "tools": [
+              {
+                "name": "aft_callgraph",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Returns compiler and linter errors and warnings.",
+            "tag": "code.diagnostics/v1",
+            "title": "Code diagnostics",
+            "tools": [
+              {
+                "name": "aft_inspect",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Changes files in the project.",
+            "tag": "code.edit/v1",
+            "title": "Code editing",
+            "tools": [
+              {
+                "name": "apply_patch",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Lists or finds files by path pattern.",
+            "tag": "code.files/v1",
+            "title": "File finding",
+            "tools": [
+              {
+                "name": "aft_delete",
+                "unticked": false
+              },
+              {
+                "name": "aft_move",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Shows the structure of a file or folder: symbols and headings.",
+            "tag": "code.outline/v1",
+            "title": "Code outline",
+            "tools": [
+              {
+                "name": "aft_outline",
+                "unticked": false
+              },
+              {
+                "name": "aft_zoom",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Searches code on public code hosts outside the project.",
+            "tag": "code.search.public/v1",
+            "title": "Public code search",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Finds code in the project by text, pattern or meaning.",
+            "tag": "code.search/v1",
+            "title": "Code search",
+            "tools": [
+              {
+                "name": "grep",
+                "unticked": false
+              },
+              {
+                "name": "glob",
+                "unticked": false
+              },
+              {
+                "name": "aft_search",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "cerebellum"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "cerebellum",
+            "state": "served",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": [
+              {
+                "name": "computer_use",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "bash",
+                "unticked": false
+              },
+              {
+                "name": "bash_status",
+                "unticked": false
+              },
+              {
+                "name": "bash_watch",
+                "unticked": false
+              },
+              {
+                "name": "bash_kill",
+                "unticked": false
+              },
+              {
+                "name": "bash_write",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "docs-proposals",
+            "requires": {
+              "modules": []
+            },
+            "settings": {
+              "project_id": "$project_id"
+            },
+            "state": "provider_missing",
+            "title": "docs-proposals"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "github-ci-watch",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "github-ci-watch"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "github-commit-ci",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "github-commit-ci"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "github-repo-events",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "github-repo-events"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "review-findings",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "review-findings"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "watch-file",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "watch-file"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "watch-git",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "watch-git"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "watch-github",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "watch-github"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-web"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-web",
+              "state": "served",
+              "summary": "Searches the web and returns results.",
+              "tag": "web.search/v1",
+              "title": "Web search",
+              "tools": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [
+            {
+              "checked": false,
+              "locked": false,
+              "need": "optional",
+              "package": "phone-template",
+              "requires": {
+                "modules": [
+                  "mock",
+                  "plexus"
+                ]
+              },
+              "state": "needs_setup",
+              "title": "Fixture flow"
+            }
+          ],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "2"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 0,
+        "skills": []
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "delivery_not_allowed": {
+    "reply": {
+      "code": "delivery_not_allowed",
+      "message": "That delivery isn't allowed for this item; `deliveries` lists the allowed ones."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "delivery": "search",
+            "id": "shell.exec/v1",
+            "kind": "capability"
+          }
+        ],
+        "expectedRevision": 1,
+        "requestKey": "delivery_not_allowed"
+      }
+    }
+  },
+  "fresh": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": false,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "state": "needs_setup",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 0,
+        "skills": [
+          {
+            "checked": false,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "hire_in_progress": {
+    "reply": {
+      "code": "hire_in_progress",
+      "message": "This Alfonso's hire is still finishing. Try again once it has started."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [],
+        "expectedRevision": 5,
+        "requestKey": "fenced-change"
+      }
+    }
+  },
+  "hire_refused_before_relay": {
+    "reply": {
+      "result": {
+        "code": "item_locked",
+        "state": "refused"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "configuration": [
+          {
+            "checked": false,
+            "id": "fixture-skill",
+            "kind": "skill"
+          }
+        ],
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "invalid-config-hire",
+        "persona": "swe-head",
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "invalid-config-hire",
+        "tag": "invalid-config-hire"
+      }
+    }
+  },
+  "hire_replay": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_00000003",
+        "state": "started"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "configuration": [
+          {
+            "checked": true,
+            "id": "shell.exec/v1",
+            "kind": "capability"
+          }
+        ],
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "configured-hire",
+        "persona": "swe-head",
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "configured-hire",
+        "tag": "configured-hire"
+      }
+    }
+  },
+  "hire_with_configuration": {
+    "reply": {
+      "result": {
+        "agent_id": "agent_00000003",
+        "state": "started"
+      }
+    },
+    "request": {
+      "method": "agent.hire",
+      "params": {
+        "configuration": [
+          {
+            "checked": true,
+            "id": "shell.exec/v1",
+            "kind": "capability"
+          }
+        ],
+        "harness": "opencode2",
+        "model": {
+          "model": "claude-opus-4-7",
+          "provider": "anthropic"
+        },
+        "name": "configured-hire",
+        "persona": "swe-head",
+        "placement": {
+          "hire": true,
+          "project_id": "project-reef"
+        },
+        "purpose": "Triage new GitHub issues for this project.",
+        "request_key": "configured-hire",
+        "tag": "configured-hire"
+      }
+    }
+  },
+  "hired_configuration": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": false,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "state": "needs_setup",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 1,
+        "skills": [
+          {
+            "checked": false,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000003"
+      }
+    }
+  },
+  "item_locked": {
+    "reply": {
+      "code": "item_locked",
+      "message": "That item is mandatory for this persona and can't be changed."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "checked": false,
+            "id": "board/v1",
+            "kind": "capability"
+          }
+        ],
+        "expectedRevision": 1,
+        "requestKey": "item_locked"
+      }
+    }
+  },
+  "operator_carrier_required": {
+    "reply": {
+      "code": "operator_carrier_required",
+      "message": "Only the person can read or change an Alfonso's configuration, from the trusted desktop app or a paired phone."
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "option_save": {
+    "reply": {
+      "result": {
+        "revision": 2
+      }
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "id": "reply_style",
+            "kind": "option",
+            "value": "end_of_turn"
+          },
+          {
+            "checked": true,
+            "id": "shell.exec/v1",
+            "kind": "capability"
+          }
+        ],
+        "expectedRevision": 1,
+        "requestKey": "option-save"
+      }
+    }
+  },
+  "option_unknown_id": {
+    "reply": {
+      "code": "invalid",
+      "message": "This persona has no such option, or the option has no such value. The configuration's options list each option and its values."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "checked": true,
+            "id": "shell.exec/v1",
+            "kind": "capability"
+          },
+          {
+            "id": "unknown",
+            "kind": "option",
+            "value": "end_of_turn"
+          }
+        ],
+        "expectedRevision": 1,
+        "requestKey": "option_unknown_id"
+      }
+    }
+  },
+  "option_unknown_value": {
+    "reply": {
+      "code": "invalid",
+      "message": "This persona has no such option, or the option has no such value. The configuration's options list each option and its values."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "checked": true,
+            "id": "shell.exec/v1",
+            "kind": "capability"
+          },
+          {
+            "id": "reply_style",
+            "kind": "option",
+            "value": "unknown"
+          }
+        ],
+        "expectedRevision": 1,
+        "requestKey": "option_unknown_value"
+      }
+    }
+  },
+  "persona_defaults": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:code.ast_grep/v1",
+            "title": "aft:code.ast_grep/v1",
+            "tools": [
+              {
+                "name": "ast_grep_search",
+                "unticked": false
+              },
+              {
+                "name": "ast_grep_replace",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:code.imports/v1",
+            "title": "aft:code.imports/v1",
+            "tools": [
+              {
+                "name": "aft_import",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:git.conflicts/v1",
+            "title": "aft:git.conflicts/v1",
+            "tools": [
+              {
+                "name": "aft_conflicts",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "tag": "aft:safety/v1",
+            "title": "aft:safety/v1",
+            "tools": [
+              {
+                "name": "aft_safety",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "cerebellum"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "cerebellum",
+            "state": "served",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": [
+              {
+                "name": "browser_use",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Answers who calls what, and what a change affects.",
+            "tag": "code.callgraph/v1",
+            "title": "Call graph",
+            "tools": [
+              {
+                "name": "aft_callgraph",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Returns compiler and linter errors and warnings.",
+            "tag": "code.diagnostics/v1",
+            "title": "Code diagnostics",
+            "tools": [
+              {
+                "name": "aft_inspect",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Changes files in the project.",
+            "tag": "code.edit/v1",
+            "title": "Code editing",
+            "tools": [
+              {
+                "name": "apply_patch",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Lists or finds files by path pattern.",
+            "tag": "code.files/v1",
+            "title": "File finding",
+            "tools": [
+              {
+                "name": "aft_delete",
+                "unticked": false
+              },
+              {
+                "name": "aft_move",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Shows the structure of a file or folder: symbols and headings.",
+            "tag": "code.outline/v1",
+            "title": "Code outline",
+            "tools": [
+              {
+                "name": "aft_outline",
+                "unticked": false
+              },
+              {
+                "name": "aft_zoom",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Searches code on public code hosts outside the project.",
+            "tag": "code.search.public/v1",
+            "title": "Public code search",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Finds code in the project by text, pattern or meaning.",
+            "tag": "code.search/v1",
+            "title": "Code search",
+            "tools": [
+              {
+                "name": "grep",
+                "unticked": false
+              },
+              {
+                "name": "glob",
+                "unticked": false
+              },
+              {
+                "name": "aft_search",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "cerebellum"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "cerebellum",
+            "state": "served",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": [
+              {
+                "name": "computer_use",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "aft"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "aft",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "bash",
+                "unticked": false
+              },
+              {
+                "name": "bash_status",
+                "unticked": false
+              },
+              {
+                "name": "bash_watch",
+                "unticked": false
+              },
+              {
+                "name": "bash_kill",
+                "unticked": false
+              },
+              {
+                "name": "bash_write",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "docs-proposals",
+            "requires": {
+              "modules": []
+            },
+            "settings": {
+              "project_id": "$project_id"
+            },
+            "state": "provider_missing",
+            "title": "docs-proposals"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "github-ci-watch",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "github-ci-watch"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "github-commit-ci",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "github-commit-ci"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "github-repo-events",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "github-repo-events"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "review-findings",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "review-findings"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "watch-file",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "watch-file"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "watch-git",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "watch-git"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "watch-github",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "watch-github"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-web"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-web",
+              "state": "served",
+              "summary": "Searches the web and returns results.",
+              "tag": "web.search/v1",
+              "title": "Web search",
+              "tools": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [
+            {
+              "checked": false,
+              "locked": false,
+              "need": "optional",
+              "package": "phone-template",
+              "requires": {
+                "modules": [
+                  "mock",
+                  "plexus"
+                ]
+              },
+              "state": "needs_setup",
+              "title": "Fixture flow"
+            }
+          ],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "2"
+        },
+        "skills": []
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "personaId": "swe-head"
+      }
+    }
+  },
+  "persona_not_found": {
+    "reply": {
+      "code": "persona_not_found",
+      "message": "No built-in or installed persona has that id."
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "personaId": "no-such-persona"
+      }
+    }
+  },
+  "plugin_enable_refused": {
+    "reply": {
+      "code": "plugin_access_owned_by_plexus",
+      "message": "Plugins are turned on with the plugin switch, which asks Service Connections. A configuration change can only turn a plugin off."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "checked": true,
+            "itemId": "@cortexkit/plugin-notion",
+            "kind": "plugin"
+          }
+        ],
+        "expectedRevision": 0,
+        "requestKey": "plugin-on"
+      }
+    }
+  },
+  "plugin_mixed_refused": {
+    "reply": {
+      "code": "plugin_change_must_be_alone",
+      "message": "Change one plugin per request, with no other changes in it."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "checked": false,
+            "itemId": "@cortexkit/plugin-notion",
+            "kind": "plugin"
+          },
+          {
+            "checked": true,
+            "id": "git",
+            "kind": "skill"
+          }
+        ],
+        "expectedRevision": 0,
+        "requestKey": "plugin-mixed"
+      }
+    }
+  },
+  "plugin_revoke_failed": {
+    "reply": {
+      "code": "plugin_access_revoke_failed",
+      "message": "Service Connections didn't confirm turning the plugin off, so it may still be on. Try again."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "checked": false,
+            "itemId": "@cortexkit/plugin-notion",
+            "kind": "plugin"
+          }
+        ],
+        "expectedRevision": 0,
+        "requestKey": "plugin-off-fails"
+      }
+    }
+  },
+  "plugin_revoked": {
+    "reply": {
+      "result": {
+        "revision": 0
+      }
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "checked": false,
+            "itemId": "@cortexkit/plugin-notion",
+            "kind": "plugin"
+          }
+        ],
+        "expectedRevision": 0,
+        "requestKey": "plugin-off"
+      }
+    }
+  },
+  "plugins": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": false,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "state": "needs_setup",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [
+          {
+            "package": "@cortexkit/plugin-drive",
+            "state": "off"
+          },
+          {
+            "package": "@cortexkit/plugin-notion",
+            "state": "on"
+          }
+        ],
+        "revision": 0,
+        "skills": [
+          {
+            "checked": false,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "plugins_unavailable": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "served",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": false,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "state": "needs_setup",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 0,
+        "skills": [
+          {
+            "checked": false,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "provider_down": {
+    "reply": {
+      "result": {
+        "capabilities": [
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:codemode/v1",
+            "title": "basal:codemode/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "basal:flow.manage/v1",
+            "title": "basal:flow.manage/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "board/v1",
+            "title": "board/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives a web browser: opens pages, reads them and acts on them.",
+            "tag": "browser.use/v1",
+            "title": "Browser automation",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-conflict",
+              "fixture-read"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": "fixture-read",
+            "state": "served",
+            "summary": "Reads file contents, whole or by line range.",
+            "tag": "code.read/v1",
+            "title": "Code reading",
+            "tools": [
+              {
+                "name": "read",
+                "unticked": false
+              },
+              {
+                "name": "outline",
+                "unticked": true
+              }
+            ]
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_down",
+            "tag": "colliculus:image.generate/v1",
+            "title": "colliculus:image.generate/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "summary": "Drives desktop apps: reads what they show and acts on them.",
+            "tag": "computer.use/v1",
+            "title": "Computer use",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:archive.search/v1",
+            "title": "magic-context:archive.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:context.reduce/v1",
+            "title": "magic-context:context.reduce/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:history.expand/v1",
+            "title": "magic-context:history.expand/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:memory.write/v1",
+            "title": "magic-context:memory.write/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": true,
+            "need": "mandatory",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "magic-context:notes/v1",
+            "title": "magic-context:notes/v1",
+            "tools": []
+          },
+          {
+            "candidates": [],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "recommended",
+            "served_by": null,
+            "state": "provider_missing",
+            "tag": "plexus:web.search/v1",
+            "title": "plexus:web.search/v1",
+            "tools": []
+          },
+          {
+            "candidates": [
+              "fixture-shell"
+            ],
+            "checked": false,
+            "deliveries": [
+              "direct"
+            ],
+            "delivery": "direct",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-shell",
+            "state": "served",
+            "summary": "Runs a command in the project and returns its output and exit status.",
+            "tag": "shell.exec/v1",
+            "title": "Shell commands",
+            "tools": [
+              {
+                "name": "shell",
+                "unticked": false
+              }
+            ]
+          },
+          {
+            "candidates": [
+              "fixture-web"
+            ],
+            "checked": true,
+            "deliveries": [
+              "direct",
+              "pinned",
+              "search"
+            ],
+            "delivery": "pinned",
+            "locked": false,
+            "need": "optional",
+            "served_by": "fixture-web",
+            "state": "provider_down",
+            "summary": "Searches the web and returns results.",
+            "tag": "web.search/v1",
+            "title": "Web search",
+            "tools": [
+              {
+                "name": "web",
+                "unticked": false
+              }
+            ]
+          }
+        ],
+        "flows": [
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "board-tidy",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "board-tidy"
+          },
+          {
+            "checked": true,
+            "locked": false,
+            "need": "optional",
+            "package": "phone-template",
+            "requires": {
+              "modules": [
+                "mock",
+                "plexus"
+              ]
+            },
+            "settings": {
+              "tone": "short"
+            },
+            "state": "served",
+            "title": "Fixture flow"
+          },
+          {
+            "checked": true,
+            "locked": true,
+            "need": "mandatory",
+            "package": "remind-at",
+            "requires": {
+              "modules": []
+            },
+            "state": "provider_missing",
+            "title": "remind-at"
+          }
+        ],
+        "options": [
+          {
+            "default": "while_working",
+            "id": "reply_style",
+            "title": "Replies",
+            "value": "while_working",
+            "values": [
+              {
+                "id": "while_working",
+                "title": "Answers while working"
+              },
+              {
+                "id": "end_of_turn",
+                "title": "Answers at the end of the turn"
+              }
+            ]
+          }
+        ],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "swe-head",
+          "version": "42"
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 1,
+        "skills": [
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned",
+              "search"
+            ],
+            "delivery": "search",
+            "id": "fixture-notes",
+            "locked": false,
+            "need": "optional",
+            "title": "fixture-notes"
+          },
+          {
+            "checked": true,
+            "deliveries": [
+              "pinned"
+            ],
+            "delivery": "pinned",
+            "id": "fixture-skill",
+            "locked": true,
+            "need": "mandatory",
+            "title": "fixture-skill"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "replayed_configure": {
+    "reply": {
+      "result": {
+        "revision": 1
+      }
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "id": "code.read/v1",
+            "kind": "capability",
+            "unticked_tools": [
+              "outline"
+            ]
+          },
+          {
+            "checked": true,
+            "delivery": "pinned",
+            "id": "web.search/v1",
+            "kind": "capability"
+          },
+          {
+            "checked": true,
+            "id": "phone-template",
+            "kind": "flow",
+            "settings": {
+              "tone": "short"
+            }
+          },
+          {
+            "checked": true,
+            "id": "fixture-notes",
+            "kind": "skill"
+          }
+        ],
+        "expectedRevision": 0,
+        "requestKey": "change"
+      }
+    }
+  },
+  "served_by_unknown": {
+    "reply": {
+      "code": "served_by_unknown",
+      "message": "No module on this computer serves that capability under that name."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "id": "code.read/v1",
+            "kind": "capability",
+            "served_by": "not-installed"
+          }
+        ],
+        "expectedRevision": 1,
+        "requestKey": "served_by_unknown"
+      }
+    }
+  },
+  "tool_name_clash": {
+    "reply": {
+      "code": "tool_name_clash",
+      "message": "Two chosen modules would serve a tool with the same name. Choose one of them."
+    },
+    "request": {
+      "method": "agent.configure",
+      "params": {
+        "agentId": "agent_00000002",
+        "changes": [
+          {
+            "id": "code.read/v1",
+            "kind": "capability",
+            "served_by": "fixture-conflict"
+          }
+        ],
+        "expectedRevision": 1,
+        "requestKey": "tool_name_clash"
+      }
+    }
+  },
+  "unready_hire_persona": {
+    "reply": {
+      "result": {
+        "capabilities": [],
+        "flows": [],
+        "options": [],
+        "other": {
+          "capabilities": [
+            {
+              "candidates": [
+                "fixture-conflict",
+                "fixture-read"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-read",
+              "state": "served",
+              "summary": "Reads file contents, whole or by line range.",
+              "tag": "code.read/v1",
+              "title": "Code reading",
+              "tools": [
+                {
+                  "name": "read",
+                  "unticked": false
+                },
+                {
+                  "name": "outline",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidates": [
+                "fixture-search"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-search",
+              "state": "served",
+              "summary": "Finds code in the project by text, pattern or meaning.",
+              "tag": "code.search/v1",
+              "title": "Code search",
+              "tools": [
+                {
+                  "name": "search",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidates": [
+                "fixture-shell"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-shell",
+              "state": "served",
+              "summary": "Runs a command in the project and returns its output and exit status.",
+              "tag": "shell.exec/v1",
+              "title": "Shell commands",
+              "tools": [
+                {
+                  "name": "shell",
+                  "unticked": false
+                }
+              ]
+            },
+            {
+              "candidates": [
+                "fixture-web"
+              ],
+              "checked": false,
+              "deliveries": [
+                "direct",
+                "pinned",
+                "search"
+              ],
+              "delivery": "direct",
+              "locked": false,
+              "need": "optional",
+              "served_by": "fixture-web",
+              "state": "served",
+              "summary": "Searches the web and returns results.",
+              "tag": "web.search/v1",
+              "title": "Web search",
+              "tools": [
+                {
+                  "name": "web",
+                  "unticked": false
+                }
+              ]
+            }
+          ],
+          "flows": [
+            {
+              "checked": false,
+              "locked": false,
+              "need": "optional",
+              "package": "phone-template",
+              "requires": {
+                "modules": [
+                  "mock",
+                  "plexus"
+                ]
+              },
+              "state": "needs_setup",
+              "title": "Fixture flow"
+            }
+          ],
+          "skills": [
+            {
+              "checked": false,
+              "deliveries": [
+                "pinned",
+                "search"
+              ],
+              "delivery": "pinned",
+              "id": "fixture-extra",
+              "locked": false,
+              "need": "optional",
+              "title": "Extra fixture skill"
+            }
+          ]
+        },
+        "persona": {
+          "id": "@example/persona",
+          "version": null
+        },
+        "plugins": [],
+        "pluginsUnavailable": true,
+        "revision": 5,
+        "skills": []
+      }
+    },
+    "request": {
+      "method": "agent.configuration",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  },
+  "watch_hint": {
+    "reply": {
+      "changed": {
+        "agentId": "agent_00000002",
+        "kind": "changed",
+        "revision": 1
+      },
+      "initial": {
+        "agentId": "agent_00000002",
+        "kind": "resync",
+        "revision": 0
+      }
+    },
+    "request": {
+      "method": "agent.configuration_watch",
+      "params": {
+        "agentId": "agent_00000002"
+      }
+    }
+  }
+}

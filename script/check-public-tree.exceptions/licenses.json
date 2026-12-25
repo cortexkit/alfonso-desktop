@@ -1,0 +1,20 @@
+[
+  {
+    "path": "licenses/cantarell.txt",
+    "category": "email",
+    "sha256": "7bb92a19f8f5485713f6e96a8331289b3aae49e8e44e7cad58b567e03be16d76",
+    "reason": "The license text keeps its authors' names, addresses and websites, as the license asks."
+  },
+  {
+    "path": "licenses/cantarell.txt",
+    "category": "host",
+    "sha256": "7bb92a19f8f5485713f6e96a8331289b3aae49e8e44e7cad58b567e03be16d76",
+    "reason": "The license text keeps its authors' names, addresses and websites, as the license asks."
+  },
+  {
+    "path": "licenses/inter.txt",
+    "category": "host",
+    "sha256": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a",
+    "reason": "The license text keeps its authors' names, addresses and websites, as the license asks."
+  }
+]

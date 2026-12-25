@@ -1,0 +1,15 @@
+/target/
+/out/
+.DS_Store
+
+# .cortexkit/ holds local working files.
+# Git tracks only what is named here; script/cortexkit-layout fails if anything
+# else there is tracked. A `<module>.jsonc` at the top of the folder is that
+# module's settings for this project. Subconscious reads it only from the
+# folder registered as the project's root: a copy in a worktree or a side
+# checkout is never read.
+/.cortexkit/*
+!/.cortexkit/release-notes/
+!/.cortexkit/rules/
+!/.cortexkit/WORKER.md
+!/.cortexkit/*.jsonc

@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/budget-unknown-payer-v1/README.md",
+    "category": "account-id",
+    "sha256": "f7ebd2b72201c6ff877700c1613b15055fb20ca28ebd8e449890b5462ac715ce",
+    "reason": "Invented accounts in Spending Tracker's samples."
+  }
+]

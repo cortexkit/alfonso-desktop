@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/login-provider-note-v1/login-providers.json",
+    "category": "account-id",
+    "sha256": "cb07ad4038fe8f0eb440b2f164262916c26debc1ca92e08c922d76853247e8df",
+    "reason": "The member says whether a sign-in needs an account id; its values are the words none and required"
+  },
+  {
+    "path": "fixtures/login-provider-note-v1/login-providers.json",
+    "category": "host",
+    "sha256": "cb07ad4038fe8f0eb440b2f164262916c26debc1ca92e08c922d76853247e8df",
+    "reason": "Public key pages of model providers in the vault's list"
+  }
+]

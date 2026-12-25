@@ -1,0 +1,266 @@
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+
+use alfonso_core::gate::Gate;
+use alfonso_core::model::Source;
+use alfonso_core::wire::consent::{AnswerDelivery, AnswerRequest, sandbox_escape as escape};
+use rune::{Key, KeyEvent, Mods, Runtime};
+use serde_json::{Value, json};
+
+use super::{Dialog, sandbox_scenes};
+use crate::screen_tests::{click, labelled, rect_of, top_of, window_of};
+use crate::source::ApprovalReply;
+use crate::state::App;
+
+const RUN: &str = "option-1";
+const DECLINE: &str = "option-2";
+const CONFIRM: &str = "Confirm on this computer…";
+const REFUSED: &str = "This computer didn’t confirm it, so the command didn’t run.";
+type Wire = Rc<RefCell<Vec<Arc<AnswerRequest>>>>;
+
+fn wait(rt: &mut Runtime<App>, expected: impl Fn(&Runtime<App>) -> bool) {
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+        if expected(rt) {
+            return;
+        }
+    }
+    panic!("the command approval did not reach the expected state");
+}
+
+fn window(lookalike: bool) -> (Runtime<App>, Wire) {
+    let mut rt = window_of((900., 700.));
+    let wire = Wire::default();
+    let output = wire.clone();
+    rt.update(move |s, _| {
+        let now = crate::screen_tests::approval_time();
+        s.model.now = now;
+        sandbox_scenes::install(s, &sandbox_scenes::vector(now, lookalike));
+        s.model.source = Source::Live;
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        s.panes.ask_dialog.approval_wire = Some(Box::new(move |request| {
+            output.borrow_mut().push(request.clone());
+            None
+        }));
+    });
+    wait(&mut rt, |rt| rect_of(rt, "sandbox-command").is_some());
+    let _ = crate::gate::take_attempted();
+    let _ = crate::gate::take_authorized();
+    (rt, wire)
+}
+
+fn hit(rt: &mut Runtime<App>, key: &str) {
+    let rect = rect_of(rt, key).unwrap_or_else(|| panic!("{key} not drawn"));
+    click(rt, rect);
+}
+
+fn key(rt: &mut Runtime<App>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    rt.frame(0.);
+}
+
+#[test]
+fn silence_line_on_a_sandbox_card_replaces_its_fixed_default() {
+    const WORDS: &str = "The command waits for an explicit answer and does not run on its own.";
+    let mut rt = window_of((900., 700.));
+    rt.update(|s, _| {
+        let mut record = sandbox_scenes::vector(s.model.now, false);
+        record["noAnswer"] = json!(WORDS);
+        sandbox_scenes::install(s, &record);
+    });
+    wait(&mut rt, |rt| rect_of(rt, "sandbox-command").is_some());
+    assert!(
+        top_of(&rt, WORDS).is_some(),
+        "the sandbox footer must show the served silence line"
+    );
+    assert!(top_of(&rt, "If you don't answer: Don't run").is_none());
+}
+
+#[test]
+fn quick_session_command_has_two_choices_even_in_a_window_that_supports_always() {
+    let mut rt = window_of((980., 640.));
+    let wire = Wire::default();
+    let output = wire.clone();
+    rt.update(move |s, _| {
+        let now = crate::screen_tests::approval_time();
+        s.model.now = now;
+        let mut sample: Value = serde_json::from_slice(include_bytes!(
+            "../../../fixtures/session-cards-v1/sandbox-desktop-get-reply.json"
+        ))
+        .unwrap();
+        // Move only the sample clock, keeping its ten-minute lifetime.
+        sample["result"]["createdAtMs"] = json!(now);
+        sample["result"]["expiresAtMs"] = json!(now + 600_000);
+        sandbox_scenes::install(s, &sample["result"]);
+        s.model.source = Source::Live;
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+        s.panes.ask_dialog.approval_wire = Some(Box::new(move |request| {
+            output.borrow_mut().push(request.clone());
+            None
+        }));
+    });
+    wait(&mut rt, |rt| {
+        rect_of(rt, RUN).is_some() && rect_of(rt, DECLINE).is_some()
+    });
+    assert!(rect_of(&rt, "option-3").is_none());
+    assert!(rect_of(&rt, "sandbox-worktrees").is_none());
+    let _ = crate::gate::take_attempted();
+    let _ = crate::gate::take_authorized();
+    key(&mut rt, Key::Text("3".into()));
+    assert!(wire.borrow().is_empty());
+    hit(&mut rt, RUN);
+    assert_eq!(wire.borrow().len(), 1);
+    assert_answer(&wire.borrow()[0], "run_once", "Run once");
+}
+
+#[test]
+fn sandbox_escape_one_press_sends_run_once_with_the_long_deadline() {
+    let (mut rt, wire) = window(false);
+    hit(&mut rt, RUN);
+    let requests = wire.borrow();
+    assert_eq!(requests.len(), 1, "one Run once press must send one answer");
+    let request = &requests[0];
+    assert_answer(request, "run_once", "Run once");
+    assert!(request.timeout() >= Duration::from_secs(300));
+}
+
+fn assert_answer(request: &AnswerRequest, choice: &str, label: &str) {
+    let body: Value = serde_json::from_slice(request.body()).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "method": "consent.answer",
+            "params": {
+                "choiceId": choice,
+                "clientFeatures": ["option-group", "sandbox-escape-approval"],
+                "elicitationId": request.id(),
+            },
+        })
+    );
+    let operation = super::approval::operation(request.id(), label);
+    assert_eq!(
+        crate::gate::take_attempted(),
+        std::slice::from_ref(&operation)
+    );
+    assert_eq!(crate::gate::take_authorized(), [operation]);
+}
+
+#[test]
+fn sandbox_escape_decline_sends_at_once_with_the_normal_deadline() {
+    let (mut rt, wire) = window(false);
+    hit(&mut rt, DECLINE);
+    let requests = wire.borrow();
+    assert_eq!(requests.len(), 1);
+    assert_answer(&requests[0], "decline", "Don't run");
+    assert_eq!(requests[0].timeout(), Duration::from_secs(20));
+    assert!(top_of(&rt, CONFIRM).is_none());
+}
+
+#[test]
+fn sandbox_escape_waits_for_the_computer_and_blocks_both_answers_even_after_reopening() {
+    let (mut rt, wire) = window(false);
+    hit(&mut rt, RUN);
+    assert_waiting(&mut rt);
+    key(&mut rt, Key::Escape);
+    wait(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    let id = wire.borrow()[0].id().to_string();
+    rt.update(move |s, _| {
+        assert!(super::open(
+            s,
+            crate::dialog::one_holder::By::Itself(s.windows.first_id()),
+            &id
+        ))
+    });
+    assert_waiting(&mut rt);
+
+    for (button, digit) in [(RUN, "1"), (DECLINE, "2")] {
+        hit(&mut rt, button);
+        key(&mut rt, Key::Text(digit.into()));
+    }
+    assert_eq!(wire.borrow().len(), 1);
+    assert_eq!(crate::gate::take_attempted().len(), 1);
+}
+
+fn assert_waiting(rt: &mut Runtime<App>) {
+    let line = super::approval::sandbox::computer_check();
+    wait(rt, |rt| {
+        top_of(rt, CONFIRM).is_some() && top_of(rt, line).is_some()
+    });
+    assert!(top_of(rt, line).unwrap() > top_of(rt, "Don't run").unwrap());
+    assert!(labelled(rt, "Confirm on this computer…, 1").is_none());
+    assert!(labelled(rt, "Don't run, 2").is_none());
+}
+
+#[test]
+fn sandbox_escape_lookalike_offers_only_decline() {
+    let (mut rt, wire) = window(true);
+    assert!(rect_of(&rt, RUN).is_none());
+    assert!(rect_of(&rt, DECLINE).is_some());
+    assert!(top_of(&rt, escape::CANNOT_SHOW).is_some());
+    assert!(top_of(&rt, "Underlined characters can look like other characters.").is_some());
+    key(&mut rt, Key::Text("1".into()));
+    assert!(wire.borrow().is_empty());
+    hit(&mut rt, DECLINE);
+    assert_eq!(
+        wire.borrow()
+            .iter()
+            .map(|request| request.choice())
+            .collect::<Vec<_>>(),
+        ["decline"]
+    );
+}
+
+#[test]
+fn sandbox_escape_a_failed_computer_check_leaves_both_answers_available() {
+    let (mut rt, wire) = window(false);
+    hit(&mut rt, RUN);
+    deliver(&mut rt, &wire, AnswerDelivery::CommandCheckRefused);
+    wait(&mut rt, |rt| top_of(rt, REFUSED).is_some());
+    assert!(matches!(
+        &*rt.state.windows.first().dialog,
+        Some(Dialog::Ask(_))
+    ));
+    assert!(top_of(&rt, REFUSED).unwrap() > top_of(&rt, "Don't run").unwrap());
+    assert!(labelled(&rt, &spoken("Run once", 1)).is_some());
+    assert!(labelled(&rt, "Don't run, 2").is_some());
+    assert_eq!(
+        wire.borrow().len(),
+        1,
+        "a refusal must not retry the answer"
+    );
+    key(&mut rt, Key::Text("1".into()));
+    assert_eq!(wire.borrow().len(), 2, "a new press can retry the answer");
+}
+
+#[test]
+fn sandbox_escape_a_peer_build_refusal_still_makes_the_card_read_only() {
+    let (mut rt, wire) = window(false);
+    hit(&mut rt, RUN);
+    deliver(&mut rt, &wire, AnswerDelivery::CommandNotHere);
+    wait(&mut rt, |rt| top_of(rt, escape::NOT_HERE).is_some());
+    assert!(rect_of(&rt, "sandbox-command").is_some());
+    assert!(rect_of(&rt, RUN).is_none());
+    assert!(rect_of(&rt, DECLINE).is_none());
+    for digit in ["1", "2"] {
+        key(&mut rt, Key::Text(digit.into()));
+    }
+    assert_eq!(wire.borrow().len(), 1);
+}
+
+fn deliver(rt: &mut Runtime<App>, wire: &Wire, result: AnswerDelivery) {
+    let request = wire.borrow()[0].clone();
+    rt.update(move |s, _| {
+        s.data
+            .approval_replies
+            .push(ApprovalReply { request, result })
+    });
+}
+
+/// An answer's spoken label on this computer's command card: its words,
+/// then the check its press runs, then its key.
+pub(super) fn spoken(label: &str, key: usize) -> String {
+    use alfonso_core::panes::computer_check::{badge, badge_spoken};
+    format!("{label}, {}, {key}", badge_spoken(badge()))
+}

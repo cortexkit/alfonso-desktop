@@ -1,0 +1,38 @@
+{
+  "browse": {
+    "schema": "ck-catalog-browse/v1",
+    "packages": [
+      {"name": "@cortexkit/board-tidy", "kind": "flow", "latest_version": "1.2.0", "summary": "Keeps a Fonso's board in order: finds work that stands still and waits that are already over.", "first_party": true, "published_at": "2026-12-04T09:00:00Z"},
+      {"name": "@cortexkit/memory-base", "kind": "memory-profile", "latest_version": "1.0.0", "summary": "What each Fonso knows about you, in all of your projects.", "first_party": true, "published_at": "2026-12-07T09:00:00Z", "memory": {"role": "base"}},
+      {"name": "@cortexkit/memory-swe", "kind": "memory-profile", "latest_version": "1.0.0", "summary": "How the memories of a software project are kept up to date.", "first_party": true, "published_at": "2026-12-07T09:00:00Z", "memory": {"role": "project", "serves": ["@cortexkit/domain-software"], "default_for": ["@cortexkit/domain-software"]}},
+      {"name": "@cortexkit/persona-cto", "kind": "persona", "latest_version": "1.0.0", "summary": "Looks after several projects: plans what comes next, hires Fonsos and checks their work.", "first_party": true, "published_at": "2026-12-07T09:00:00Z"},
+      {"name": "@cortexkit/skill-flows", "kind": "skill", "latest_version": "1.0.0", "summary": "Automations: how a Fonso picks an event, writes a flow and tries it out before it asks you.", "first_party": true, "published_at": "2026-12-07T09:00:00Z"},
+      {"name": "@robin-example/flow-standup-digest", "kind": "flow", "latest_version": "1.1.0", "summary": "On weekdays at 9:00, lists what every Fonso got done the day before.", "first_party": false, "published_at": "2026-12-02T09:00:00Z"},
+      {"name": "@sam-example/memory-monorepo", "kind": "memory-profile", "latest_version": "0.3.0", "summary": "For big repositories: each package has its own memories, so facts about one don't bury another's.", "first_party": false, "published_at": "2026-12-05T09:00:00Z", "memory": {"role": "project", "serves": ["@cortexkit/domain-software"]}},
+      {"name": "@sam-example/skill-rust-review", "kind": "skill", "latest_version": "0.4.1", "summary": "Checks a Rust change for unsafe code, possible panics and tests it should have had.", "first_party": false, "published_at": "2026-12-06T09:00:00Z"},
+      {"name": "@cortexkit/plugin-notion", "kind": "plugin", "latest_version": "1.0.0", "summary": "Find, read and change pages and databases in Notion.", "first_party": true, "published_at": "2026-12-03T09:00:00Z", "plugin": {"reads": 4, "writes": 3}},
+      {"name": "@cortexkit/plugin-google-drive", "kind": "plugin", "latest_version": "1.0.0", "summary": "Find and read files on Google Drive and share them.", "first_party": true, "published_at": "2026-12-03T09:00:00Z", "plugin": {"reads": 3, "writes": 2}},
+      {"name": "@cortexkit/plugin-linear", "kind": "plugin", "latest_version": "1.0.0", "summary": "See and change issues, projects and cycles in Linear.", "first_party": true, "published_at": "2026-12-03T09:00:00Z", "plugin": {"reads": 5, "writes": 4}},
+      {"name": "@cortexkit/plugin-gmail", "kind": "plugin", "latest_version": "1.0.0", "summary": "Find and read mail, and prepare drafts that you send.", "first_party": true, "published_at": "2026-12-03T09:00:00Z", "plugin": {"reads": 3, "writes": 1}},
+      {"name": "@cortexkit/plugin-google-calendar", "kind": "plugin", "latest_version": "1.0.0", "summary": "See what is planned and add or move events.", "first_party": true, "published_at": "2026-12-03T09:00:00Z", "plugin": {"reads": 2, "writes": 2}},
+      {"name": "@cortexkit/ability-calendar", "kind": "ability", "latest_version": "1.0.0", "summary": "Looks at your calendars and puts events in them, through this computer's calendar app.", "first_party": true, "published_at": "2026-12-07T09:00:00Z", "ability": {"reads": 2, "acts": 1, "platforms": ["macos", "linux", "windows"]}},
+      {"name": "@example-lab/ability-mail-read", "kind": "ability", "latest_version": "0.4.0", "summary": "Finds and reads messages in Apple Mail, and sends none.", "first_party": false, "published_at": "2026-12-06T09:00:00Z", "ability": {"reads": 2, "acts": 0, "platforms": ["macos"]}}
+    ]
+  },
+  "installed": {
+    "result": {
+      "packages": [
+        {"kind": "flow", "name": "@cortexkit/board-tidy", "publisher": {"scope": "@cortexkit", "first_party": true}, "used_by": {"agents": ["a01","a02","a03","a04","a05","a06","a07","a08","a09","a10","a11","a12"], "projects": []}, "version": "1.2.0"},
+        {"kind": "memory-profile", "name": "@cortexkit/memory-base", "publisher": {"scope": "@cortexkit", "first_party": true}, "used_by": {"agents": [], "projects": [], "computer": ["c01"]}, "version": "1.0.0"},
+        {"kind": "memory-profile", "name": "@cortexkit/memory-swe", "publisher": {"scope": "@cortexkit", "first_party": true}, "used_by": {"agents": [], "projects": ["p01","p02","p03","p04","p05","p06","p07","p08","p09"]}, "version": "1.0.0"}
+      ]
+    }
+  },
+  "directory": {
+    "entries": [
+      {"id": "sentry", "seq": 3, "status": "active", "state": "listed", "kind": "service", "category": "developer-tools", "name": "Sentry", "publisher": {"name": "io.github.getsentry", "verified": false}, "summary": "Errors and slow requests in the projects you have on Sentry.", "description": "Errors and slow requests in the projects you have on Sentry.", "connect": {"transport": "streamable-http", "url": "https://mcp.sentry.dev/mcp", "auth": {"method": "oauth", "oauth_profile_id": "sentry"}, "platforms": ["macos", "windows", "linux"]}, "source": {"from": "mcp_registry", "ref": "io.github.getsentry/sentry-mcp", "version": "1.0.0"}, "updated_at": "2026-12-01T09:00:00.000Z"},
+      {"id": "supabase", "seq": 4, "status": "active", "state": "listed", "kind": "service", "category": "databases", "name": "Supabase", "publisher": {"name": "com.supabase", "verified": false}, "summary": "Look up and change data in your Supabase projects.", "description": "Look up and change data in your Supabase projects.", "connect": {"transport": "streamable-http", "url": "https://mcp.supabase.com/mcp", "auth": {"method": "oauth", "oauth_profile_id": "supabase"}, "platforms": ["macos", "windows", "linux"]}, "source": {"from": "mcp_registry", "ref": "com.supabase/mcp", "version": "1.0.0"}, "updated_at": "2026-12-01T09:00:00.000Z"}
+    ],
+    "next_cursor": "v1.NQ"
+  }
+}

@@ -1,0 +1,32 @@
+[
+  {
+    "path": "fixtures/route-consumer-titles-v1/what-if-settings-only.json",
+    "category": "account-id",
+    "sha256": "02424960142794034db8ac42d188dfdf742f4903270f17cea3135cd9c918c3ae",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-consumer-titles-v1/what-if-titled-child.json",
+    "category": "account-id",
+    "sha256": "06337335cfedaf42c203749b876746f0b31171bdf7746eb402bd16a25a47cacc",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-consumer-titles-v1/what-if-titled-parent.json",
+    "category": "account-id",
+    "sha256": "6f0a73ca5dbbcdbad90cce4afe13df13140af415873b5b65b42c920b5a666263",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-consumer-titles-v1/what-if-undeclared-child.json",
+    "category": "account-id",
+    "sha256": "6afd9041642d27bbc8d2cd14dc2ea5a00a06d9a7421de1854e535e578cddffd9",
+    "reason": "Invented account names in AI Model Routing's samples."
+  },
+  {
+    "path": "fixtures/route-consumer-titles-v1/what-if-untitled-child.json",
+    "category": "account-id",
+    "sha256": "8e343b4ab8fc7ad4349788982635b3da81999e044e0297de797b7d5d4104bab0",
+    "reason": "Invented account names in AI Model Routing's samples."
+  }
+]

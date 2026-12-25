@@ -1,0 +1,1187 @@
+{
+  "raw": {
+    "title": "Stop my test shop, which is still open after the last test, and see if its page has the photo feature",
+    "creature": "Clio",
+    "step": {
+      "at": 24,
+      "of": 61
+    },
+    "at": "16:38",
+    "took": "1.5 s",
+    "tokens": "231",
+    "ended": {
+      "text": "Exit 1",
+      "tone": "danger"
+    },
+    "failed": true,
+    "mark": "to-drop",
+    "raw": {
+      "input": {
+        "json": "{\n  \"command\": \"cd ~/Work/Projects/bakery-orders && ./scripts/test-shop.sh stop 2>&1 | tail -3; sleep 2; if curl -fsS http://localhost:4173/health >/dev/null 2>&1; then echo \\\"still open on port 4173\\\"; else echo \\\"test shop closed\\\"; fi; grep -n \\\"photo-gallery\\\\|photo_gallery\\\" scripts/build-page.sh | head -4; ls -la /Volumes/Photos/builds/bakery-orders/dist/assets/ 2>/dev/null | tail -2; strings /Volumes/Photos/builds/bakery-orders/dist/assets/orders-app.js 2>/dev/null | grep -c \\\"photo gallery\\\"; for page in index cakes bread rolls; do test -s \\\"dist/$page.html\\\" || echo \\\"$page.html is missing\\\"; done; test ! -e /tmp/test-shop.lock \",\n  \"description\": \"Stop my test shop, which is still open after the last test, and see if its page has the photo feature\"\n}",
+        "size": "761 B"
+      },
+      "output": {
+        "text": "stopped 20417\ntest shop closed\n6:#   ./scripts/build-page.sh [--minify] [--offline] [--photo-gallery]\n48:        # with a picture of each cake (src/photo_gallery.ts).\n49:        --photo-gallery)\n50:            BUILD_ARGS+=(--feature photo-gallery --with-captions)\ndrwxr-xr-x  5 ada  staff        160 Nov 24 07:35 ..\n-rw-r--r--  1 ada  staff     318204 Nov 24 07:35 orders-app.js\n0\n\n[exit code: 1]\n[task bash-0123456789abcdef]",
+        "size": "425 B · 231 tokens"
+      }
+    }
+  },
+  "tool": {
+    "title": "Stop my test shop, which is still open after the last test, and see if its page has the photo feature",
+    "creature": "Clio",
+    "step": {
+      "at": 24,
+      "of": 61
+    },
+    "at": "16:38",
+    "took": "1.5 s",
+    "tokens": "231",
+    "ended": {
+      "text": "Exit 1",
+      "tone": "danger"
+    },
+    "failed": true,
+    "mark": "to-drop",
+    "tool": {
+      "name": "bash",
+      "from": "AFT",
+      "cost": "~1.9k tokens in every request",
+      "about": "its description, as sent with every request",
+      "html": "<p>Runs a command in the project&#39;s folder and gives back what it prints. Long output is shortened by default; pass compressed: false to get all of it. With a pipe, the short summary of a test run is lost, so call the test program alone, without | head, | tail, or | grep. When one command of a pipe fails, a note says so, but only for a single pipe; in a line of several commands (<code>a; b | c; d</code>) a failure in the middle can go unseen, so check each exit code yourself.</p>\n<p>A command normally runs while you wait and answers in the same call; with wait: true the call stays until the command is done, however long it takes (30 minutes at most by default, then it says that the command is still running, and you can wait once more). A new message for you ends the wait early.</p>\n<p>Pass background: true ONLY when there is something else to do in the meantime, and work that doesn&#39;t need this result counts as that; the command goes on after the call has answered, you are told when it ends, and bash_status shows how far it is and what it has printed.</p>\n<p>DO NOT look for code with this tool. Before you type grep, rg, sed, awk, find, or cat to find or read a file: STOP — take the grep tool, read, aft_outline, or aft_zoom for it.</p>\n",
+      "folded": "3,460 characters",
+      "count": "13",
+      "params": [
+        {
+          "name": "command",
+          "type": "text",
+          "required": true,
+          "text": "The command to run. Pipes, redirection and the usual shell words all work in it."
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "text": "What the command does, in 5-10 plain words, shown to the person in place of the command itself."
+        },
+        {
+          "name": "workdir",
+          "type": "text",
+          "text": "The folder the command runs in. A relative path starts at the project's folder, and without one the command runs in the project's folder itself."
+        },
+        {
+          "name": "timeout",
+          "type": "whole number, 1 or more",
+          "text": "The longest the command may take, in milliseconds (a whole number above zero). When wait is false, a command that takes longer than the usual waiting time goes on in the background, and you are told when it ends; with wait:true it stays in the foreground until it ends, this time is up, or the longest allowed wait has passed."
+        },
+        {
+          "name": "background",
+          "type": "yes or no",
+          "text": "When true, the command starts in the background and you get its id for bash_status/bash_kill at once, not its result. False when left out. Without a timeout it is stopped after 30 minutes, so give a long job a longer one when you start it."
+        },
+        {
+          "name": "wait",
+          "type": "yes or no",
+          "text": "When true, the call waits in the foreground until the command ends or its timeout is over, and never moves it to the background. Use it only when nothing else can be done before the result."
+        },
+        {
+          "name": "runon",
+          "type": "text",
+          "text": "Runs the command on another computer: `linux` (2 processors), or `linux,Nc` for N of them, such as `linux,8c`; add \",net\" when it needs the internet (left out, it has none). `windows` uses Git Bash on a Windows computer. `macos` uses a Mac, for builds and tests that run nowhere else but there."
+        },
+        {
+          "name": "sandbox",
+          "type": "one value",
+          "text": "Asks the person to let this one command run outside the sandbox; use it only when the sandbox stops work that has to be done, and know that it does nothing when there is no sandbox.",
+          "values": [
+            "host"
+          ]
+        }
+      ],
+      "more": "5 more: compressed, pty, ptyCols, ptyRows, return_paths"
+    }
+  },
+  "no-view": {
+    "title": "Updated the board",
+    "creature": "Clio",
+    "step": {
+      "at": 8,
+      "of": 10
+    },
+    "at": "16:56",
+    "took": "33 ms",
+    "ended": {
+      "text": "Done"
+    },
+    "raw": {
+      "input": {
+        "json": "{\n  \"ops\": [\n    {\n      \"eta\": \"2026-11-24T21:00Z\",\n      \"follow_up\": \"Abel's word list is online (92 words; Cakes, Breads and Allergies show up on the order page). No date is set: asked Abel for the final price list of the shop as of 22 Nov. Then save it in menu/price-list and take out the note that prices may still change.\",\n      \"item\": \"0a1b2c3d\",\n      \"lane\": \"ln_0123456789abcdef\",\n      \"op\": \"item\",\n      \"state\": \"blocked\",\n      \"wait\": {\n        \"ref\": \"peer:Abel\"\n      }\n    }\n  ],\n  \"verb\": \"update\"\n}",
+        "size": "424 B"
+      },
+      "output": {
+        "none": "The output is read when the dialog opens. It is 1.1 KB.",
+        "size": "1.1 KB"
+      }
+    },
+    "view": {
+      "kind": "none",
+      "tool": "board",
+      "from": "Prefrontal"
+    }
+  },
+  "no-view-says-so": {
+    "title": "Updated the board",
+    "creature": "Clio",
+    "step": {
+      "at": 8,
+      "of": 10
+    },
+    "at": "16:56",
+    "took": "33 ms",
+    "ended": {
+      "text": "Done"
+    },
+    "view": {
+      "kind": "none",
+      "tool": "board",
+      "from": "Prefrontal"
+    }
+  },
+  "changes-wide": {
+    "title": "order_slip.rs",
+    "subtitle": "src/pages",
+    "creature": "Clio",
+    "step": {
+      "at": 9,
+      "of": 16
+    },
+    "at": "17:18",
+    "took": "29 ms",
+    "tokens": "21",
+    "ended": {
+      "kind": "changes",
+      "added": 11,
+      "removed": 2
+    },
+    "width": 1240,
+    "view": {
+      "kind": "changes",
+      "files": [
+        {
+          "name": "order_slip.rs",
+          "folder": "src/pages",
+          "added": 11,
+          "removed": 2,
+          "hunks": [
+            {
+              "oldStart": 180,
+              "newStart": 180,
+              "lines": [
+                [
+                  " ",
+                  "                    .iter()"
+                ],
+                [
+                  " ",
+                  "                    .map(|(_, line, price)| {"
+                ],
+                [
+                  " ",
+                  "                        if let Some(price) = price.as_ref().filter(|p| !p.waits_for_shop) {"
+                ],
+                [
+                  "-",
+                  "                            return price.short_words.as_str().to_string();"
+                ],
+                [
+                  "+",
+                  "                            // A cake sold by weight is printed with both"
+                ],
+                [
+                  "+",
+                  "                            // prices, so the counter can check the sum the"
+                ],
+                [
+                  "+",
+                  "                            // customer saw. The short words give the total"
+                ],
+                [
+                  "+",
+                  "                            // alone, and a deposit, paid earlier by card,"
+                ],
+                [
+                  "+",
+                  "                            // is left out."
+                ],
+                [
+                  "+",
+                  "                            return if self.by_weight {"
+                ],
+                [
+                  "+",
+                  "                                price.weighed_words.as_str().to_string()"
+                ],
+                [
+                  "+",
+                  "                            } else {"
+                ],
+                [
+                  "+",
+                  "                                price.short_words.as_str().to_string()"
+                ],
+                [
+                  "+",
+                  "                            };"
+                ],
+                [
+                  " ",
+                  "                        }"
+                ],
+                [
+                  " ",
+                  "                        // An order still being typed has no price yet. Showing the"
+                ],
+                [
+                  " ",
+                  "                        // last sum would look like an offer, so the slip has a dash"
+                ]
+              ]
+            },
+            {
+              "oldStart": 232,
+              "newStart": 241,
+              "lines": [
+                [
+                  " ",
+                  ""
+                ],
+                [
+                  " ",
+                  "/// A line of the slip as the kitchen reads it ([`lines`]): the number and"
+                ],
+                [
+                  " ",
+                  "/// the name first, then the extras and the message, with no prices printed"
+                ],
+                [
+                  "-",
+                  "/// on it. The counter's copy keeps the prices and the total ([`Slip::words`])."
+                ],
+                [
+                  "+",
+                  "/// on it. The counter's copy has the same lines ([`Slip::words`])."
+                ],
+                [
+                  " ",
+                  "pub(super) fn lines("
+                ],
+                [
+                  " ",
+                  "    no: &str,"
+                ],
+                [
+                  " ",
+                  "    revision: &SlipRevision,"
+                ]
+              ],
+              "skipped": 45
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "changes-narrow": {
+    "title": "order_slip.rs",
+    "subtitle": "src/pages",
+    "creature": "Clio",
+    "step": {
+      "at": 9,
+      "of": 16
+    },
+    "at": "17:18",
+    "took": "29 ms",
+    "tokens": "21",
+    "ended": {
+      "kind": "changes",
+      "added": 11,
+      "removed": 2
+    },
+    "width": 700
+  },
+  "changes-new-file": {
+    "title": "price_check.rs",
+    "subtitle": "~/Work/Projects/bakery-orders-drafts/price-import-2026/examples",
+    "creature": "Clio",
+    "step": {
+      "at": 9,
+      "of": 24
+    },
+    "at": "17:09",
+    "took": "41 ms",
+    "tokens": "10",
+    "ended": {
+      "kind": "changes",
+      "added": 111,
+      "removed": 0
+    },
+    "mark": "to-drop",
+    "view": {
+      "kind": "changes",
+      "files": [
+        {
+          "name": "price_check.rs",
+          "folder": "~/Work/Projects/bakery-orders-drafts/price-import-2026/examples",
+          "state": "new",
+          "added": 111,
+          "removed": 0,
+          "lines": [
+            {
+              "n": 1,
+              "text": "//! Asks the shop's price service to check one change to one price in the"
+            },
+            {
+              "n": 2,
+              "text": "//! menu, prints what would change, and throws the draft away. It never sells"
+            },
+            {
+              "n": 3,
+              "text": "//! or saves anything. For checking that the service takes a price in the"
+            },
+            {
+              "n": 4,
+              "text": "//! same form the order page sends it:"
+            },
+            {
+              "n": 5,
+              "text": "//!"
+            },
+            {
+              "n": 6,
+              "text": "//! ```text"
+            },
+            {
+              "n": 7,
+              "text": "//! PRICE_MENU=spring-cakes PRICE_ITEM=/cakes/carrot PRICE_VALUE='{\"cents\": 380}' \\"
+            },
+            {
+              "n": 8,
+              "text": "//!     cargo run --example price_check"
+            },
+            {
+              "n": 9,
+              "text": "//! ```"
+            },
+            {
+              "n": 10,
+              "text": "//!"
+            },
+            {
+              "n": 11,
+              "text": "//! `PRICE_REMOVE=1` in place of `PRICE_VALUE` drafts taking the item off the"
+            },
+            {
+              "n": 12,
+              "text": "//! menu. A draft is listed among the shop's open changes until somebody"
+            },
+            {
+              "n": 13,
+              "text": "//! clears it, so this program clears its own and says whether that went well."
+            },
+            {
+              "n": 14,
+              "text": ""
+            },
+            {
+              "n": 15,
+              "text": "use std::collections::BTreeMap;"
+            },
+            {
+              "n": 16,
+              "text": ""
+            },
+            {
+              "n": 17,
+              "text": "use shop_client::service::open_service;"
+            },
+            {
+              "n": 18,
+              "text": "use shop_client::service::menu::{Price, PriceAction, draft_of, menu_of, stamp};"
+            },
+            {
+              "n": 19,
+              "text": ""
+            },
+            {
+              "n": 20,
+              "text": "fn main() {"
+            },
+            {
+              "n": 21,
+              "text": "    let runtime = tokio::runtime::Builder::new_multi_thread()"
+            },
+            {
+              "n": 22,
+              "text": "        .enable_all()"
+            },
+            {
+              "n": 23,
+              "text": "        .build()"
+            },
+            {
+              "n": 24,
+              "text": "        .expect(\"a worker runtime\");"
+            },
+            {
+              "n": 25,
+              "text": "    runtime.block_on(check());"
+            },
+            {
+              "n": 26,
+              "text": "}"
+            },
+            {
+              "n": 27,
+              "text": ""
+            },
+            {
+              "n": 28,
+              "text": "fn var(name: &str) -> String {"
+            },
+            {
+              "n": 29,
+              "text": "    std::env::var(name).unwrap_or_else(|_| panic!(\"{name} is empty\"))"
+            },
+            {
+              "n": 30,
+              "text": "}"
+            },
+            {
+              "n": 31,
+              "text": ""
+            },
+            {
+              "n": 32,
+              "text": "async fn check() {"
+            },
+            {
+              "n": 33,
+              "text": "    let menu = var(\"PRICE_MENU\");"
+            },
+            {
+              "n": 34,
+              "text": "    let item = var(\"PRICE_ITEM\");"
+            },
+            {
+              "n": 35,
+              "text": "    let action = if std::env::var(\"PRICE_REMOVE\").is_ok() {"
+            },
+            {
+              "n": 36,
+              "text": "        PriceAction::Remove"
+            },
+            {
+              "n": 37,
+              "text": "    } else {"
+            },
+            {
+              "n": 38,
+              "text": "        PriceAction::Set(serde_json::from_str(&var(\"PRICE_VALUE\")).expect(\"a price in JSON\"))"
+            },
+            {
+              "n": 39,
+              "text": "    };"
+            },
+            {
+              "n": 40,
+              "text": "    // The shop's own sign-in: the service answers only the shop's"
+            },
+            {
+              "n": 41,
+              "text": "    // account, and a customer's sign-in isn't enough."
+            },
+            {
+              "n": 42,
+              "text": "    let service = open_service().await.expect(\"reach the price service\");"
+            },
+            {
+              "n": 43,
+              "text": "    let shown = service"
+            },
+            {
+              "n": 44,
+              "text": "        .menu_show(menu.clone(), None, None)"
+            },
+            {
+              "n": 45,
+              "text": "        .await"
+            },
+            {
+              "n": 46,
+              "text": "        .expect(\"menu.show\");"
+            },
+            {
+              "n": 47,
+              "text": "    let shown = menu_of(shown).expect(\"the saved prices are readable\");"
+            },
+            {
+              "n": 48,
+              "text": "    println!(\"menu version {}\", shown.menu_version);"
+            },
+            {
+              "n": 49,
+              "text": "    println!("
+            },
+            {
+              "n": 50,
+              "text": "        \"costs now: {}\","
+            },
+            {
+              "n": 51,
+              "text": "        shown.price_of(&item)"
+            },
+            {
+              "n": 52,
+              "text": "            .map_or(\"no price\".to_string(), ToString::to_string)"
+            },
+            {
+              "n": 53,
+              "text": "    );"
+            },
+            {
+              "n": 54,
+              "text": "    let change = Price {"
+            },
+            {
+              "n": 55,
+              "text": "        menu_id: menu.clone(),"
+            },
+            {
+              "n": 56,
+              "text": "        season: \"spring\".into(),"
+            },
+            {
+              "n": 57,
+              "text": "        item,"
+            },
+            {
+              "n": 58,
+              "text": "        shop_branch: None,"
+            },
+            {
+              "n": 59,
+              "text": "        valid_until: None,"
+            },
+            {
+              "n": 60,
+              "text": "        action,"
+            },
+            {
+              "n": 61,
+              "text": "    };"
+            },
+            {
+              "n": 62,
+              "text": "    let versions = BTreeMap::from([(menu, shown.menu_version)]);"
+            },
+            {
+              "n": 63,
+              "text": "    let draft = match service"
+            },
+            {
+              "n": 64,
+              "text": "        .menu_draft(Some(versions), Some(vec![change.in_cents()]))"
+            },
+            {
+              "n": 65,
+              "text": "        .await"
+            },
+            {
+              "n": 66,
+              "text": "    {"
+            },
+            {
+              "n": 67,
+              "text": "        Ok(draft) => draft,"
+            },
+            {
+              "n": 68,
+              "text": "        Err(error) => {"
+            },
+            {
+              "n": 69,
+              "text": "            println!(\"the draft was turned down, so there is nothing to clear: {error}\");"
+            },
+            {
+              "n": 70,
+              "text": "            return;"
+            },
+            {
+              "n": 71,
+              "text": "        }"
+            },
+            {
+              "n": 72,
+              "text": "    };"
+            },
+            {
+              "n": 73,
+              "text": "    let draft = draft_of(draft).expect(\"the draft is readable\");"
+            },
+            {
+              "n": 74,
+              "text": "    println!("
+            },
+            {
+              "n": 75,
+              "text": "        \"draft {}: {} changed, {} refused\","
+            },
+            {
+              "n": 76,
+              "text": "        draft.short_stamp,"
+            },
+            {
+              "n": 77,
+              "text": "        draft.items.len(),"
+            },
+            {
+              "n": 78,
+              "text": "        draft.refused.len()"
+            },
+            {
+              "n": 79,
+              "text": "    );"
+            },
+            {
+              "n": 80,
+              "text": "    for item in &draft.items {"
+            },
+            {
+              "n": 81,
+              "text": "        println!("
+            },
+            {
+              "n": 82,
+              "text": "            \"  changes {} {}: {} -> {} (season {} -> {}; {})\","
+            },
+            {
+              "n": 83,
+              "text": "            item.menu_id,"
+            },
+            {
+              "n": 84,
+              "text": "            item.path,"
+            },
+            {
+              "n": 85,
+              "text": "            item"
+            },
+            {
+              "n": 86,
+              "text": "                .old"
+            },
+            {
+              "n": 87,
+              "text": "                .as_ref()"
+            },
+            {
+              "n": 88,
+              "text": "                .map_or(\"no price\".to_string(), ToString::to_string),"
+            },
+            {
+              "n": 89,
+              "text": "            item"
+            },
+            {
+              "n": 90,
+              "text": "                .new"
+            },
+            {
+              "n": 91,
+              "text": "                .as_ref()"
+            },
+            {
+              "n": 92,
+              "text": "                .map_or(\"no price\".to_string(), ToString::to_string),"
+            },
+            {
+              "n": 93,
+              "text": "            item.old_season.as_deref().unwrap_or(\"none\"),"
+            },
+            {
+              "n": 94,
+              "text": "            item.new_season.as_deref().unwrap_or(\"none\"),"
+            },
+            {
+              "n": 95,
+              "text": "            item.starts,"
+            },
+            {
+              "n": 96,
+              "text": "        );"
+            },
+            {
+              "n": 97,
+              "text": "    }"
+            },
+            {
+              "n": 98,
+              "text": "    for refusal in &draft.refused {"
+            },
+            {
+              "n": 99,
+              "text": "        println!("
+            },
+            {
+              "n": 100,
+              "text": "            \"  rejects {} {}: {} ({})\","
+            },
+            {
+              "n": 101,
+              "text": "            refusal.menu_id, refusal.path, refusal.reason, refusal.code"
+            },
+            {
+              "n": 102,
+              "text": "        );"
+            },
+            {
+              "n": 103,
+              "text": "    }"
+            },
+            {
+              "n": 104,
+              "text": "    match service"
+            },
+            {
+              "n": 105,
+              "text": "        .menu_draft_clear(stamp(&draft.stamp).expect(\"the draft's stamp\"))"
+            },
+            {
+              "n": 106,
+              "text": "        .await"
+            },
+            {
+              "n": 107,
+              "text": "    {"
+            },
+            {
+              "n": 108,
+              "text": "        Ok(()) => println!(\"draft cleared\"),"
+            },
+            {
+              "n": 109,
+              "text": "        Err(error) => println!(\"THE DRAFT IS STILL THERE: {error} (stamp {})\", draft.stamp),"
+            },
+            {
+              "n": 110,
+              "text": "    }"
+            },
+            {
+              "n": 111,
+              "text": "}"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "changes-no-diff": {
+    "title": "pickup_day.rs",
+    "subtitle": "src/pages",
+    "creature": "Clio",
+    "step": {
+      "at": 10,
+      "of": 16
+    },
+    "at": "17:18",
+    "took": "91 ms",
+    "tokens": "15",
+    "ended": {
+      "kind": "changes",
+      "added": 4,
+      "removed": 0
+    },
+    "width": 980,
+    "view": {
+      "kind": "changes",
+      "note": "No diff of the file was kept for this call. This compares the text the Alfonso asked to replace with its replacement.",
+      "files": [
+        {
+          "name": "pickup_day.rs",
+          "folder": "src/pages",
+          "added": 4,
+          "removed": 0,
+          "unnumbered": true,
+          "hunks": [
+            {
+              "oldStart": 1,
+              "newStart": 1,
+              "lines": [
+                [
+                  " ",
+                  "            \"butter\\t250\\tgrams\","
+                ],
+                [
+                  " ",
+                  "        )));"
+                ],
+                [
+                  "+",
+                  "        // The printed list shows what is drawn, not the table it was made of."
+                ],
+                [
+                  "+",
+                  "        let printed = row.text().unwrap();"
+                ],
+                [
+                  "+",
+                  "        assert!(printed.contains(&amounts), \"{printed}\");"
+                ],
+                [
+                  "+",
+                  "        assert!(!printed.contains(\"<table\"), \"{printed}\");"
+                ],
+                [
+                  " ",
+                  ""
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "changes-several": {
+    "title": "3 files",
+    "subtitle": "crates/shop/src",
+    "creature": "Clio",
+    "step": {
+      "at": 9,
+      "of": 16
+    },
+    "at": "17:18",
+    "took": "29 ms",
+    "tokens": "21",
+    "ended": {
+      "kind": "changes",
+      "added": 6,
+      "removed": 1
+    },
+    "width": 1240,
+    "view": {
+      "kind": "changes",
+      "files": [
+        {
+          "name": "basket_lines.rs",
+          "folder": "crates/shop/src",
+          "added": 2,
+          "removed": 0,
+          "hunks": [
+            {
+              "oldStart": 598,
+              "newStart": 598,
+              "lines": [
+                [
+                  " ",
+                  "            notes: None,"
+                ],
+                [
+                  " ",
+                  "            gift_message: None,"
+                ],
+                [
+                  "+",
+                  "            pickup_shelf: None,"
+                ],
+                [
+                  " ",
+                  "        };"
+                ],
+                [
+                  " ",
+                  "        // The shop adds a note only to cakes with a message, so an order with"
+                ]
+              ]
+            },
+            {
+              "oldStart": 672,
+              "newStart": 673,
+              "lines": [
+                [
+                  " ",
+                  "            notes: None,"
+                ],
+                [
+                  " ",
+                  "            gift_message: None,"
+                ],
+                [
+                  "+",
+                  "            pickup_shelf: None,"
+                ],
+                [
+                  " ",
+                  "        };"
+                ],
+                [
+                  " ",
+                  "        assert_eq!("
+                ]
+              ],
+              "skipped": 70
+            }
+          ]
+        },
+        {
+          "name": "queue.rs",
+          "folder": "crates/shop/src/mail",
+          "added": 3,
+          "removed": 0,
+          "hunks": [
+            {
+              "oldStart": 1717,
+              "newStart": 1717,
+              "lines": [
+                [
+                  " ",
+                  "            notes: None,"
+                ],
+                [
+                  " ",
+                  "            gift_message: None,"
+                ],
+                [
+                  "+",
+                  "            pickup_shelf: None,"
+                ],
+                [
+                  " ",
+                  "        };"
+                ],
+                [
+                  " ",
+                  "        let held = vec![order(\"o1\", 10_000_000), order(\"o2\", 10_000_500)];"
+                ]
+              ]
+            },
+            {
+              "oldStart": 2185,
+              "newStart": 2186,
+              "lines": [
+                [
+                  " ",
+                  "            notes: None,"
+                ],
+                [
+                  " ",
+                  "            gift_message: None,"
+                ],
+                [
+                  "+",
+                  "            pickup_shelf: None,"
+                ],
+                [
+                  " ",
+                  "        };"
+                ],
+                [
+                  " ",
+                  "        let before_noon = Order {"
+                ]
+              ],
+              "skipped": 464
+            },
+            {
+              "oldStart": 2197,
+              "newStart": 2199,
+              "lines": [
+                [
+                  " ",
+                  "            notes: None,"
+                ],
+                [
+                  " ",
+                  "            gift_message: None,"
+                ],
+                [
+                  "+",
+                  "            pickup_shelf: None,"
+                ],
+                [
+                  " ",
+                  "        };"
+                ],
+                [
+                  " ",
+                  "        for tray in 0..24 {"
+                ]
+              ],
+              "skipped": 8
+            }
+          ]
+        },
+        {
+          "name": "tests.rs",
+          "folder": "crates/shop/src/mail/order_texts",
+          "added": 1,
+          "removed": 1,
+          "hunks": [
+            {
+              "oldStart": 499,
+              "newStart": 499,
+              "lines": [
+                [
+                  " ",
+                  "    assert_eq!(mails.len(), 1);"
+                ],
+                [
+                  " ",
+                  "    let mail: Value = serde_json::from_slice(&mails[0].1).unwrap();"
+                ],
+                [
+                  "-",
+                  "    assert_eq!(mail[\"version\"], 16);"
+                ],
+                [
+                  "+",
+                  "    assert_eq!(mail[\"version\"], 17);"
+                ],
+                [
+                  " ",
+                  "    let mut shown = super::super::order_texts::OrderTexts::default();"
+                ],
+                [
+                  " ",
+                  "    let first = mail[\"orders\"]"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "changes-failed": {
+    "title": "price-tag.mjs",
+    "subtitle": "~/Work/Projects/bakery-orders-drafts/pickup-times-2026/design/tools",
+    "creature": "Clio",
+    "step": {
+      "at": 1,
+      "of": 2
+    },
+    "at": "20:52",
+    "took": "47 ms",
+    "ended": {
+      "text": "No match",
+      "tone": "danger"
+    },
+    "failed": true,
+    "view": {
+      "kind": "changes",
+      "files": [
+        {
+          "name": "price-tag.mjs",
+          "folder": "~/Work/Projects/bakery-orders-drafts/pickup-times-2026/design/tools",
+          "failed": {
+            "title": "The file doesn’t have the text this change looked for",
+            "text": "It was the second of 2 changes in one call. A call’s changes are made together or not at all, so nothing was changed. The file has 386 lines.",
+            "pieces": [
+              {
+                "name": "Looked for",
+                "text": "    label: { icon, text: `${word} on ${day(date)} \\u00b7 ${loaves.length === 1 ? '1 loaf' : `${loaves.length} loaves`}` },"
+              },
+              {
+                "name": "To put in its place",
+                "text": "    label: {\n      icon,\n      // \"Baked on Monday\", \"Ordered on Friday for pickup\".\n      text: `${word.replace(/^(\\w+)/, `$1 on ${day(date)}`)} \\u00b7 ${loaves.length === 1 ? '1 loaf' : `${loaves.length} loaves`}`,\n    },"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "control": {
+    "title": "Read the screen",
+    "subtitle": "Finder",
+    "creature": "Celia",
+    "step": {
+      "at": 1,
+      "of": 1
+    },
+    "at": "15:23",
+    "took": "4.6 s",
+    "ended": {
+      "text": "Done"
+    },
+    "view": {
+      "kind": "control",
+      "rows": [
+        {
+          "name": "Did",
+          "text": "Read what is on the screen"
+        },
+        {
+          "name": "In",
+          "text": "Finder",
+          "code": "com.apple.finder"
+        },
+        {
+          "name": "Kept to",
+          "text": "Windows only"
+        },
+        {
+          "name": "Ended",
+          "text": "Done, after 4.5 s"
+        },
+        {
+          "name": "Waited",
+          "text": "Not at all"
+        }
+      ],
+      "note": "Cerebellum keeps what was done and how it ended, never what was on the screen. What the Alfonso got back is under Raw."
+    }
+  },
+  "control-refused": {
+    "title": "Press a button",
+    "subtitle": "Finder",
+    "creature": "Celia",
+    "step": {
+      "at": 1,
+      "of": 1
+    },
+    "at": "15:23",
+    "took": "38 ms",
+    "ended": {
+      "text": "Refused",
+      "tone": "danger"
+    },
+    "failed": true,
+    "view": {
+      "kind": "control",
+      "refused": {
+        "title": "Refused: the screen is locked",
+        "text": "Nothing reached the app. Desktop control acts only while the screen is unlocked."
+      },
+      "rows": [
+        {
+          "name": "Did",
+          "text": "Press a button"
+        },
+        {
+          "name": "In",
+          "text": "Finder",
+          "code": "com.apple.finder"
+        },
+        {
+          "name": "Ended",
+          "text": "Refused before anything was sent",
+          "code": "screen_locked"
+        },
+        {
+          "name": "Waited",
+          "text": "Not at all"
+        }
+      ],
+      "note": "Cerebellum keeps what was done and how it ended, never what was on the screen. What the Alfonso got back is under Raw."
+    }
+  }
+}

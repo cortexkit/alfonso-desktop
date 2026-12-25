@@ -1,0 +1,25 @@
+{
+ "method": "route.settings_page",
+ "params": {
+  "base": {
+   "generation": 17,
+   "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "edits": [
+   {
+    "module_id": "striatum",
+    "layer": "user",
+    "path": "/quality_at_100",
+    "set": 2189
+   }
+  ],
+  "change": {
+   "kind": "rule",
+   "target": {
+    "model": "openai/gpt-6.1-terra"
+   },
+   "task": "prefrontal.mason",
+   "state": "never"
+  }
+ }
+}

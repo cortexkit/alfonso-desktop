@@ -1,0 +1,18 @@
+{
+  "result": {
+    "computer": "0123456789abcdef0123456789abcdef",
+    "groups": [
+      {
+        "deleted": 2,
+        "group": "memories_shared",
+        "kept_changed": 1,
+        "not_sent": 1,
+        "scope": "all_computers",
+        "status": "done",
+        "tombstones_sent": 1
+      }
+    ],
+    "receipt": "known",
+    "removal_id": "44444444444444444444444444444444"
+  }
+}

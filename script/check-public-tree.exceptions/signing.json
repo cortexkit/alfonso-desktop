@@ -1,0 +1,14 @@
+[
+  {
+    "path": "script/release/Alfonso_Desktop_Developer_ID.provisionprofile",
+    "category": "deny-list",
+    "sha256": "25b71483d41969aa69937a9428b602e61b557a0069d90991443eabe81e8deddb",
+    "reason": "Apple's profile names the developer who signs the app, and it ships inside every copy of the app."
+  },
+  {
+    "path": "script/release/Alfonso_Desktop_Developer_ID.provisionprofile",
+    "category": "host",
+    "sha256": "25b71483d41969aa69937a9428b602e61b557a0069d90991443eabe81e8deddb",
+    "reason": "Apple's own certificate addresses, inside the profile Apple signed. It ships inside every copy of the app."
+  }
+]

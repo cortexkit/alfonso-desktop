@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/consent-sign-in-v2/README.md",
+    "category": "account-id",
+    "sha256": "54a89fa003268db512c69b524ea858b34247cd87f2e01f89a39afd41006d060e",
+    "reason": "Invented sign-in ids: a public server's address with its checksum, or the made-up label acme"
+  },
+  {
+    "path": "fixtures/consent-sign-in-v2/refusals.json",
+    "category": "account-id",
+    "sha256": "6766105529abe17bb6ba7063f625c91281c1bd7d8abd77ceb7c16b90c88a7530",
+    "reason": "Invented sign-in ids: a public server's address with its checksum, or the made-up label acme"
+  },
+  {
+    "path": "fixtures/consent-sign-in-v2/refusals.json",
+    "category": "host",
+    "sha256": "6766105529abe17bb6ba7063f625c91281c1bd7d8abd77ceb7c16b90c88a7530",
+    "reason": "Google's public mail site, in a card that Approvals refuses for naming it"
+  },
+  {
+    "path": "fixtures/consent-sign-in-v2/slack-labelled.json",
+    "category": "account-id",
+    "sha256": "f2caa0e7e3e47bc635b3395bf52dc10fb368f65084075cddd08412dab726d036",
+    "reason": "Invented sign-in ids: a public server's address with its checksum, or the made-up label acme"
+  }
+]

@@ -1,0 +1,224 @@
+use super::*;
+use crate::clock::Zone;
+use crate::transcript::{RawPageFacts, Transcripts, Update, notice, page};
+
+const RECEIVED: i64 = 10_000;
+
+fn detail(name: &str) -> LastRun {
+    crate::decode::<RawPageFacts>(&sample(name))
+        .unwrap()
+        .last_run
+        .unwrap()
+}
+
+fn sample(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/../../fixtures/phone-reader-run-awaits-v3/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+#[test]
+fn published_details_and_watch_replies_say_what_the_retry_is_doing() {
+    for (details, watch, expected) in [
+        (
+            "11-details-rate-limited",
+            "12-watch-rate-limited",
+            Some("Retrying in 4 s. Attempt 2."),
+        ),
+        (
+            "13-details-server-busy",
+            "14-watch-server-busy",
+            Some("Retrying in 4 s. Attempt 2."),
+        ),
+        (
+            "15-details-provider-retry",
+            "16-watch-provider-retry",
+            Some("Retrying in 4 s. Attempt 2."),
+        ),
+        ("17-details-short-wait", "18-watch-short-wait", None),
+        (
+            "19-details-retry-past-next",
+            "20-watch-retry-past-next",
+            Some("Retrying now…"),
+        ),
+        ("21-details-retry-cleared", "22-watch-retry-cleared", None),
+    ] {
+        for run in [
+            detail(details),
+            notice(&sample(watch)).unwrap().last_run.unwrap(),
+        ] {
+            let actual = run.retry_at(RECEIVED, RECEIVED);
+            assert_eq!(
+                actual.as_ref().map(|(line, _)| line.words.as_str()),
+                expected,
+                "{details} / {watch}"
+            );
+            assert_eq!(
+                run.ending(RECEIVED, Zone::Utc).map(|line| line.words),
+                expected.map(str::to_owned)
+            );
+            if let Some((line, next)) = actual {
+                assert_eq!(line.tone, Tone::Waiting);
+                assert_eq!(line.said, run.awaits.unwrap().message);
+                assert_eq!(
+                    next,
+                    (line.words != "Retrying now…").then_some(RECEIVED + 1_000)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn countdown_uses_app_time_and_changes_at_the_exact_second_boundary() {
+    let mut run = detail("15-details-provider-retry");
+    run.state = "paused".into();
+    let mut wait = run.retry_wait().unwrap().clone();
+    wait.deadline_ms = Some(wait.since_ms + 100_000);
+    for (length, elapsed, attempt, expected) in [
+        (1_999, 0, Some(2), None),
+        (
+            2_000,
+            0,
+            Some(2),
+            Some(("Retrying in 2 s. Attempt 2.", Some(1_000))),
+        ),
+        (4_000, 0, Some(1), Some(("Retrying in 4 s.", Some(1_000)))),
+        (4_000, 999, None, Some(("Retrying in 4 s.", Some(1_000)))),
+        (4_000, 1_000, None, Some(("Retrying in 3 s.", Some(2_000)))),
+        (4_000, 3_999, None, Some(("Retrying in 1 s.", Some(4_000)))),
+        (4_000, 4_000, Some(2), Some(("Retrying now…", None))),
+        (4_000, 5_000, Some(2), Some(("Retrying now…", None))),
+        (60_000, 0, None, Some(("Retrying in 1 min.", Some(1_000)))),
+        (
+            65_000,
+            0,
+            Some(3),
+            Some(("Retrying in 1 min 5 s. Attempt 3.", Some(1_000))),
+        ),
+    ] {
+        wait.next_ms = Some(wait.since_ms + length);
+        wait.attempt = attempt;
+        run.awaits = Some(wait.clone());
+        let actual = run.retry_at(RECEIVED, RECEIVED + elapsed);
+        assert_eq!(
+            actual
+                .as_ref()
+                .map(|(line, next)| (line.words.as_str(), next.map(|at| at - RECEIVED))),
+            expected,
+            "{length} ms wait after {elapsed} ms"
+        );
+    }
+}
+
+#[test]
+fn countdown_leaves_other_parties_reasons_and_ended_runs_to_their_own_words() {
+    let mut run = detail("15-details-provider-retry");
+    run.state = "completed".into();
+    assert_eq!(run.retry_at(RECEIVED, RECEIVED), None);
+    assert_eq!(run.ending(RECEIVED, Zone::Utc), None);
+    run.state = "active".into();
+    run.awaits.as_mut().unwrap().party = "other".into();
+    assert_eq!(run.retry_at(RECEIVED, RECEIVED), None);
+    assert!(
+        run.ending(RECEIVED, Zone::Utc)
+            .unwrap()
+            .words
+            .starts_with("Waiting")
+    );
+    let wait = run.awaits.as_mut().unwrap();
+    wait.party = "runner".into();
+    wait.reason = Some("tool_held".into());
+    assert_eq!(run.retry_at(RECEIVED, RECEIVED), None);
+    assert_eq!(run.ending(RECEIVED, Zone::Utc), None);
+}
+
+#[test]
+fn a_retry_keeps_its_received_time_until_the_wait_changes_or_ends() {
+    let mut all = Transcripts::default();
+    let key = ("broca".into(), "sample".into());
+    all.acquire(&key, true);
+    let facts = |run| {
+        let mut read = page(br#"{"result":{"messages":[]}}"#).unwrap();
+        read.last_run = Some(run);
+        read
+    };
+    let received_at = |all: &Transcripts| all.of(&key).unwrap().retry_received_at();
+    let mut run = detail("15-details-provider-retry");
+    all.apply_update_at(&key, 0, Update::Page(facts(run.clone())), RECEIVED);
+    assert_eq!(received_at(&all), Some(RECEIVED));
+
+    all.apply_facts_at(&key, facts(run.clone()), RECEIVED + 1_000);
+    assert_eq!(
+        received_at(&all),
+        Some(RECEIVED),
+        "re-reading the same wait restarted its countdown"
+    );
+    run.awaits.as_mut().unwrap().reason = Some("server_busy".into());
+    all.apply_update_at(&key, 0, Update::Run(run.clone()), RECEIVED + 1_100);
+    assert_eq!(
+        received_at(&all),
+        Some(RECEIVED),
+        "changing the reason restarted the same wait"
+    );
+
+    run.awaits.as_mut().unwrap().attempt = Some(3);
+    all.apply_update_at(&key, 0, Update::Run(run.clone()), RECEIVED + 2_000);
+    assert_eq!(received_at(&all), Some(RECEIVED + 2_000));
+    run.awaits.as_mut().unwrap().since_ms += 1;
+    all.apply_facts_at(&key, facts(run.clone()), RECEIVED + 2_100);
+    assert_eq!(received_at(&all), Some(RECEIVED + 2_100));
+    run.run_id.push('2');
+    all.apply_update_at(&key, 0, Update::Run(run), RECEIVED + 2_200);
+    assert_eq!(received_at(&all), Some(RECEIVED + 2_200));
+
+    let cleared = notice(&sample("22-watch-retry-cleared"))
+        .unwrap()
+        .last_run
+        .unwrap();
+    all.apply_update_at(&key, 0, Update::Run(cleared), RECEIVED + 3_000);
+    assert_eq!(received_at(&all), None);
+}
+
+/// A run paused while its agent's runner restarts, and one that ended after
+/// the restart cut the same step three times, as Occipital serves them.
+#[test]
+fn restart_pause_and_restart_loop_say_what_the_run_is_doing() {
+    let read = |name: &str| {
+        std::fs::read(format!(
+            "{}/../../fixtures/phone-reader-restart-resume-v1/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    };
+    // A restart pause has no `nextMs`, so it counts nothing down; a restart
+    // loop has no provider code and reads as any interrupted reply.
+    for (details, watch, words, tone) in [
+        (
+            "01-details-paused",
+            "02-watch-paused",
+            "Waiting for the Fonso\u{2019}s runner to restart.",
+            Tone::Waiting,
+        ),
+        (
+            "03-details-restart-loop",
+            "04-watch-restart-loop",
+            "The reply was interrupted before it finished.",
+            Tone::Stopped,
+        ),
+    ] {
+        for run in [
+            crate::decode::<RawPageFacts>(&read(details))
+                .unwrap()
+                .last_run
+                .unwrap(),
+            notice(&read(watch)).unwrap().last_run.unwrap(),
+        ] {
+            assert!(run.retry_at(RECEIVED, RECEIVED).is_none(), "{details}");
+            let line = run.ending(RECEIVED, Zone::Utc).unwrap();
+            assert_eq!((line.words.as_str(), line.tone), (words, tone), "{watch}");
+        }
+    }
+}

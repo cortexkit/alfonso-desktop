@@ -1,0 +1,46 @@
+[package]
+name = "alfonso-approval-key"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+test-support = ["dep:rsa"]
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+p256 = { workspace = true, features = ["arithmetic", "ecdsa", "pem", "std"] }
+ring.workspace = true
+sha2.workspace = true
+rsa = { version = "0.9.10", default-features = false, features = ["std", "sha2"], optional = true }
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError"] }
+objc2-security = { version = "0.3", default-features = false, features = ["std", "SecAccessControl", "SecBase", "SecItem", "SecKey", "SecTask"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { workspace = true, features = ["windows-native"] }
+windows = { version = "0.62", features = [
+    "Security_Credentials", "Security_Cryptography_Core", "Storage_Streams", "UI",
+    "Win32_System_WinRT",
+] }
+windows-core = "0.62.2"
+windows-future = "0.3.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = "4.1.0"
+keyring = { workspace = true, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+zeroize.workspace = true
+
+[dev-dependencies]
+rsa = { version = "0.9.10", default-features = false, features = ["std", "sha2"] }
+serde_json.workspace = true

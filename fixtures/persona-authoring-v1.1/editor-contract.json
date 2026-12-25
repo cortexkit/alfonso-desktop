@@ -1,0 +1,2589 @@
+{
+  "samples": {
+    "create-identical-retry": {
+      "reply": {
+        "result": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "name": "local:persona-editor-contract",
+          "version": 1
+        }
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "capabilities": [
+            {
+              "capability": "editor.mandatory/v1",
+              "need": "mandatory"
+            },
+            {
+              "capability": "editor.direct/v1",
+              "delivery": "direct",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.pinned/v1",
+              "delivery": "pinned",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.search/v1",
+              "delivery": "search",
+              "need": "optional"
+            }
+          ],
+          "flows": [
+            {
+              "flow": "@example/flow-mandatory",
+              "need": "mandatory"
+            },
+            {
+              "flow": "@example/flow-recommended",
+              "need": "recommended"
+            },
+            {
+              "flow": "@example/flow-optional",
+              "need": "optional"
+            }
+          ],
+          "options": [],
+          "prompt": "Editor contract version one.\n",
+          "request_key": "editor-create",
+          "skills": [
+            {
+              "need": "mandatory",
+              "skill": "@example/skill-mandatory"
+            },
+            {
+              "delivery": "pinned",
+              "need": "recommended",
+              "skill": "@example/skill-pinned"
+            },
+            {
+              "delivery": "search",
+              "need": "optional",
+              "skill": "@example/skill-search"
+            }
+          ],
+          "slug": "editor-contract",
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "create-malformed-skill": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "body.skills[].delivery"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "capabilities": [
+            {
+              "capability": "editor.mandatory/v1",
+              "need": "mandatory"
+            },
+            {
+              "capability": "editor.direct/v1",
+              "delivery": "direct",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.pinned/v1",
+              "delivery": "pinned",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.search/v1",
+              "delivery": "search",
+              "need": "optional"
+            }
+          ],
+          "flows": [
+            {
+              "flow": "@example/flow-mandatory",
+              "need": "mandatory"
+            },
+            {
+              "flow": "@example/flow-recommended",
+              "need": "recommended"
+            },
+            {
+              "flow": "@example/flow-optional",
+              "need": "optional"
+            }
+          ],
+          "options": [],
+          "prompt": "Bad skill.\n",
+          "request_key": "editor-bad-skill",
+          "skills": [
+            {
+              "need": "mandatory",
+              "skill": "@example/skill-mandatory"
+            },
+            {
+              "delivery": "direct",
+              "need": "recommended",
+              "skill": "@example/skill-pinned"
+            },
+            {
+              "delivery": "search",
+              "need": "optional",
+              "skill": "@example/skill-search"
+            }
+          ],
+          "slug": "bad-skill",
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "create-ranged-pin-refused": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "requires"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "capabilities": [
+            {
+              "capability": "editor.mandatory/v1",
+              "need": "mandatory"
+            },
+            {
+              "capability": "editor.direct/v1",
+              "delivery": "direct",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.pinned/v1",
+              "delivery": "pinned",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.search/v1",
+              "delivery": "search",
+              "need": "optional"
+            }
+          ],
+          "flows": [
+            {
+              "flow": "@example/flow-mandatory",
+              "need": "mandatory"
+            },
+            {
+              "flow": "@example/flow-recommended",
+              "need": "recommended"
+            },
+            {
+              "flow": "@example/flow-optional",
+              "need": "optional"
+            }
+          ],
+          "options": [],
+          "prompt": "Ranged create.\n",
+          "request_key": "editor-create-ranged",
+          "requires": {
+            "packages": {
+              "@example/skill-pinned": "^1.2.0"
+            }
+          },
+          "skills": [
+            {
+              "need": "mandatory",
+              "skill": "@example/skill-mandatory"
+            },
+            {
+              "delivery": "pinned",
+              "need": "recommended",
+              "skill": "@example/skill-pinned"
+            },
+            {
+              "delivery": "search",
+              "need": "optional",
+              "skill": "@example/skill-search"
+            }
+          ],
+          "slug": "editor-contract",
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "create-read": {
+      "reply": {
+        "result": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "created_at_ms": 0,
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "edited_from": null,
+          "extends": null,
+          "forked_from": null,
+          "latest": true,
+          "lineage": "<lineage>",
+          "message_tool_snapshot": {},
+          "name": "local:persona-editor-contract",
+          "prompt": "Editor contract version one.\n",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage",
+          "updated_at_ms": 0,
+          "version": 1
+        }
+      },
+      "request": {
+        "method": "persona.read",
+        "params": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2"
+        }
+      }
+    },
+    "create-rich": {
+      "reply": {
+        "result": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "name": "local:persona-editor-contract",
+          "version": 1
+        }
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "capabilities": [
+            {
+              "capability": "editor.mandatory/v1",
+              "need": "mandatory"
+            },
+            {
+              "capability": "editor.direct/v1",
+              "delivery": "direct",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.pinned/v1",
+              "delivery": "pinned",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.search/v1",
+              "delivery": "search",
+              "need": "optional"
+            }
+          ],
+          "flows": [
+            {
+              "flow": "@example/flow-mandatory",
+              "need": "mandatory"
+            },
+            {
+              "flow": "@example/flow-recommended",
+              "need": "recommended"
+            },
+            {
+              "flow": "@example/flow-optional",
+              "need": "optional"
+            }
+          ],
+          "options": [],
+          "prompt": "Editor contract version one.\n",
+          "request_key": "editor-create",
+          "skills": [
+            {
+              "need": "mandatory",
+              "skill": "@example/skill-mandatory"
+            },
+            {
+              "delivery": "pinned",
+              "need": "recommended",
+              "skill": "@example/skill-pinned"
+            },
+            {
+              "delivery": "search",
+              "need": "optional",
+              "skill": "@example/skill-search"
+            }
+          ],
+          "slug": "editor-contract",
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "delete-identical-retry": {
+      "reply": {
+        "result": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2"
+        }
+      },
+      "request": {
+        "method": "persona.delete",
+        "params": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "request_key": "editor-delete"
+        }
+      }
+    },
+    "delete-old-version": {
+      "reply": {
+        "result": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2"
+        }
+      },
+      "request": {
+        "method": "persona.delete",
+        "params": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "request_key": "editor-delete"
+        }
+      }
+    },
+    "edit-exact-pins": {
+      "reply": {
+        "result": {
+          "digest": "29f932e860abf968fcb98d9f44d82ff13cee2ae3240c9eca49edf1303896ae56",
+          "name": "local:persona-editor-contract",
+          "version": 2
+        }
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "Editor contract version two.\n",
+          "request_key": "editor-edit",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "edit-identical-retry": {
+      "reply": {
+        "result": {
+          "digest": "29f932e860abf968fcb98d9f44d82ff13cee2ae3240c9eca49edf1303896ae56",
+          "name": "local:persona-editor-contract",
+          "version": 2
+        }
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "Editor contract version two.\n",
+          "request_key": "editor-edit",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "edit-integer-version-refused": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "version"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "Editor contract version two.\n",
+          "request_key": "editor-integer-version",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage",
+          "version": 1
+        }
+      }
+    },
+    "edit-malformed-capability": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "body.capabilities[].need"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "required"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "Editor contract version two.\n",
+          "request_key": "editor-bad-capability",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "edit-ranged-pin-refused": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "requires.packages"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "Editor contract version two.\n",
+          "request_key": "editor-edit-ranged",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "^1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "edit-stale-digest": {
+      "reply": {
+        "code": "persona_edit_stale",
+        "detail": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "latest_digest": "29f932e860abf968fcb98d9f44d82ff13cee2ae3240c9eca49edf1303896ae56",
+          "latest_version": 2
+        },
+        "message": "This version was already edited; edit `latest_version` instead."
+      },
+      "request": {
+        "method": "persona.save",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "This attempt uses the old digest.\n",
+          "request_key": "editor-stale",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "preview-create-ranged-pin-refused": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "requires"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.preview",
+        "params": {
+          "capabilities": [
+            {
+              "capability": "editor.mandatory/v1",
+              "need": "mandatory"
+            },
+            {
+              "capability": "editor.direct/v1",
+              "delivery": "direct",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.pinned/v1",
+              "delivery": "pinned",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.search/v1",
+              "delivery": "search",
+              "need": "optional"
+            }
+          ],
+          "context": {
+            "config": {
+              "athena": {
+                "enabled": false
+              },
+              "board": {
+                "enabled": true
+              },
+              "status_line": {
+                "gh": false
+              },
+              "substrates": {
+                "default": "broca",
+                "workloads": {}
+              },
+              "tools": {
+                "mode": "work"
+              }
+            },
+            "harness": {
+              "capabilities": {
+                "enqueue_native": true,
+                "steer_native": false
+              },
+              "id": "broca"
+            },
+            "mcp": {},
+            "model": {
+              "id": "gpt-5",
+              "provider": "openai",
+              "variant": "default"
+            },
+            "tools": {}
+          },
+          "flows": [
+            {
+              "flow": "@example/flow-mandatory",
+              "need": "mandatory"
+            },
+            {
+              "flow": "@example/flow-recommended",
+              "need": "recommended"
+            },
+            {
+              "flow": "@example/flow-optional",
+              "need": "optional"
+            }
+          ],
+          "options": [],
+          "prompt": "Ranged create.\n",
+          "requires": {
+            "packages": {
+              "@example/skill-pinned": "^1.2.0"
+            }
+          },
+          "skills": [
+            {
+              "need": "mandatory",
+              "skill": "@example/skill-mandatory"
+            },
+            {
+              "delivery": "pinned",
+              "need": "recommended",
+              "skill": "@example/skill-pinned"
+            },
+            {
+              "delivery": "search",
+              "need": "optional",
+              "skill": "@example/skill-search"
+            }
+          ],
+          "slug": "editor-contract",
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "preview-create-rich": {
+      "reply": {
+        "result": {
+          "context_keys": {
+            "capabilities": {},
+            "config": {
+              "athena": "map",
+              "board": "map",
+              "status_line": "map",
+              "substrates": "map",
+              "tools": "map"
+            },
+            "harness.capabilities": {
+              "enqueue_native": "boolean",
+              "steer_native": "boolean"
+            },
+            "mcp": {},
+            "modules": {},
+            "tools": {}
+          },
+          "context_source": {
+            "kind": "sample"
+          },
+          "errors": [],
+          "instructions": "Editor contract version one.",
+          "options": [],
+          "referenced": [],
+          "target": "head",
+          "unreferenced": [],
+          "vocabulary": {
+            "$ref": "#/vocabularies/head"
+          }
+        }
+      },
+      "request": {
+        "method": "persona.preview",
+        "params": {
+          "capabilities": [
+            {
+              "capability": "editor.mandatory/v1",
+              "need": "mandatory"
+            },
+            {
+              "capability": "editor.direct/v1",
+              "delivery": "direct",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.pinned/v1",
+              "delivery": "pinned",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.search/v1",
+              "delivery": "search",
+              "need": "optional"
+            }
+          ],
+          "context": {
+            "config": {
+              "athena": {
+                "enabled": false
+              },
+              "board": {
+                "enabled": true
+              },
+              "status_line": {
+                "gh": false
+              },
+              "substrates": {
+                "default": "broca",
+                "workloads": {}
+              },
+              "tools": {
+                "mode": "work"
+              }
+            },
+            "harness": {
+              "capabilities": {
+                "enqueue_native": true,
+                "steer_native": false
+              },
+              "id": "broca"
+            },
+            "mcp": {},
+            "model": {
+              "id": "gpt-5",
+              "provider": "openai",
+              "variant": "default"
+            },
+            "tools": {}
+          },
+          "flows": [
+            {
+              "flow": "@example/flow-mandatory",
+              "need": "mandatory"
+            },
+            {
+              "flow": "@example/flow-recommended",
+              "need": "recommended"
+            },
+            {
+              "flow": "@example/flow-optional",
+              "need": "optional"
+            }
+          ],
+          "options": [],
+          "prompt": "Editor contract version one.\n",
+          "skills": [
+            {
+              "need": "mandatory",
+              "skill": "@example/skill-mandatory"
+            },
+            {
+              "delivery": "pinned",
+              "need": "recommended",
+              "skill": "@example/skill-pinned"
+            },
+            {
+              "delivery": "search",
+              "need": "optional",
+              "skill": "@example/skill-search"
+            }
+          ],
+          "slug": "editor-contract",
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "preview-edit-exact-pins": {
+      "reply": {
+        "result": {
+          "context_keys": {
+            "capabilities": {},
+            "config": {
+              "athena": "map",
+              "board": "map",
+              "status_line": "map",
+              "substrates": "map",
+              "tools": "map"
+            },
+            "harness.capabilities": {
+              "enqueue_native": "boolean",
+              "steer_native": "boolean"
+            },
+            "mcp": {},
+            "modules": {},
+            "tools": {}
+          },
+          "context_source": {
+            "kind": "sample"
+          },
+          "errors": [],
+          "instructions": "Editor contract version two.",
+          "options": [],
+          "referenced": [],
+          "target": "head",
+          "unreferenced": [],
+          "vocabulary": {
+            "$ref": "#/vocabularies/head"
+          }
+        }
+      },
+      "request": {
+        "method": "persona.preview",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "context": {
+            "config": {
+              "athena": {
+                "enabled": false
+              },
+              "board": {
+                "enabled": true
+              },
+              "status_line": {
+                "gh": false
+              },
+              "substrates": {
+                "default": "broca",
+                "workloads": {}
+              },
+              "tools": {
+                "mode": "work"
+              }
+            },
+            "harness": {
+              "capabilities": {
+                "enqueue_native": true,
+                "steer_native": false
+              },
+              "id": "broca"
+            },
+            "mcp": {},
+            "model": {
+              "id": "gpt-5",
+              "provider": "openai",
+              "variant": "default"
+            },
+            "tools": {}
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "Editor contract version two.\n",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "preview-edit-ranged-pin-refused": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "requires.packages"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.preview",
+        "params": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "context": {
+            "config": {
+              "athena": {
+                "enabled": false
+              },
+              "board": {
+                "enabled": true
+              },
+              "status_line": {
+                "gh": false
+              },
+              "substrates": {
+                "default": "broca",
+                "workloads": {}
+              },
+              "tools": {
+                "mode": "work"
+              }
+            },
+            "harness": {
+              "capabilities": {
+                "enqueue_native": true,
+                "steer_native": false
+              },
+              "id": "broca"
+            },
+            "mcp": {},
+            "model": {
+              "id": "gpt-5",
+              "provider": "openai",
+              "variant": "default"
+            },
+            "tools": {}
+          },
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2",
+          "prompt": "Editor contract version two.\n",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "^1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "preview-malformed-flow": {
+      "reply": {
+        "code": "invalid_params",
+        "detail": {
+          "field": "body.flows[].need"
+        },
+        "message": "A persona field is invalid; `field` names it."
+      },
+      "request": {
+        "method": "persona.preview",
+        "params": {
+          "capabilities": [
+            {
+              "capability": "editor.mandatory/v1",
+              "need": "mandatory"
+            },
+            {
+              "capability": "editor.direct/v1",
+              "delivery": "direct",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.pinned/v1",
+              "delivery": "pinned",
+              "need": "recommended"
+            },
+            {
+              "capability": "editor.search/v1",
+              "delivery": "search",
+              "need": "optional"
+            }
+          ],
+          "context": {
+            "config": {
+              "athena": {
+                "enabled": false
+              },
+              "board": {
+                "enabled": true
+              },
+              "status_line": {
+                "gh": false
+              },
+              "substrates": {
+                "default": "broca",
+                "workloads": {}
+              },
+              "tools": {
+                "mode": "work"
+              }
+            },
+            "harness": {
+              "capabilities": {
+                "enqueue_native": true,
+                "steer_native": false
+              },
+              "id": "broca"
+            },
+            "mcp": {},
+            "model": {
+              "id": "gpt-5",
+              "provider": "openai",
+              "variant": "default"
+            },
+            "tools": {}
+          },
+          "flows": [
+            {
+              "flow": "@example/flow-mandatory",
+              "need": "required"
+            },
+            {
+              "flow": "@example/flow-recommended",
+              "need": "recommended"
+            },
+            {
+              "flow": "@example/flow-optional",
+              "need": "optional"
+            }
+          ],
+          "options": [],
+          "prompt": "Bad flow.\n",
+          "skills": [
+            {
+              "need": "mandatory",
+              "skill": "@example/skill-mandatory"
+            },
+            {
+              "delivery": "pinned",
+              "need": "recommended",
+              "skill": "@example/skill-pinned"
+            },
+            {
+              "delivery": "search",
+              "need": "optional",
+              "skill": "@example/skill-search"
+            }
+          ],
+          "slug": "editor-contract",
+          "summary": "Triage requests.",
+          "title": "Triage"
+        }
+      }
+    },
+    "read-deleted-version": {
+      "reply": {
+        "code": "private_persona_missing",
+        "detail": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2"
+        },
+        "message": "That version of the private persona isn't on this computer."
+      },
+      "request": {
+        "method": "persona.read",
+        "params": {
+          "digest": "1a4e7faaa180b22cff4c81ff434b3276d3dd74d8a75d48ac7a9346086f14c9a2"
+        }
+      }
+    },
+    "read-surviving-lineage": {
+      "reply": {
+        "result": {
+          "body": {
+            "capabilities": [
+              {
+                "capability": "editor.mandatory/v1",
+                "need": "mandatory"
+              },
+              {
+                "capability": "editor.direct/v1",
+                "delivery": "direct",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.pinned/v1",
+                "delivery": "pinned",
+                "need": "recommended"
+              },
+              {
+                "capability": "editor.search/v1",
+                "delivery": "search",
+                "need": "optional"
+              }
+            ],
+            "flows": [
+              {
+                "flow": "@example/flow-mandatory",
+                "need": "mandatory"
+              },
+              {
+                "flow": "@example/flow-recommended",
+                "need": "recommended"
+              },
+              {
+                "flow": "@example/flow-optional",
+                "need": "optional"
+              }
+            ],
+            "options": [],
+            "prompt": "prompt.md",
+            "skills": [
+              {
+                "need": "mandatory",
+                "skill": "@example/skill-mandatory"
+              },
+              {
+                "delivery": "pinned",
+                "need": "recommended",
+                "skill": "@example/skill-pinned"
+              },
+              {
+                "delivery": "search",
+                "need": "optional",
+                "skill": "@example/skill-search"
+              }
+            ]
+          },
+          "created_at_ms": 0,
+          "digest": "29f932e860abf968fcb98d9f44d82ff13cee2ae3240c9eca49edf1303896ae56",
+          "edited_from": null,
+          "extends": null,
+          "forked_from": null,
+          "latest": true,
+          "lineage": "<lineage>",
+          "message_tool_snapshot": {},
+          "name": "local:persona-editor-contract",
+          "prompt": "Editor contract version two.\n",
+          "requires": {
+            "packages": {
+              "@example/flow-mandatory": "2.0.0",
+              "@example/flow-optional": "2.0.0",
+              "@example/flow-recommended": "2.0.0",
+              "@example/skill-mandatory": "1.2.0",
+              "@example/skill-pinned": "1.2.0",
+              "@example/skill-search": "1.2.0"
+            }
+          },
+          "summary": "Triage requests.",
+          "title": "Triage",
+          "updated_at_ms": 0,
+          "version": 2
+        }
+      },
+      "request": {
+        "method": "persona.read",
+        "params": {
+          "digest": "29f932e860abf968fcb98d9f44d82ff13cee2ae3240c9eca49edf1303896ae56"
+        }
+      }
+    }
+  },
+  "schema": "persona-authoring-v1",
+  "vocabularies": {
+    "head": {
+      "entries": [
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "range",
+          "type": "function"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "dict",
+          "type": "function"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "threads",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "project",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "project.root",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "options",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "options.<option_id>",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "agent",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "agent.name",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "agent.agent_id",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "agent.project",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "agent.workspace",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "agent.role",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "agent.purpose",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "agent.supervisor_name",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "agent.workspace_name",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "agent.reports",
+          "type": "list"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "agent.reports_to",
+          "type": "list"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "user",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.name",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.address_as",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.pronouns",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.computer_savviness",
+          "type": "number"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.verbosity",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.time_zone",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "user.effective_expertise",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.effective_expertise.text",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "user.effective_expertise.from",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.effective_expertise.from.kind",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "user.effective_expertise.from.id",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "model",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "model.provider",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "model.id",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "model.family",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "model.variant",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "harness",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "harness.id",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "harness.capabilities",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "harness.capabilities.<key>",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "tools",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "mcp",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "modules",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "tools.<key>",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "mcp.<key>",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "modules.<key>",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "capabilities",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": true,
+          "pattern": "capabilities.**",
+          "type": "any"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "demand",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "demand.iq",
+          "type": "number"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "demand.eq",
+          "type": "number"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.tools",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.tools.mode",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.board",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.board.enabled",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.athena",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.athena.enabled",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.status_line",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.status_line.gh",
+          "type": "boolean"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.substrates",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.substrates.default",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.substrates.workloads",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": true,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "config.substrates.workloads.<key>",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "env",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "env.os",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "env.timezone",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "catalog_worker",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "env.locale",
+          "type": "string"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "limits",
+          "type": "map"
+        },
+        {
+          "can_be_undefined": false,
+          "kinds": [
+            "head",
+            "workspace_head",
+            "hire",
+            "worker_v2",
+            "quick_session"
+          ],
+          "nullable": false,
+          "pattern": "limits.sidekick_readers",
+          "type": "number"
+        }
+      ],
+      "key_rules": {
+        "bracket_syntax": "Use dots for plain names and brackets for other keys, for example `mcp[\"linear-team\"]`.",
+        "option_id": "is_option_id",
+        "persona_id": "is_valid_persona_id"
+      },
+      "undefined_rule": "`is defined` checks one level below a value that exists. A missing key under `tools`, `mcp` or `modules` reads as false."
+    }
+  }
+}

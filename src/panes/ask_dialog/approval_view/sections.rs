@@ -1,0 +1,1409 @@
+use std::fmt::Write;
+
+use alfonso_core::panes::approval_key::first_allow::TWICE;
+use alfonso_core::panes::ask_dialog::approval::{
+    ComparisonTone,
+    grants::ALSO_WORKERS,
+    sheet::{self, ChoiceState, Effect, Section},
+};
+use alfonso_core::panes::computer_check;
+use alfonso_core::vault_view::{AgentLine, ItemView};
+use alfonso_core::wire::consent::{DryRun, Source};
+use rune::{Cursor, El, Span, TextStyle, col, row, text, text_input};
+use rune_kit::syntax::{self, Highlighter};
+
+use super::*;
+use crate::state::{InWindow, Which};
+use crate::ui::scale::{self, BODY, CLEAR, RADIUS_CONTROL, S2, S4, S6, S8, S10, S12};
+
+// A stationary loading ring leaves the window at rest while the reply is out.
+pub(in crate::panes) static SENDING_RING: rune::Icon = rune::Icon {
+    name: "approval-sending-ring",
+    view: 16.,
+    body: r#"<circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-opacity=".22" stroke-width="1.5" fill="none"/><path d="M8 1.75a6.25 6.25 0 0 1 5.41 9.38" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// The Connect rows' place in the card's Tab order: after a typed secret's
+/// field and before the durations, as they stand on the card.
+pub(super) const CONNECT_TAB: i32 = 5;
+/// The rows of a settings plan, before the card's details.
+const SETTINGS_TAB: i32 = DETAILS_TAB - 1;
+
+// Selecting a duration changes the label's weight, not its size.
+const CONTROL_LABEL_SIZE: f32 = 12.;
+
+/// What a card will send, as the card shows it.
+pub(in crate::panes) const PREVIEW_TEXT: &str = "approval-preview-text";
+/// The control that shows all of what a card will send, or only its first
+/// part again.
+pub(in crate::panes) const PREVIEW_MORE: &str = "approval-preview-show-all";
+/// An automation install's key uses, under their caption.
+pub(in crate::panes) const KEY_ACCESS: &str = "approval-key-access";
+/// The box that has lasting access cover the Fonso's workers, too.
+pub(in crate::panes) const ALSO_WORKERS_BOX: &str = "vault-also-workers";
+
+pub(super) fn draw(s: &InWindow, opened: &Opened, index: usize, section: Section<'_>) -> El {
+    let window = s.id();
+    let p = &s.palette;
+    match section {
+        Section::Comparison {
+            caption: title,
+            rows,
+            note,
+            otherwise,
+        } => block(
+            s,
+            title,
+            card(
+                col()
+                    .gap(S8)
+                    .children(rows.into_iter().enumerate().map(|(i, line)| {
+                        let mut text = String::new();
+                        let mut spans = Vec::new();
+                        let mut strikes = Vec::new();
+                        for (part, tone) in line.parts {
+                            let start = text.len();
+                            text.push_str(&part);
+                            let end = text.len();
+                            let span = Span::new(start, end);
+                            spans.push(match tone {
+                                ComparisonTone::Label => span.weight(SEMIBOLD),
+                                ComparisonTone::Plain => continue,
+                                ComparisonTone::Quiet => span.color(p.ink_3),
+                                ComparisonTone::Replaced => {
+                                    strikes.push((start, end, Some(p.ink_3)));
+                                    span.color(p.ink_3)
+                                }
+                            });
+                        }
+                        words(s, &text, BODY, p.ink)
+                            .spans(spans)
+                            .strikes(strikes)
+                            .key(format!("ask-compared-{i}"))
+                            .role("label")
+                            .label(line.spoken)
+                    }))
+                    .children(note.map(|note| words(s, note, BODY, p.ink)))
+                    .child(words(s, &otherwise, SMALL, p.ink_3)),
+                p,
+            ),
+        ),
+        Section::Capabilities(title, rows) => {
+            block(s, title, card(facts(s, "approval-capability", rows), p))
+        }
+        Section::Text {
+            caption: title,
+            text,
+            fold,
+        } => {
+            let key = format!("ask-author-{index}");
+            let prose = || words(s, text, BODY, p.ink);
+            let foldable = fold.is_some();
+            let fold = fold.filter(|_| {
+                opened.explanation_height.is_none_or(|height| {
+                    height > sheet::EXPLANATION_PREVIEW_LINES as f32 * BODY_LINE
+                })
+            });
+            let paragraph = if foldable {
+                let id = opened.id.clone();
+                crate::ui::measured_paragraph(
+                    key,
+                    prose,
+                    fold.as_ref().and_then(|fold| fold.limit),
+                    move |s, [_, _, _, height], tx| report_explanation_height(s, &id, height, tx),
+                )
+            } else {
+                prose().key(key)
+            };
+            block(
+                s,
+                title,
+                card(
+                    col().gap(S6).child(paragraph).children(fold.map(|fold| {
+                        row()
+                            .key("approval-show-all")
+                            .self_start()
+                            .role("button")
+                            .label_static(fold.label)
+                            .focusable(true)
+                            .tab_index(DETAILS_TAB + 3)
+                            .cursor(Cursor::Pointer)
+                            .child(label(fold.label, CONTROL_LABEL_SIZE, MEDIUM, p.ink))
+                            .on_press(move |s: &mut App| {
+                                on_press(s, window, |opened| {
+                                    opened.approval_folds.explanation =
+                                        !opened.approval_folds.explanation;
+                                })
+                            })
+                    })),
+                    p,
+                ),
+            )
+        }
+        Section::Unreadable(problem) => {
+            card(words(s, problem, BODY, p.danger), p).key("approval-unreadable")
+        }
+        Section::Preview {
+            caption: title,
+            text,
+            fold,
+        } => {
+            let open = opened.approval_folds.preview;
+            block(
+                s,
+                title,
+                card(
+                    col()
+                        .gap(S6)
+                        .child(words(s, &text, BODY, p.ink).key(PREVIEW_TEXT))
+                        .children(fold.map(|fold| {
+                            row()
+                                .key(PREVIEW_MORE)
+                                .self_start()
+                                .role("button")
+                                .label_static(fold)
+                                .expanded(open)
+                                .focusable(true)
+                                .tab_index(DETAILS_TAB + 4)
+                                .cursor(Cursor::Pointer)
+                                .child(rune::text(fold).font(scale::LABEL).color(p.ink).nowrap())
+                                .on_press(move |s: &mut App| {
+                                    on_press(s, window, |opened| {
+                                        opened.approval_folds.preview =
+                                            !opened.approval_folds.preview;
+                                    })
+                                })
+                        })),
+                    p,
+                ),
+            )
+        }
+        Section::Request {
+            caption: title,
+            index,
+            item,
+            expired,
+            switch,
+        } => {
+            let request = card(
+                row()
+                    .items_start()
+                    .gap(S12)
+                    .min_w(0.)
+                    .child(
+                        vault_item(s, opened, index, item, title.is_none())
+                            .min_w(0.)
+                            .grow(1.)
+                            .shrink()
+                            .children(expired.then(|| words(s, "Expired.", SMALL, p.ink_2))),
+                    )
+                    .children(switch.map(|on| include_switch(s, index, on, expired))),
+                p,
+            )
+            .key(format!("vault-item-{index}"));
+            let request = if expired {
+                request.opacity(0.5)
+            } else {
+                request
+            };
+            if let Some(title) = title {
+                block(s, &title, request)
+            } else {
+                request
+            }
+        }
+        Section::KeyAccess { caption, uses } => block(
+            s,
+            caption,
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(S8)
+                .children(uses.into_iter().map(|one| {
+                    draw(
+                        s,
+                        opened,
+                        one.index,
+                        Section::Request {
+                            caption: None,
+                            index: one.index,
+                            item: one.item,
+                            expired: one.expired,
+                            switch: None,
+                        },
+                    )
+                })),
+        )
+        .key(KEY_ACCESS),
+        // Keyed by this opening and the card's revision, so a press held
+        // on a row's control ends when either changes, even if the same
+        // need is shown again.
+        Section::Connect(needs) => col()
+            .key(format!(
+                "approval-connect-{}-{}",
+                opened.serial,
+                opened.approval_revision.get()
+            ))
+            .w_full()
+            .min_w(0.)
+            .child(crate::panes::sign_ins::connect_noted_section(
+                s,
+                &needs,
+                CONNECT_TAB,
+                crate::panes::sign_ins::ConnectLook::Card,
+                opened
+                    .approval_card
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(alfonso_core::connect::card_note),
+            )),
+        Section::DryRun {
+            caption,
+            content,
+            fold,
+        } => {
+            let id = opened.id.clone();
+            // Offer Show all until the first measurement says the dry
+            // run fits, as the explanation does.
+            let fold = opened
+                .dry_run_height
+                .is_none_or(|height| height > sheet::EXPLANATION_PREVIEW_LINES as f32 * BODY_LINE)
+                .then_some(fold);
+            let paragraph = crate::ui::measured_paragraph(
+                DRY_RUN_TEXT.into(),
+                || dry_run_text(s, content),
+                fold.as_ref().and_then(|fold| fold.limit),
+                move |s, [_, _, _, height], tx| report_dry_run_height(s, &id, height, tx),
+            );
+            block(
+                s,
+                caption,
+                card(
+                    col().gap(S6).child(paragraph).children(fold.map(|fold| {
+                        row()
+                            .key(DRY_RUN_MORE)
+                            .self_start()
+                            .role("button")
+                            .label_static(fold.label)
+                            .expanded(fold.limit.is_none())
+                            .focusable(true)
+                            .tab_index(DETAILS_TAB + 5)
+                            .cursor(Cursor::Pointer)
+                            .child(label(fold.label, CONTROL_LABEL_SIZE, MEDIUM, p.ink))
+                            .on_press(move |s: &mut App| {
+                                on_press(s, window, |opened| {
+                                    opened.approval_folds.dry_run_all =
+                                        !opened.approval_folds.dry_run_all;
+                                })
+                            })
+                    })),
+                    p,
+                ),
+            )
+        }
+        Section::Settings(fields, said, plan) => {
+            use crate::source::approval_key::settings::{project_name, workspace_name};
+            let project = |id: &str| project_name(&s.data, id);
+            let behind = crate::panes::settings::file_change::Behind {
+                open: &opened.approval_folds.exact_settings,
+                tab: SETTINGS_TAB,
+                toggle: toggle_exact,
+            };
+            let more = plan.map(|plan| {
+                alfonso_core::panes::settings::plan_parts::told(
+                    plan.parts(),
+                    computer_name(s, &opened.id).as_deref(),
+                    &s.data.settings,
+                    &s.data.module_names,
+                    &project,
+                    &|id| workspace_name(&s.data, id),
+                )
+            });
+            col()
+                .key("approval-settings-plan")
+                .w_full()
+                .min_w(0.)
+                .gap(INSET)
+                .children(
+                    more.iter()
+                        .flat_map(|more| crate::panes::settings::plan_parts::cards(s, more)),
+                )
+                .children(
+                    alfonso_core::panes::settings::file_change::plan_groups(
+                        fields,
+                        said,
+                        plan,
+                        &s.data.settings,
+                        &s.data.module_names,
+                        &project,
+                    )
+                    .iter()
+                    .map(|group| {
+                        crate::panes::settings::file_change::worded_card(s, group, behind)
+                    }),
+                )
+        }
+        Section::Picks(shown) => super::picks::draw(s, opened, shown),
+        Section::Binding(binding) => col()
+            .gap(INSET)
+            .child(card(
+                col()
+                    .gap(S4)
+                    .child(vault_agent(s, &binding.agent))
+                    .child(words(s, &binding.repo, BODY, p.ink).key("vault-binding-repo"))
+                    .child(words(s, &approval::bot_line(&binding.bot), SMALL, p.ink_3)),
+                p,
+            ))
+            .child(block(
+                s,
+                approval::BOT_PERMISSIONS,
+                card(
+                    col().gap(S2).children(
+                        binding
+                            .permissions
+                            .iter()
+                            .map(|permission| words(s, permission, SMALL, p.ink)),
+                    ),
+                    p,
+                ),
+            )),
+    }
+}
+
+/// Shows or hides what the settings file holds for the change at `at` of the
+/// plan on the open card.
+fn toggle_exact(s: &mut App, at: usize, tx: &mut Tx) {
+    with_opened(s, tx.window_key(), |opened| {
+        let open = &mut opened.approval_folds.exact_settings;
+        if !open.remove(&at) {
+            open.insert(at);
+        }
+    });
+}
+
+fn report_explanation_height(s: &mut App, id: &str, height: f32, tx: &mut Tx) {
+    if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Ask(opened)) if opened.id == id && opened.explanation_height != Some(height))
+    {
+        with_opened(s, tx.window_key(), |opened| {
+            opened.explanation_height = Some(height)
+        });
+    } else {
+        tx.live_only();
+    }
+}
+
+/// Records the natural height of the dry run on card `id`, which says
+/// whether it is long enough to fold, once it changes.
+fn report_dry_run_height(s: &mut App, id: &str, height: f32, tx: &mut Tx) {
+    if matches!(&*s.windows.get(tx.window_key()).dialog, Some(Dialog::Ask(opened)) if opened.id == id && opened.dry_run_height != Some(height))
+    {
+        with_opened(s, tx.window_key(), |opened| {
+            opened.dry_run_height = Some(height)
+        });
+    } else {
+        tx.live_only();
+    }
+}
+
+fn with_opened(s: &mut App, which: impl Which, f: impl FnOnce(&mut Opened)) {
+    if let Some(Dialog::Ask(opened)) = &mut *s.windows.get_mut(which).dialog {
+        f(opened);
+    }
+}
+
+/// [`with_opened`], for a press of the person's.
+fn on_press(s: &mut App, which: impl Which, f: impl FnOnce(&mut Opened)) {
+    replaced::pressed(s, which);
+    with_opened(s, which, f);
+}
+
+pub(super) fn block(s: &App, title: &str, body: El) -> El {
+    // The caption keeps clear of the card's edge under it.
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(CLEAR)
+        .child(caption(s, title))
+        .child(body)
+}
+
+fn facts(s: &App, key: &str, rows: &[(String, String)]) -> El {
+    let p = &s.palette;
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S8)
+        .children(rows.iter().enumerate().map(|(i, (name, value))| {
+            let style = if name == "Code hash" {
+                scale::CODE_SMALL
+            } else {
+                BODY
+            };
+            row()
+                .key(format!("{key}-{i}"))
+                .w_full()
+                .min_w(0.)
+                .items_start()
+                .gap(S12)
+                .child(words(s, name, SMALL, p.ink_3).w(92.))
+                .child(
+                    col()
+                        .min_w(0.)
+                        .grow(1.)
+                        .shrink()
+                        .child(words(s, value, style, p.ink)),
+                )
+        }))
+}
+
+pub(super) fn details(s: &InWindow, details: sheet::Details<'_>) -> El {
+    let window = s.id();
+    let p = &s.palette;
+    if details.in_sight {
+        return panel(p).child(col().key("approval-facts").px(INSET).py(S12).child(facts(
+            s,
+            "ask-fact",
+            details.facts,
+        )));
+    }
+    let open = details.open;
+    let mut box_ = panel(p).child(disclosure(
+        s,
+        "approval-details",
+        sheet::DETAILS,
+        open,
+        true,
+        DETAILS_TAB,
+        move |s| {
+            on_press(s, window, |opened| {
+                opened.approval_folds.details = Some(!open)
+            })
+        },
+    ));
+    if !open {
+        return box_;
+    }
+    let about = about(s, details.target, details.module.as_deref(), None);
+    if !details.facts.is_empty() || about.is_some() {
+        box_ = box_.child(divide(
+            col()
+                .px(INSET)
+                .py(S12)
+                .gap(S8)
+                .children((!details.facts.is_empty()).then(|| facts(s, "ask-fact", details.facts)))
+                .children(about),
+            p,
+        ));
+    }
+    if let Some(preview) = details.preview {
+        box_ = box_.child(divide(
+            col()
+                .key("approval-details-preview")
+                .w_full()
+                .min_w(0.)
+                .px(INSET)
+                .py(S12)
+                .gap(S4)
+                .child(words(s, &preview.label, SMALL, p.ink_3))
+                .child(words(s, &preview.text, BODY, p.ink).key(PREVIEW_TEXT)),
+            p,
+        ));
+    }
+    if let Some(run) = details.dry_run {
+        box_ = box_.child(divide(
+            disclosure(
+                s,
+                "approval-dry-run",
+                &run.label,
+                run.open,
+                false,
+                DETAILS_TAB + 1,
+                move |s| {
+                    on_press(s, window, |opened| {
+                        opened.approval_folds.dry_run = !opened.approval_folds.dry_run
+                    })
+                },
+            ),
+            p,
+        ));
+        if run.open {
+            box_ = box_.child(dry_run(s, run.content).px(INSET).pb(S12));
+        }
+    }
+    if let Some(source) = details.source {
+        box_ = box_.child(divide(
+            disclosure(
+                s,
+                "approval-source",
+                &source.label,
+                source.open,
+                false,
+                DETAILS_TAB + 2,
+                move |s| {
+                    on_press(s, window, |opened| {
+                        opened.approval_folds.source = !opened.approval_folds.source
+                    })
+                },
+            ),
+            p,
+        ));
+        if source.open {
+            box_ = box_.child(code(s, source.content));
+        }
+    }
+    box_
+}
+
+pub(in crate::panes) fn divide(el: El, p: &Palette) -> El {
+    el.border_sides([1., 0., 0., 0.], p.rule).border_layout()
+}
+
+/// What a dry run found: its summary, what the action would do, and each
+/// problem in the warning colour. The same lines stand inside the folded
+/// Dry run of a flow or package card's Details.
+fn dry_run(s: &App, run: &DryRun) -> El {
+    let p = &s.palette;
+    match run {
+        DryRun::Text(text) => col().child(words(s, text, BODY, p.ink)),
+        DryRun::Structured {
+            summary,
+            would,
+            problems,
+        } => col()
+            .gap(S8)
+            .child(words(s, summary, BODY, p.ink))
+            .children(would.iter().map(|line| words(s, line, BODY, p.ink)))
+            .children(problems.iter().map(|line| words(s, line, BODY, p.warn))),
+    }
+    .key("approval-dry-run-text")
+}
+
+/// An ordinary card's dry run.
+pub(in crate::panes) const DRY_RUN_TEXT: &str = "approval-dry-run-lines";
+/// The control that shows all of an ordinary card's dry run, or only its
+/// first lines again.
+pub(in crate::panes) const DRY_RUN_MORE: &str = "approval-dry-run-show-all";
+
+/// An ordinary card's dry run as one text, a line each for its summary, what
+/// the action would do and each problem, in the warning colour, so it folds
+/// after its first lines as the author's explanation does.
+fn dry_run_text(s: &App, run: &DryRun) -> El {
+    let p = &s.palette;
+    match run {
+        DryRun::Text(text) => words(s, text, BODY, p.ink),
+        DryRun::Structured {
+            summary,
+            would,
+            problems,
+        } => {
+            let mut text = summary.clone();
+            for line in would {
+                text.push('\n');
+                text.push_str(line);
+            }
+            let mut spans = Vec::new();
+            for line in problems {
+                text.push('\n');
+                let start = text.len();
+                text.push_str(line);
+                spans.push(Span::new(start, text.len()).color(p.warn));
+            }
+            words(s, &text, BODY, p.ink).spans(spans)
+        }
+    }
+}
+
+pub(in crate::panes) fn disclosure(
+    s: &App,
+    key: &'static str,
+    title: &str,
+    open: bool,
+    main: bool,
+    tab: i32,
+    toggle: impl Fn(&mut App) + Clone + 'static,
+) -> El {
+    disclosure_at(s, key, title, open, main, tab, INSET, toggle)
+}
+
+/// [`disclosure`] whose activation also gets the press's `Tx`, for a caller
+/// that tells a pointer's press from the keyboard's or a screen reader's.
+/// It is activated exactly as [`disclosure`] is.
+pub(in crate::panes) fn disclosure_pressed(
+    s: &App,
+    key: &'static str,
+    title: &str,
+    open: bool,
+    main: bool,
+    tab: i32,
+    toggle: impl Fn(&mut App, &mut rune::Tx) + Clone + 'static,
+) -> El {
+    crate::ui::pressable(
+        disclosure_control(s, key, title, open, main, tab, INSET),
+        toggle,
+    )
+}
+
+/// [`disclosure`] with its words `inset` from the card's edges, for a
+/// card whose other words keep another inset than an approval card's. Its
+/// title carries the review's content test id, for a test that measures
+/// where each card's words start.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the disclosure's own inputs and its inset, named once"
+)]
+pub(in crate::panes) fn disclosure_at(
+    s: &App,
+    key: &'static str,
+    title: &str,
+    open: bool,
+    main: bool,
+    tab: i32,
+    inset: f32,
+    toggle: impl Fn(&mut App) + Clone + 'static,
+) -> El {
+    let control = disclosure_control(s, key, title, open, main, tab, inset);
+    crate::ui::pressable(control, move |s, _| toggle(s))
+}
+
+/// The row a disclosure is drawn as, before it takes a press.
+fn disclosure_control(
+    s: &App,
+    key: &'static str,
+    title: &str,
+    open: bool,
+    main: bool,
+    tab: i32,
+    inset: f32,
+) -> El {
+    let p = &s.palette;
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.)
+        .center_y()
+        .gap(S8)
+        .px(inset)
+        .min_h(if main { 40. } else { 36. })
+        .role("button")
+        .label(format!("{title}, {}", if open { "open" } else { "folded" }))
+        .focusable(true)
+        .tab_index(tab)
+        .expanded(open)
+        .cursor(Cursor::Pointer)
+        .child(
+            label(
+                title.to_owned(),
+                13.,
+                if main { SEMIBOLD } else { REGULAR },
+                p.ink,
+            )
+            .min_w(0.)
+            .grow(1.)
+            .shrink()
+            .truncate()
+            .test_id(super::CONTENT_TEST),
+        )
+        .child(icon(
+            if open {
+                &icons::CHEVRON_DOWN
+            } else {
+                &icons::CHEVRON_RIGHT
+            },
+            if main { 16. } else { 14. },
+            p.ink_3,
+        ))
+}
+
+pub(in crate::panes) fn code(s: &App, source: &Source) -> El {
+    let p = &s.palette;
+    let spans = source
+        .language
+        .as_deref()
+        .filter(|language| syntax::known(language))
+        .map_or_else(Vec::new, |language| {
+            crate::palette::syntax_theme(&s.kit).spans(
+                &Highlighter::builtin().highlight(Some(language), &source.text),
+                0,
+            )
+        });
+    col()
+        .key("approval-source-scroll")
+        .w_full()
+        .min_w(0.)
+        .scroll_x()
+        .px(INSET)
+        .pb(S12)
+        .child(
+            text(source.text.clone())
+                .key("approval-source-text")
+                .font(scale::CODE)
+                .color(p.ink)
+                .spans(spans)
+                .selectable(true)
+                .selection_color(s.kit.selection()),
+        )
+}
+
+fn include_switch(s: &InWindow, index: usize, on: bool, expired: bool) -> El {
+    let window = s.id();
+    let p = &s.palette;
+    let track = row()
+        .size(34., 20.)
+        .radius(10.)
+        .fill(if on { p.picked_mark } else { p.rule_2 })
+        .px(S2)
+        .center_y()
+        .child(row().size(16., 16.).radius(8.).fill(p.sheet));
+    row()
+        .key(format!("vault-include-{index}"))
+        .center_y()
+        .role("switch")
+        .checked(on)
+        .label(format!(
+            "{} {}{}",
+            approval::INCLUDE_REQUEST,
+            index + 1,
+            if expired { ", expired" } else { "" }
+        ))
+        .focusable(!expired)
+        .tab_index(SWITCH_TAB + i32::try_from(index).unwrap_or(0))
+        .disabled(expired)
+        .child(if on { track.justify_end() } else { track })
+        .on_press(move |s: &mut App| send::vault_switch(s, window, Some(index)))
+}
+
+fn vault_agent(s: &App, agent: &AgentLine) -> El {
+    let p = &s.palette;
+    let who = agent.note.as_ref().map_or_else(
+        || agent.text.clone(),
+        |note| format!("{} · {note}", agent.text),
+    );
+    row()
+        .min_w(0.)
+        .center_y()
+        .gap(S6)
+        .children(
+            agent
+                .agent
+                .as_deref()
+                .and_then(|id| s.model.agent(id))
+                .map(|agent| avatar(s, agent, 20.)),
+        )
+        .child(words(s, &who, SMALL, p.ink_3))
+}
+
+/// One request of a card. The only request of a card is drawn above its
+/// question (`alone`), so its block holds just the facts.
+fn vault_item(s: &App, opened: &Opened, index: usize, item: &ItemView, alone: bool) -> El {
+    let p = &s.palette;
+    if let Some(path) = super::secret::path(s, index, item) {
+        return col()
+            .w_full()
+            .min_w(0.)
+            .gap(S10)
+            .children((!alone).then_some(path))
+            .child(super::secret::facts(s, opened, item));
+    }
+    col()
+        .w_full()
+        .min_w(0.)
+        .gap(S4)
+        .children(item.agent.as_ref().map(|agent| vault_agent(s, agent)))
+        .children(
+            item.asked_from
+                .as_deref()
+                .map(|line| words(s, line, SMALL, p.ink_3)),
+        )
+        .children(item.secret.as_ref().map(|(name, kind)| {
+            // A long name takes a line of its own, and what kind of secret
+            // it is the next one.
+            row()
+                .min_w(0.)
+                .flex_wrap()
+                .items_start()
+                .child(
+                    words(s, name, TextStyle::new(13., SEMIBOLD).lh(18.), p.ink)
+                        .pr(S8)
+                        .key(format!("vault-secret-{index}")),
+                )
+                .child(words(s, kind, SMALL, p.ink_3))
+        }))
+        .children(item.rows.iter().map(|(title, value)| {
+            row()
+                .min_w(0.)
+                .gap(S4)
+                .items_start()
+                .child(
+                    words(s, &format!("{title}:"), SMALL, p.ink_3)
+                        .nowrap()
+                        .shrink_by(0.),
+                )
+                .child(words(
+                    s,
+                    value,
+                    if title == "Command" {
+                        SMALL.mono()
+                    } else {
+                        SMALL
+                    },
+                    p.ink,
+                ))
+        }))
+        .children(
+            item.use_lines
+                .iter()
+                .map(|line| words(s, line, SMALL, p.ink_2)),
+        )
+        .children(
+            item.claims
+                .iter()
+                .map(|line| words(s, line, SMALL, p.ink_3)),
+        )
+        .children(
+            item.coverage
+                .as_deref()
+                .map(|line| words(s, line, SMALL, p.ink_2)),
+        )
+}
+
+pub(super) fn footer_shell() -> El {
+    col()
+        .key(FOOT)
+        .w_full()
+        .min_w(0.)
+        .px(INSET)
+        .pt(S12)
+        .pb(INSET)
+        .gap(S8)
+}
+
+pub(super) fn silence_line(s: &App, line: &str) -> El {
+    words(s, line, SMALL, s.palette.ink_3)
+        .key("approval-no-answer")
+        .label(line.to_owned())
+        .w_full()
+        .px(S4)
+}
+
+/// The durations a secret can be allowed for, with the box beside the longest
+/// that has it cover the Fonso's workers; nothing where there are none.
+pub(super) fn durations(
+    s: &InWindow,
+    chips: Vec<sheet::DurationChip>,
+    workers: Option<bool>,
+) -> Option<El> {
+    let window = s.id();
+    let p = &s.palette;
+    (!chips.is_empty()).then(|| {
+        block(
+            s,
+            sheet::HOW_LONG,
+            col()
+                .w_full()
+                .min_w(0.)
+                .gap(S4)
+                .child(row().key("vault-durations").flex_wrap().gap(S4).children(
+                    chips.into_iter().enumerate().map(|(index, chip)| {
+                        row()
+                            .key(format!("vault-duration-{}", chip.label))
+                            .role("button")
+                            .label_static(chip.label)
+                            .focusable(true)
+                            .tab_index(10 + i32::try_from(index).unwrap_or(0))
+                            .checked(chip.picked)
+                            .px(S10)
+                            .py(S4)
+                            .radius(RADIUS_CONTROL)
+                            .center_y()
+                            .cursor(Cursor::Pointer)
+                            .fill(if chip.picked { p.sheet } else { p.paper })
+                            .border(1., if chip.picked { p.rule_2 } else { p.paper })
+                            .border_layout()
+                            .child(label(
+                                chip.label,
+                                CONTROL_LABEL_SIZE,
+                                if chip.picked { MEDIUM } else { REGULAR },
+                                p.ink,
+                            ))
+                            .on_press(move |s: &mut App| {
+                                send::pick_duration(s, window, Some(chip.duration))
+                            })
+                    }),
+                ))
+                .children(workers.map(|ticked| workers_box(s, ticked))),
+        )
+        // Two labels follow each other here; the answers are a part of
+        // their own.
+        .mb(S8)
+    })
+}
+
+/// The box under the durations. A press, or Space while it holds the
+/// keyboard, ticks or unticks it, and sends nothing.
+fn workers_box(s: &InWindow, ticked: bool) -> El {
+    let which = s.id();
+    let p = &s.palette;
+    let enabled = !send::picks_locked(s, which);
+    let line = row()
+        .key(ALSO_WORKERS_BOX)
+        .min_h(24.)
+        .self_start()
+        .min_w(0.)
+        .px(S4)
+        .gap(S8)
+        .center_y()
+        .role("checkbox")
+        .label_static(ALSO_WORKERS)
+        .checked(ticked)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .keyboard_focus_only()
+        .tab_index(20)
+        .cursor(crate::ui::hand_if(enabled))
+        .child(super::sandbox::tick(p, ticked))
+        .child(answer_words(s, ALSO_WORKERS, BODY, p.ink));
+    if enabled {
+        line.on_press(move |s: &mut App| send::workers_toggled(s, which))
+    } else {
+        line.opacity(0.4)
+    }
+}
+
+pub(super) fn foot(
+    s: &InWindow,
+    opened: &Opened,
+    foot: sheet::Foot<'_>,
+    stop: Option<&alfonso_core::wire::vault_answer::Stopped>,
+    connect_hint: bool,
+) -> El {
+    let window = s.id();
+    let p = &s.palette;
+    let has_answers = !foot.ordinary.is_empty() || foot.danger.is_some();
+    // The sign-in that gives a service more access is the first answer of its
+    // card. The others all say no, in quiet ink, and are numbered after it.
+    let access = crate::panes::sign_ins::more_access_answer(s, opened);
+    let after_access = access.is_some();
+    let after = usize::from(crate::panes::sign_ins::more_access_first(s, opened));
+    // That row says so itself, in its own place.
+    let access_added = after_access && s.data.approvals.access_added(&opened.id);
+    // An approval that stopped says why above its own button. The same words
+    // don't stand a second time under the answers.
+    let said = stop.map(|stopped| stopped.message());
+    let foot_notice = foot
+        .notice
+        .filter(|notice| !access_added && said.as_deref() != Some(notice.words()));
+    let field = foot.field.zip(opened.secret.as_ref()).map(|(title, edit)| {
+        col()
+            .w_full()
+            .gap(S4)
+            .child(words(s, title, SMALL, p.ink_2).px(S4))
+            .child(
+                text_input(edit, BODY)
+                    .single_line()
+                    .secure()
+                    .key(SECRET_FIELD)
+                    .label(title.to_owned())
+                    .color(p.ink)
+                    .w_full()
+                    .h(36.)
+                    .align_y(rune::Align::Center)
+                    .px(S12)
+                    .radius(RADIUS)
+                    .fill(p.sheet)
+                    .border(1., p.rule)
+                    .border_layout()
+                    .focus_border(p.item_ring)
+                    .tab_index(1)
+                    .autofocus()
+                    .on_edit(move |s: &mut App| {
+                        s.editor_or_spare(|s| match &mut *s.windows.get_mut(window).dialog {
+                            Some(Dialog::Ask(opened)) => opened.secret.as_mut(),
+                            _ => None,
+                        })
+                    })
+                    .on_submit(send::typed_return),
+            )
+    });
+    let durations = durations(s, foot.durations, foot.workers);
+    let stopped = stop.map(|stopped| {
+        use alfonso_core::wire::vault_answer::Stopped;
+        let ink = if matches!(stopped, Stopped::NothingAllowed(reason) | Stopped::Unanswered(reason)
+            if alfonso_core::wire::busy_write(reason))
+        {
+            p.warn
+        } else {
+            p.ink
+        };
+        col()
+            .key("vault-stopped")
+            .gap(S6)
+            .child(words(s, &stopped.message(), SMALL, ink).key("vault-stopped-message"))
+            .children(foot.retry.map(|title| {
+                row()
+                    .key(VAULT_RETRY)
+                    .role("button")
+                    .label_static(title)
+                    .focusable(true)
+                    .tab_index(80)
+                    .center_y()
+                    .px(9.)
+                    .py(S6)
+                    .radius(RADIUS_CONTROL)
+                    .fill(p.neutral_wash)
+                    .border(1., p.neutral_rule)
+                    .border_layout()
+                    .cursor(Cursor::Pointer)
+                    .child(label(title, CONTROL_LABEL_SIZE, SEMIBOLD, p.ink))
+                    .on_press(send::retry_vault)
+            }))
+    });
+    let danger = foot.danger.map(|danger| {
+        let open = danger.open;
+        let ink = if open { p.danger } else { p.ink_3 };
+        let fold = row()
+            .key("danger-zone")
+            .self_start()
+            .gap(S4)
+            .center_y()
+            .px(S4)
+            .pt(S4)
+            .role("button")
+            .label_static(approval::danger_label(open))
+            .expanded(open)
+            .focusable(true)
+            .tab_index(500)
+            .cursor(Cursor::Pointer)
+            .child(icon(&icons::TRIANGLE_ALERT, 14., ink))
+            .child(label(
+                approval::DANGER_LABEL,
+                CONTROL_LABEL_SIZE,
+                MEDIUM,
+                ink,
+            ))
+            .children((!open).then(|| icon(&icons::CHEVRON_RIGHT, 12., p.ink_4)))
+            .child(number(approval::DANGER_KEY, p))
+            .on_press(|s: &mut App, tx: &mut Tx| send::toggle_danger(s, tx));
+        col()
+            .gap(S6)
+            .child(fold)
+            .children(
+                danger
+                    .choices
+                    .into_iter()
+                    .map(|choice| answer(s, opened, choice, 0, false)),
+            )
+            .children(open.then(|| words(s, approval::DANGER_FOOTER, SMALL, p.ink_3).px(S4)))
+    });
+    let elsewhere = match foot_notice {
+        Some(sheet::Notice::Elsewhere(line)) => Some(elsewhere(s, line)),
+        _ => None,
+    };
+    let only_decline = elsewhere.is_some() && foot.ordinary.len() == 1;
+    let notice = foot_notice.filter(|_| elsewhere.is_none()).map(|notice| {
+        let reason = notice.words();
+        let ink = if matches!(
+            notice,
+            sheet::Notice::Uncertain | sheet::Notice::Guidance(_)
+        ) {
+            p.ink_2
+        } else {
+            p.write_failure(reason)
+        };
+        words(s, reason, SMALL, ink)
+            .px(S4)
+            .key("approval-status")
+            .role("status")
+    });
+    // What a first Approve says stands above the answers it is about, in
+    // the room its first line took, so no step moves them.
+    let first = opened
+        .paired_target
+        .borrow()
+        .as_ref()
+        .is_some_and(|there| matches!(there.stage, CardStage::First(_)));
+    let (above, notice) = if first {
+        (notice, None)
+    } else {
+        (None, notice)
+    };
+    let above = above.map(|line| {
+        let row = foot.ordinary.first().map(|row| send::option_key(row.index));
+        let room = row.and_then(|key| rune::memo::layout_size(&key));
+        match room {
+            Some([room, _]) if room > 2. * S4 => {
+                let tall = rune::text::measure(TWICE, &[], SMALL, Some(room - 2. * S4)).1;
+                line.min_h(tall)
+            }
+            _ => line,
+        }
+    });
+    let no_foot = field.is_none()
+        && durations.is_none()
+        && stopped.is_none()
+        && access.is_none()
+        && !has_answers
+        && elsewhere.is_none()
+        && above.is_none()
+        && notice.is_none();
+    if no_foot {
+        return col().key(FOOT);
+    }
+    divide(footer_shell(), p)
+        .children(field)
+        .children(durations)
+        .children(stopped)
+        .children(
+            (connect_hint && has_answers)
+                .then(|| crate::dialog::hint_line(s, CONNECT_HINT).key("connect-hint")),
+        )
+        .children(elsewhere)
+        .children((has_answers && !only_decline).then(|| caption(s, sheet::YOUR_ANSWER)))
+        .children(above)
+        .children(access)
+        .children(
+            foot.ordinary
+                .into_iter()
+                .map(|choice| answer(s, opened, choice, after, after_access)),
+        )
+        .children(foot.no_answer.as_deref().map(|line| {
+            let line = silence_line(s, line);
+            // The line no longer applies once the access was added. It keeps
+            // its room, so the card stands still while it says that it's done.
+            if access_added {
+                line.opacity(0.).a11y_hidden()
+            } else {
+                line
+            }
+        }))
+        .children(notice)
+        .children(danger)
+}
+
+/// Why a card offers no Allow here, and where the person can allow it.
+pub(in crate::panes) fn elsewhere(s: &App, line: &str) -> El {
+    let p = &s.palette;
+    row()
+        .key("approval-status")
+        .role("status")
+        .w_full()
+        .min_w(0.)
+        .items_start()
+        .gap(S10)
+        .px(INSET)
+        .py(S12)
+        .radius(RADIUS)
+        .fill(p.info_wash)
+        .child(icon(&icons::MONITOR, 18., p.info).a11y_hidden())
+        .child(words(s, line, BODY, p.ink).w(0.).grow(1.))
+}
+
+/// Names the key that reaches the card's Connect rows, while a row offers a
+/// button.
+const CONNECT_HINT: crate::dialog::Hint = (&["Tab"], "Connect");
+
+/// The mark at the end of a choice whose press runs this computer's own
+/// check, such as a fingerprint and "Touch ID". The choice's spoken label
+/// says it, so the mark itself is silent.
+pub(super) fn check_badge(check: &str, p: &Palette) -> El {
+    row()
+        .center_y()
+        .gap(S4)
+        .a11y_hidden()
+        .children(
+            computer_check::badge_has_fingerprint()
+                .then(|| icon(&icons::FINGERPRINT, 13., p.ink_3)),
+        )
+        .child(label(
+            check.to_owned(),
+            CONTROL_LABEL_SIZE,
+            REGULAR,
+            p.ink_3,
+        ))
+}
+
+/// The box every answer stands in, so that all of a card's look alike.
+pub(in crate::panes) fn answer_box(p: &Palette, rule: Color) -> El {
+    row()
+        .w_full()
+        .min_w(0.)
+        .min_h(40.)
+        .center_y()
+        .gap(S10)
+        .px(INSET)
+        .py(S8)
+        .radius(RADIUS)
+        .fill(p.sheet)
+        .border(1., rule)
+        .border_layout()
+}
+
+/// One answer as a row that is a button, whose press gives it.
+pub(super) fn answer(
+    s: &App,
+    opened: &Opened,
+    choice: sheet::Choice<'_>,
+    after: usize,
+    subdued: bool,
+) -> El {
+    let index = choice.index;
+    answer_look(s, opened, choice, after, subdued)
+        .on_press(move |s: &mut App, tx: &mut Tx| send::option_clicked(s, index, tx))
+}
+
+/// How [`answer`] draws it, without its press: a row that is a button, numbered after the `after` answers
+/// the card draws itself. `subdued` draws a decline in quiet ink in place of
+/// the danger colour, below a card's own first answer.
+pub(super) fn answer_look(
+    s: &App,
+    opened: &Opened,
+    choice: sheet::Choice<'_>,
+    after: usize,
+    subdued: bool,
+) -> El {
+    let p = &s.palette;
+    let option = choice.option;
+    let index = choice.index;
+    let danger = option.danger;
+    let readied = matches!(choice.state, ChoiceState::Readied);
+    let sending = matches!(choice.state, ChoiceState::Sending);
+    let quiet = matches!(choice.state, ChoiceState::Quiet);
+    let declined = matches!(choice.effect, Effect::Decline);
+    let subdued = subdued && declined && !danger;
+    let tone = match (subdued, danger || declined) {
+        (true, _) => p.ink_2,
+        (false, true) => p.danger,
+        (false, false) => p.ink,
+    };
+    let sign = match choice.effect {
+        _ if danger => &icons::TRIANGLE_ALERT,
+        Effect::Grant => &icons::SHIELD_CHECK,
+        Effect::Decline => &icons::CIRCLE_X,
+        Effect::Other => &icons::CIRCLE_DASHED,
+    };
+    let number = rules::option_number(index + after);
+    let tag = rules::option_tag(option, readied);
+    // A choice that waits says why in place of its detail. So does one that
+    // gives a lasting permission: what gets signed stands there, never the
+    // asking module's own words about it.
+    let lasting = choice
+        .lasting
+        .as_ref()
+        .filter(|under| under.reason || choice.wait.is_none());
+    let under: Vec<&str> = match lasting {
+        Some(under) => under.lines.iter().map(String::as_str).collect(),
+        None => choice
+            .wait
+            .as_deref()
+            .or(option.detail.as_deref())
+            .into_iter()
+            .collect(),
+    };
+    // Dimming the whole row would dim the reason it can't be pressed.
+    let reason = quiet && lasting.is_some_and(|under| under.reason);
+    // The check the press runs is said with the choice, before its key.
+    let mut a11y = match choice.check {
+        Some(check) => format!(
+            "{}, {}, {number}",
+            choice.label,
+            computer_check::badge_spoken(check)
+        ),
+        None => format!("{}, {number}", choice.label),
+    };
+    for line in &under {
+        let _ = write!(a11y, ", {line}");
+    }
+    if sending {
+        let _ = write!(a11y, ", {}", rules::SENDING_ANSWER);
+    } else if quiet {
+        a11y.push_str(", unavailable");
+    } else if let Some(tag) = tag {
+        let _ = write!(a11y, ", {tag}");
+    } else if option.grant
+        && opened
+            .secret
+            .as_ref()
+            .is_some_and(|field| field.text.is_empty())
+    {
+        a11y.push_str(", enter the requested text first");
+    }
+    let label_text = if sending {
+        rules::SENDING_ANSWER
+    } else {
+        &choice.label
+    };
+    let dimmed = |el: El| if reason { el.opacity(0.4) } else { el };
+    let rule = if readied {
+        if danger { p.ink } else { p.picked_rule_strong }
+    } else if danger {
+        p.danger.alpha(0.4)
+    } else {
+        p.rule
+    };
+    let button = answer_box(p, rule)
+        .key(send::option_key(index))
+        .role("button")
+        .label(a11y)
+        .focusable(!quiet && !sending)
+        // Rune gives Return to a focused button only when it asks for it;
+        // with the keyboard on an answer, Return answers as its number
+        // key does.
+        .press_on_return()
+        .disabled(quiet || sending)
+        .tab_index(if danger { 501 } else { 100 } + i32::try_from(index).unwrap_or(0))
+        .hover_border(if readied {
+            if danger { p.ink } else { p.picked_rule_strong }
+        } else {
+            p.rule_2
+        })
+        .cursor(crate::ui::hand_if(!(quiet || sending)))
+        .child(if sending {
+            icon(&SENDING_RING, 16., p.ink_2)
+        } else {
+            dimmed(icon(
+                sign,
+                16.,
+                if readied && !danger && !declined {
+                    p.picked_mark
+                } else if subdued {
+                    p.ink_3
+                } else if danger || declined {
+                    p.danger
+                } else {
+                    p.ink_2
+                },
+            ))
+        })
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .child(dimmed(
+                    answer_words(s, label_text, TextStyle::new(13., SEMIBOLD).lh(18.), tone)
+                        .key(format!("ask-option-{index}-label")),
+                ))
+                .children(under.iter().enumerate().map(|(at, line)| {
+                    let key = if at == 0 {
+                        format!("ask-option-{index}-detail")
+                    } else {
+                        format!("ask-option-{index}-detail-{at}")
+                    };
+                    answer_words(s, line, SMALL, p.ink_2).key(key)
+                })),
+        )
+        .children(
+            choice
+                .check
+                .filter(|_| !sending)
+                .map(|check| check_badge(check, p).key(format!("ask-option-{index}-check"))),
+        )
+        .children(tag.filter(|_| !sending).map(|tag| {
+            label(tag, CONTROL_LABEL_SIZE, MEDIUM, p.ink).key(format!("option-{}-tag", index + 1))
+        }))
+        .children((tag.is_none() && !sending && !quiet).then(|| super::number(number, p)));
+    if quiet && !reason {
+        button.opacity(0.4)
+    } else {
+        button
+    }
+}

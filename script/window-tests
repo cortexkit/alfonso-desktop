@@ -1,0 +1,25 @@
+#!/bin/bash
+# Runs the window's tests a few areas at a time, so that they build in less
+# memory than all of them together, which need about 13 GB.
+#
+#   script/window-tests        # one area at a time, for a computer with 8 GB
+#   script/window-tests 5      # five at a time
+#
+# build.rs lists the areas. The tests that belong to none are small and run
+# with every group.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+at_once=${1:-1}
+areas=()
+while read -r area; do areas+=("$area"); done < <(
+    sed -n '/^const TEST_AREAS/,/^];/s/^    "\(.*\)",$/\1/p' build.rs | tr -d '\r')
+[ "${#areas[@]}" -gt 0 ] || { echo "build.rs names no areas"; exit 1; }
+
+failed=()
+for ((i = 0; i < ${#areas[@]}; i += at_once)); do
+    group="${areas[*]:i:at_once}"
+    echo "== $group"
+    ALFONSO_TESTS=$group cargo test --locked --no-fail-fast --bin alfonso-desktop || failed+=("$group")
+done
+[ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[@]}"; exit 1; }
+echo "every area passed"

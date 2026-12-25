@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/hire-persona-v1.10/samples.json",
+    "category": "execution-id",
+    "sha256": "940621f72e3937c83ba6b6b01f7cb4ae945851d8799b3ea9e7340fadb56aee77",
+    "reason": "An id its owner made up for the sample; it only lacks the mark of an invented one"
+  }
+]

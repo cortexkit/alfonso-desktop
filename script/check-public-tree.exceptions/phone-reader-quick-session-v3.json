@@ -1,0 +1,38 @@
+[
+  {
+    "path": "fixtures/phone-reader-quick-session-v3/model-runner-01-page.json",
+    "category": "execution-id",
+    "sha256": "61c33fd7d1b2f5483db6674602829f611d473d489b307cf330cd8ccaeedbd947",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-quick-session-v3/model-runner-02-details.json",
+    "category": "execution-id",
+    "sha256": "02187235898ece10d0d472769adf09ba518388e4a6c2b6082f41368ecfd5334b",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-quick-session-v3/model-runner-03-watch-transcript-00.json",
+    "category": "execution-id",
+    "sha256": "5415bf6142083ced7bcc2844809906037b36984c4a863722c8faa2856fa58c01",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-quick-session-v3/model-runner-03-watch-transcript-01.json",
+    "category": "execution-id",
+    "sha256": "120d14b441c59ff4231ccba50c026e788c3a22a72a2b97b93713920d0454bf97",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-quick-session-v3/model-runner-04-claim.json",
+    "category": "execution-id",
+    "sha256": "95c2e7cc4f412945fc2140346a6d529aa47e357d2edfbb86ed208146d5ff535a",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-reader-quick-session-v3/model-runner-11-details-recorded.json",
+    "category": "execution-id",
+    "sha256": "0c9eaf98ea615487dca7e7e475d5b8c586681ce4d2911233da3f1fd0bbccc507",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

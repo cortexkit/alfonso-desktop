@@ -1,0 +1,956 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Settings for broca, the module that runs agent sessions.",
+  "properties": {
+    "account_selection": {
+      "description": "How runs choose a provider account.",
+      "properties": {
+        "routing_module": {
+          "default": "",
+          "description": "The routing module to ask, or the only routing module when empty.",
+          "title": "Routing module",
+          "type": "string",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Account selection",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "anthropic_fallbacks": {
+      "description": "Fallbacks when an Anthropic model refuses a turn.",
+      "properties": {
+        "mode": {
+          "description": "Who retries a refused turn: broca (client), Anthropic (server), or nobody (off). Can't be set beside server_side or refusal_resend.",
+          "enum": [
+            "client",
+            "server",
+            "off"
+          ],
+          "title": "Refusal handling",
+          "type": "string",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "refusal_resend": {
+          "description": "Send a refused turn again to another model.",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "description": "Turn the resend on.",
+              "title": "Enabled",
+              "type": "boolean",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            "models": {
+              "default": {
+                "claude-fable-5": "claude-opus-4-8",
+                "claude-fable-5-1": "claude-opus-4-8",
+                "claude-opus-5": "claude-opus-4-8",
+                "claude-opus-5-5": "claude-opus-4-8"
+              },
+              "description": "Refusing model to the model the turn is sent to.",
+              "patternProperties": {
+                "^[a-z0-9][a-z0-9.-]{0,127}$": {
+                  "description": "The fallback model.",
+                  "title": "Fallback model",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "title": "Fallback models",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "title": "Resend refused turns",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "server_side": {
+          "description": "Ask Anthropic to hand a refused turn to another model itself. Off when unset.",
+          "title": "Let Anthropic hand off refused turns",
+          "type": "boolean",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        }
+      },
+      "title": "Anthropic refusal fallbacks",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "backup_classes": {
+      "default": [
+        "head"
+      ],
+      "description": "Session classes whose sessions are kept in backed-up storage.",
+      "items": {
+        "description": "A session class.",
+        "pattern": "^[a-z0-9_-]{1,32}$",
+        "title": "Session class",
+        "type": "string",
+        "x-ck-apply": "module_restart",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-required": true
+      },
+      "title": "Backed-up session classes",
+      "type": "array",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "billing": {
+      "description": "How usage is charged.",
+      "properties": {
+        "charge_basis": {
+          "default": {},
+          "description": "Charge basis by provider id, then by sign-in method.",
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9._-]{0,63}$": {
+              "description": "One provider's rows.",
+              "patternProperties": {
+                "^[a-z][a-z0-9_-]{0,31}$": {
+                  "description": "How a run on this method is charged.",
+                  "enum": [
+                    "metered_api",
+                    "subscription_included",
+                    "unknown"
+                  ],
+                  "title": "Sign-in method",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "title": "Provider",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "title": "Charge basis",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Billing",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "bus_run_events_enabled": {
+      "default": false,
+      "description": "Publish run starts and ends on the message bus.",
+      "title": "Publish run events on the bus",
+      "type": "boolean",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "cache": {
+      "description": "Prompt cache lifetimes.",
+      "properties": {
+        "provider_ttl": {
+          "default": {},
+          "description": "Cache rows by provider id.",
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9._-]{0,63}$": {
+              "description": "One provider's cache row.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "ephemeral": {
+                      "description": "The lifetime of the short markers.",
+                      "enum": [
+                        "5m",
+                        "1h"
+                      ],
+                      "title": "Short marker lifetime",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    },
+                    "kind": {
+                      "const": "markers",
+                      "description": "Which form this is.",
+                      "title": "Form",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    },
+                    "primary": {
+                      "description": "The lifetime of the main markers.",
+                      "enum": [
+                        "5m",
+                        "1h"
+                      ],
+                      "title": "Main marker lifetime",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "primary",
+                    "ephemeral"
+                  ],
+                  "title": "Cache markers",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                {
+                  "properties": {
+                    "kind": {
+                      "const": "retention",
+                      "description": "Which form this is.",
+                      "title": "Form",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    },
+                    "retention": {
+                      "default": "",
+                      "description": "The retention hint sent. Empty sends none.",
+                      "title": "Retention hint",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "title": "Retention hint",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              ],
+              "title": "Provider",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "title": "Cache lifetimes by provider",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Prompt cache",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "chatgpt_force_https": {
+      "default": false,
+      "description": "Send ChatGPT requests over HTTPS instead of the WebSocket.",
+      "title": "Send ChatGPT requests over HTTPS",
+      "type": "boolean",
+      "x-ck-apply": "live",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "context_management": {
+      "description": "How a session's prompt is kept inside the model's context window.",
+      "properties": {
+        "default": {
+          "default": {
+            "kind": "none"
+          },
+          "description": "The choice for every project not listed.",
+          "oneOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "none",
+                  "description": "Which form this is.",
+                  "title": "Form",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "None",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "transform",
+                  "description": "Which form this is.",
+                  "title": "Form",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                },
+                "provider": {
+                  "description": "The module that edits the prompt.",
+                  "title": "Module",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "required": [
+                "kind",
+                "provider"
+              ],
+              "title": "Prompt transform",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "compaction",
+                  "description": "Which form this is.",
+                  "title": "Form",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "title": "Compaction",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          ],
+          "title": "Default for every project",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "projects": {
+          "default": {},
+          "description": "The choice by project folder.",
+          "patternProperties": {
+            "^/.*$": {
+              "default": {
+                "kind": "none"
+              },
+              "description": "The choice for this project.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "kind": {
+                      "const": "none",
+                      "description": "Which form this is.",
+                      "title": "Form",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "title": "None",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                {
+                  "properties": {
+                    "kind": {
+                      "const": "transform",
+                      "description": "Which form this is.",
+                      "title": "Form",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    },
+                    "provider": {
+                      "description": "The module that edits the prompt.",
+                      "title": "Module",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "provider"
+                  ],
+                  "title": "Prompt transform",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                },
+                {
+                  "properties": {
+                    "kind": {
+                      "const": "compaction",
+                      "description": "Which form this is.",
+                      "title": "Form",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "title": "Compaction",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              ],
+              "title": "Project",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "title": "By project",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Context management",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "import": {
+      "description": "Session imports from files.",
+      "properties": {
+        "roots": {
+          "default": [],
+          "description": "Folders an import may read, or broca's own import folder when empty.",
+          "items": {
+            "description": "An absolute folder.",
+            "title": "Folder",
+            "type": "string",
+            "x-ck-apply": "module_restart",
+            "x-ck-kind": "path",
+            "x-ck-layers": [
+              "user"
+            ],
+            "x-ck-required": true
+          },
+          "title": "Import folders",
+          "type": "array",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Session imports",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "llm_tools": {
+      "description": "The model tools broca serves.",
+      "properties": {
+        "advertise_tags": {
+          "default": false,
+          "description": "List chat tags in the tool descriptions.",
+          "title": "List chat tags in tool descriptions",
+          "type": "boolean",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        "image_references": {
+          "default": false,
+          "description": "Accept image references as tool input.",
+          "title": "Accept image references",
+          "type": "boolean",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Model tools",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "max_same_account_wait": {
+      "default": {
+        "kind": "minutes",
+        "minutes": 15
+      },
+      "description": "How long a run may wait for its own account's usage limit to reset.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "minutes",
+              "description": "Which form this is.",
+              "title": "Form",
+              "type": "string",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": true
+            },
+            "minutes": {
+              "default": 15,
+              "description": "Minutes to wait.",
+              "minimum": 0,
+              "title": "Minutes to wait",
+              "type": "integer",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "minutes"
+          ],
+          "title": "A number of minutes",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "max",
+              "description": "Which form this is.",
+              "title": "Form",
+              "type": "string",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": true
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "As long as the prompt cache lasts",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      ],
+      "title": "Wait for the same account",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "private_content_providers": {
+      "default": [
+        "anthropic",
+        "anthropic-platform"
+      ],
+      "description": "Providers a run holding private browser content may be sent to without asking.",
+      "items": {
+        "description": "A provider id.",
+        "pattern": "^[a-z0-9-]{1,64}$",
+        "title": "Provider",
+        "type": "string",
+        "x-ck-apply": "module_restart",
+        "x-ck-layers": [
+          "user"
+        ],
+        "x-ck-required": true
+      },
+      "maxItems": 16,
+      "title": "Providers allowed private content",
+      "type": "array",
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "providers": {
+      "default": {},
+      "description": "Provider endpoint overrides, by provider id.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9._-]{0,63}$": {
+          "description": "One provider's override.",
+          "properties": {
+            "base_url": {
+              "description": "An absolute HTTP(S) URL.",
+              "title": "Base URL",
+              "type": "string",
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ],
+              "x-ck-required": true
+            }
+          },
+          "required": [
+            "base_url"
+          ],
+          "title": "Provider",
+          "type": "object",
+          "unevaluatedProperties": false,
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Provider endpoints",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "service_tier": {
+      "description": "Faster service tiers.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Accept a send's service_tier and offer the tiers a model has.",
+          "title": "Offer faster service tiers",
+          "type": "boolean",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Service tiers",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "session_storage": {
+      "description": "Session storage.",
+      "properties": {
+        "deployment_key_id": {
+          "description": "Vault key for new encrypted sessions, or the lowest key broca can read when unset.",
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Storage key id",
+          "type": "integer",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ],
+          "x-ck-required": false
+        },
+        "encryption": {
+          "default": "on",
+          "description": "Whether new sessions are encrypted.",
+          "enum": [
+            "on",
+            "off"
+          ],
+          "title": "Encrypt new sessions",
+          "type": "string",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Session storage",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "storage_sync": {
+      "description": "How session storage makes its writes durable.",
+      "properties": {
+        "full_flush": {
+          "default": false,
+          "description": "Flush the drive's own cache on every sync, for a machine that can lose power.",
+          "title": "Flush the drive's cache on every sync",
+          "type": "boolean",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Storage durability",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    },
+    "tool_name_aliases": {
+      "default": {},
+      "description": "Tool names sent to a provider, by credential route.",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9:._-]{0,127}$": {
+          "description": "The names for one route.",
+          "oneOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "names",
+                  "description": "Which form this is.",
+                  "title": "Form",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                },
+                "names": {
+                  "default": {},
+                  "description": "Tool name to the name sent.",
+                  "patternProperties": {
+                    "^[A-Za-z0-9_.-]{1,128}$": {
+                      "description": "The name sent.",
+                      "title": "Name sent",
+                      "type": "string",
+                      "x-ck-apply": "module_restart",
+                      "x-ck-layers": [
+                        "user"
+                      ],
+                      "x-ck-required": true
+                    }
+                  },
+                  "title": "Names",
+                  "type": "object",
+                  "unevaluatedProperties": false,
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "names"
+              ],
+              "title": "Rename tools",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "prefix_all",
+                  "description": "Which form this is.",
+                  "title": "Form",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                },
+                "prefix": {
+                  "description": "A prefix every tool name gets.",
+                  "title": "Prefix",
+                  "type": "string",
+                  "x-ck-apply": "module_restart",
+                  "x-ck-layers": [
+                    "user"
+                  ],
+                  "x-ck-required": true
+                }
+              },
+              "required": [
+                "kind",
+                "prefix"
+              ],
+              "title": "Prefix every tool",
+              "type": "object",
+              "unevaluatedProperties": false,
+              "x-ck-apply": "module_restart",
+              "x-ck-layers": [
+                "user"
+              ]
+            }
+          ],
+          "title": "Route",
+          "x-ck-apply": "module_restart",
+          "x-ck-layers": [
+            "user"
+          ]
+        }
+      },
+      "title": "Tool name aliases",
+      "type": "object",
+      "unevaluatedProperties": false,
+      "x-ck-apply": "module_restart",
+      "x-ck-layers": [
+        "user"
+      ]
+    }
+  },
+  "title": "Broca",
+  "type": "object",
+  "unevaluatedProperties": false
+}

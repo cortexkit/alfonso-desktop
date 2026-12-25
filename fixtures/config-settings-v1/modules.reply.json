@@ -1,0 +1,23 @@
+{
+  "modules": [
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "display_name": "CortexKit service",
+      "gated": true,
+      "module_id": "daemon",
+      "schema_digest": "sha256:1186e57fafd88bd67807e17a5d51a146c56270e08416eb96695e2563f015e927",
+      "status": "adopted"
+    },
+    {
+      "approved_generation": 1,
+      "display_name": "Sample reader",
+      "gated": true,
+      "module_id": "sample-reader",
+      "schema_digest": "sha256:6265d0e7a8e4dfe6a8f467df89b3a91a14eeeda16a51a32f16bb54e69ea456aa",
+      "status": "pending_activation"
+    }
+  ],
+  "op": "config.modules",
+  "stamped": true
+}

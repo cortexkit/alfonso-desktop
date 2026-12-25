@@ -1,0 +1,401 @@
+//! What a picked flow's details say: where it came from, what it may call,
+//! where its output goes, its recent runs and whether it may be uninstalled.
+
+use serde_json::{Value, json};
+
+use crate::wire::flows;
+
+use super::*;
+
+const AT: NameClock = NameClock {
+    now: 1_796_310_000_000,
+    zone: Zone::Utc,
+};
+
+/// The catalog's names for two modules, as the daemon declares them.
+fn catalog() -> ModuleNames {
+    ModuleNames::from_catalog(
+        &serde_json::from_value(json!({"op":"catalog.list","generation":1,"modules":[
+            {"module_id":"prefrontal","display_name":"Agent coordination","roles":[],"control_ops":[]},
+            {"module_id":"plexus","display_name":"Service Connections","roles":[],"control_ops":[]},
+        ]}))
+        .unwrap(),
+    )
+}
+
+/// One flow in the overview and read in full, picked, with `row`'s fields
+/// over a plain row and `full`'s over a plain details reply.
+fn shown(row: Value, full: Value) -> Flows {
+    let mut flow = json!({"flow_id":"f","title":"Board hygiene","purpose":"Keeps boards tidy.","state":"enabled","version":1,"owner":"Mae"});
+    for (key, value) in row.as_object().unwrap() {
+        flow[key] = value.clone();
+    }
+    let mut details = flow.clone();
+    for (key, value) in full.as_object().unwrap() {
+        details[key] = value.clone();
+    }
+    let mut held = Flows::default();
+    held.apply_list(None, flows::overview(&json!({"flows":[flow]})));
+    held.apply_details("f".into(), flows::details(&details));
+    pick(&mut held, "f".into());
+    held
+}
+
+fn view<'a>(held: &'a Flows, model: &Model) -> DetailView<'a> {
+    details(
+        held,
+        Selection {
+            query: "",
+            alone: false,
+            clock: AT,
+        },
+        model,
+        &catalog(),
+        AT.now,
+        Instant::now(),
+        Zone::Utc,
+    )
+    .unwrap()
+}
+
+fn fact<'a>(view: &'a DetailView<'_>, label: &str) -> Option<&'a str> {
+    view.sections.iter().find_map(|section| match section {
+        Section::Facts(facts) => facts
+            .iter()
+            .find(|fact| fact.label == label)
+            .map(|fact| fact.value.as_str()),
+        _ => None,
+    })
+}
+
+fn text<'a>(view: &'a DetailView<'_>, id: &str) -> Option<&'a str> {
+    view.sections.iter().find_map(|section| match section {
+        Section::Text { id: at, text, .. } if *at == id => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// The sample's first Alfonso, as the id `Mae` with a name of its own.
+fn named_mc(model: &mut Model) {
+    let agent = &mut model.agents[0];
+    agent.id = "Mae".into();
+    agent.name = "Magic Context".into();
+}
+
+const PAUSED_DESKTOP: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/flows-phone-v1.13-pretag/details-paused-desktop.json"
+));
+const PAUSED_PHONE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/flows-phone-v1.13-pretag/details-paused-phone.json"
+));
+
+fn show_recorded_row(row: &Value) -> Flows {
+    let id = row["flow_id"].as_str().unwrap();
+    let mut held = Flows::default();
+    held.apply_list(None, flows::overview(&json!({"flows": [row]})));
+    held.apply_details(id.into(), flows::details(row));
+    pick(&mut held, id.into());
+    held
+}
+
+fn offered_toggle(detail: &DetailView<'_>) -> Option<flows::Toggle> {
+    detail.sections.iter().find_map(|section| match section {
+        Section::Toggle(control) => Some(control.action),
+        _ => None,
+    })
+}
+
+#[test]
+fn flows_recorded_paused_rows_offer_resume_and_the_test_archive_offers_no_actions() {
+    let model = Model::sample(0);
+    for reply in [PAUSED_PHONE, PAUSED_DESKTOP] {
+        let row: Value = serde_json::from_str(reply).unwrap();
+        let held = show_recorded_row(&row);
+        let detail = view(&held, &model);
+        assert_eq!(fact(&detail, "Paused by"), Some("You"));
+        assert_eq!(offered_toggle(&detail), Some(flows::Toggle::Resume));
+        assert!(uninstallable(detail.flow));
+    }
+    // The test represents an archived Fonso by changing only the actions
+    // Automations would return for its flow.
+    let mut archived: Value = serde_json::from_str(PAUSED_DESKTOP).unwrap();
+    archived["allowed_actions"] = json!([]);
+    let held = show_recorded_row(&archived);
+    let detail = view(&held, &model);
+    assert_eq!(offered_toggle(&detail), None);
+    assert!(!uninstallable(detail.flow));
+}
+
+#[test]
+fn flows_recorded_persona_copy_can_only_pause_and_a_switched_off_copy_has_no_actions() {
+    let model = Model::sample(0);
+    let on: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/flows-phone-v1.13-pretag/overview-managed-by-persona.json"
+    )))
+    .unwrap();
+    let off: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/flows-phone-v1.13-pretag/details-persona-switch-disabled.json"
+    )))
+    .unwrap();
+    for (row, offered) in [(&on["flows"][0], Some(flows::Toggle::Pause)), (&off, None)] {
+        let held = show_recorded_row(row);
+        let detail = view(&held, &model);
+        assert_eq!(offered_toggle(&detail), offered);
+        assert!(!uninstallable(detail.flow));
+    }
+}
+
+#[test]
+fn flows_wait_for_move_approval_without_saying_the_owner_paused_them() {
+    let model = Model::sample(0);
+    // The test makes the paused reply represent a move waiting for approval.
+    let mut moved: Value = serde_json::from_str(PAUSED_DESKTOP).unwrap();
+    moved["disabled"]["by"] = json!("owner");
+    moved["disabled"]["reason"] = json!("moved_pending_approval");
+    let actions = moved["allowed_actions"].clone();
+    for (actions, offered) in [(json!([]), None), (actions, Some(flows::Toggle::Resume))] {
+        moved["allowed_actions"] = actions;
+        let held = show_recorded_row(&moved);
+        let detail = view(&held, &model);
+        assert_eq!(
+            fact(&detail, "Why"),
+            Some("Waits for your approval on this computer")
+        );
+        assert_eq!(fact(&detail, "Paused by"), None);
+        assert_eq!(offered_toggle(&detail), offered);
+    }
+}
+
+#[test]
+fn flows_output_to_the_audience_placeholder_names_who_the_flow_is_for() {
+    let mut model = Model::sample(0);
+    named_mc(&mut model);
+    let sinks = json!({"manifest":{"sinks":[{"agent":"$audience"}]}});
+    let everyone = shown(json!({"audience":{"kind":"global"}}), sinks.clone());
+    assert_eq!(
+        text(&view(&everyone, &model), "flow-sinks"),
+        Some("Every Fonso")
+    );
+    let one = shown(json!({"audience":{"kind":"agent","id":"Mae"}}), sinks);
+    assert_eq!(
+        text(&view(&one, &model), "flow-sinks"),
+        Some("Magic Context")
+    );
+    // `$self` is the Alfonso a copy was made for, and an id is named; the
+    // same Alfonso twice is named once.
+    let mixed = shown(
+        json!({"audience":{"kind":"agent","id":"$self"}}),
+        json!({"manifest":{"sinks":[{"agent":"$self"},{"agent":"Mae"},{"agent":"$audience"}]}}),
+    );
+    assert_eq!(
+        text(&view(&mixed, &model), "flow-sinks"),
+        Some("Magic Context")
+    );
+}
+
+#[test]
+fn flows_a_persona_flow_came_from_the_persona_named_as_a_persona() {
+    let model = Model::sample(0);
+    let persona = json!({"persona":{"id":"alfonso","package":"board-tidy","title":"Alfonso","source_kind":"module","off":false}});
+    let held = shown(persona, json!({}));
+    assert_eq!(
+        fact(&view(&held, &model), "Came from"),
+        Some("The Alfonso persona")
+    );
+    let untitled = shown(
+        json!({"persona":{"id":"alfonso","package":"board-tidy","source_kind":"module","off":false}}),
+        json!({}),
+    );
+    assert_eq!(
+        fact(&view(&untitled, &model), "Came from"),
+        Some("Fonso persona")
+    );
+}
+
+#[test]
+fn flows_it_may_call_names_each_module_with_its_operations_folded() {
+    let model = Model::sample(0);
+    let mut held = shown(
+        json!({}),
+        json!({"manifest":{"ops":[
+            {"module":"prefrontal","op":"board.read"},
+            {"module":"plexus","op":"github.read"},
+            {"module":"prefrontal","op":"board.waits_on_me"},
+            {"module":"prefrontal","op":"work.unsettled"},
+            {"module":"magic-context","op":"notes.read"},
+        ]}}),
+    );
+    let calls = |held: &Flows| {
+        view(held, &model)
+            .sections
+            .into_iter()
+            .find_map(|section| match section {
+                Section::Calls { title, modules } => {
+                    assert_eq!(title, "It may call");
+                    Some(modules)
+                }
+                _ => None,
+            })
+            .expect("an It may call section")
+    };
+    let modules = calls(&held);
+    assert_eq!(
+        modules
+            .iter()
+            .map(|module| (module.summary.as_str(), module.open))
+            .collect::<Vec<_>>(),
+        [
+            ("Agent coordination: 3 operations", false),
+            ("Service Connections: 1 operation", false),
+            // A module the catalog doesn't name reads from its id.
+            ("Magic context: 1 operation", false),
+        ]
+    );
+    assert_eq!(
+        modules[0].operations,
+        "board.read, board.waits_on_me, work.unsettled"
+    );
+    toggle_calls(&mut held, "f", "prefrontal");
+    let modules = calls(&held);
+    assert!(modules[0].open && !modules[1].open);
+    toggle_calls(&mut held, "f", "prefrontal");
+    assert!(!calls(&held)[0].open);
+    // Picking another flow closes what was opened under this one.
+    toggle_calls(&mut held, "f", "prefrontal");
+    pick(&mut held, "other".into());
+    assert!(held.opened_calls.is_empty());
+}
+
+#[test]
+fn flows_recent_runs_show_the_five_newest_in_words() {
+    let model = Model::sample(0);
+    let start = 1_796_302_800_000_i64;
+    let triggers = ["schedule", "event", "manual", "catch_up"];
+    let runs = (0..8)
+        .map(|i| {
+            json!({"run_id":format!("r{i}"),"outcome":if i == 1 {"failed"} else {"succeeded"},
+                "trigger":triggers[i % 4],
+                "admitted_at_ms":start - i as i64 * 300_000})
+        })
+        .collect::<Vec<_>>();
+    let held = shown(json!({}), json!({ "runs": runs }));
+    let shown = view(&held, &model);
+    let rows = shown
+        .sections
+        .iter()
+        .find_map(|section| match section {
+            Section::Runs { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+        [
+            "Succeeded · on schedule · 3 Dec 13:00",
+            "Failed · on an event · 3 Dec 12:55",
+            "Succeeded · by hand · 3 Dec 12:50",
+            "Succeeded · catch up · 3 Dec 12:45",
+            "Succeeded · on schedule · 3 Dec 12:40",
+        ]
+    );
+    assert_eq!(rows[1].tone, Tone::Failed);
+}
+
+#[test]
+fn flows_a_flow_for_every_alfonso_installed_on_its_own_offers_uninstall_for_everyone() {
+    let model = Model::sample(0);
+    let uninstall = |held: &Flows| {
+        view(held, &model)
+            .sections
+            .into_iter()
+            .find_map(|section| match section {
+                Section::Uninstall(control) => Some(control.hint),
+                _ => None,
+            })
+    };
+    let everyone = shown(json!({"audience":{"kind":"global"}}), json!({}));
+    assert_eq!(
+        uninstall(&everyone),
+        Some("It stops for every Fonso on this computer. Its history stays.")
+    );
+    let one = shown(json!({"audience":{"kind":"agent","id":"Mae"}}), json!({}));
+    assert_eq!(
+        uninstall(&one),
+        Some("It stops running on this computer. Its history stays.")
+    );
+    let copy = shown(
+        json!({"audience":{"kind":"global"},"template":"remind-at"}),
+        json!({}),
+    );
+    assert_eq!(uninstall(&copy), None);
+}
+
+/// A pane other than the one that took the first press shows the button at
+/// rest, so a second window never offers the confirming press; one on its
+/// way keeps its words.
+#[test]
+fn an_uninstall_readied_elsewhere_shows_at_rest() {
+    let readied = Uninstall {
+        label: "Press again to uninstall",
+        armed: true,
+        hint: "It stops running on this computer. Its history stays.",
+    }
+    .at_rest();
+    assert!(!readied.armed);
+    assert_eq!(readied.label, "Uninstall");
+    let leaving = Uninstall {
+        label: "Uninstalling…",
+        armed: false,
+        hint: "",
+    }
+    .at_rest();
+    assert_eq!(leaving.label, "Uninstalling…");
+}
+
+#[test]
+fn flows_only_a_copy_nothing_keeps_offers_uninstall_and_a_module_that_keeps_one_is_named() {
+    let model = Model::sample(0);
+    let controls = |held: &Flows| {
+        view(held, &model)
+            .sections
+            .into_iter()
+            .filter_map(|section| match section {
+                Section::Uninstall(control) => Some(control.label.to_owned()),
+                Section::Kept(words) => Some(words),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |managed_by: Value| {
+        let mut row = json!({"audience":{"kind":"agent","id":"Mae"},
+            "persona":{"id":"alfonso","package":"board-tidy","title":"Alfonso","source_kind":"module","off":false}});
+        if !managed_by.is_null() {
+            row["managed_by"] = managed_by;
+        }
+        shown(row, json!({}))
+    };
+    // The persona only approves this copy's version; nothing keeps it.
+    assert_eq!(controls(&row(Value::Null)), ["Uninstall"]);
+    assert!(
+        controls(&row(
+            json!({"kind":"persona","persona_id":"alfonso","title":"Alfonso"})
+        ))
+        .is_empty()
+    );
+    // The module is named as the daemon's catalog names it.
+    assert_eq!(
+        controls(&row(json!({"kind":"module","module":"prefrontal"}))),
+        ["Agent coordination keeps this flow in place, so it can’t be uninstalled here."]
+    );
+    // A keeper this app can't name still keeps the copy, and goes unnamed.
+    for unnamed in [
+        json!({"kind":"service","service":"later"}),
+        json!({"kind":"module"}),
+    ] {
+        assert!(controls(&row(unnamed.clone())).is_empty(), "{unnamed}");
+    }
+}

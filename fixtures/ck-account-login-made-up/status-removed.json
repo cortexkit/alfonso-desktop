@@ -1,0 +1,18 @@
+{
+  "signed_in": true,
+  "account_id": "acct-example-0001",
+  "methods": null,
+  "computer": {
+    "label": "mac-garden",
+    "key_id": "example-key",
+    "created_at_ms": 1798000000000,
+    "last_used_at_ms": 1798000300000,
+    "revoked": true
+  },
+  "deletion": null,
+  "reachable": true,
+  "error": {
+    "code": "computer_removed",
+    "message": "This computer was removed from the account."
+  }
+}

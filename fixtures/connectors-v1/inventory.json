@@ -1,0 +1,151 @@
+{
+  "result": {
+    "computer": "fed-computer:11111111111111111111111111111111",
+    "rows": [
+      {
+        "category": "ai_models",
+        "fusiform_provider_id": "openai",
+        "groups": [
+          "llm-provider",
+          "media-provider"
+        ],
+        "id": "apikey:openai",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "api_key",
+        "name": "OpenAI (API Key)",
+        "permissions": [],
+        "setup": [
+          {
+            "remedy": "replace_key",
+            "state": "needed",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "reason": "invalid_api_key",
+          "state": "key_refused"
+        }
+      },
+      {
+        "groups": [
+          "browser-session"
+        ],
+        "id": "cookie:damaged",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "cookie:damaged",
+        "permissions": [],
+        "setup": [
+          {
+            "remedy": "sign_in_again",
+            "state": "needed",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "damaged"
+        }
+      },
+      {
+        "groups": [
+          "browser-session"
+        ],
+        "id": "cookie:signed-out",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "cookie:signed-out",
+        "permissions": [],
+        "setup": [
+          {
+            "remedy": "sign_in_again",
+            "state": "needed",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "signed_out"
+        }
+      },
+      {
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic",
+        "identity": "person@example.invalid",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Claude",
+        "permissions": [],
+        "plan": {
+          "source": "detected",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [
+          "embedding-provider",
+          "llm-provider"
+        ],
+        "home_computer": "fed-computer:22222222222222222222222222222222",
+        "id": "oauth:anthropic:copy",
+        "incarnation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "account",
+        "name": "Claude",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          },
+          {
+            "state": "unknown",
+            "step": "home",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      {
+        "groups": [],
+        "id": "opaque:id-is-not-kind",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "api_key",
+        "name": "opaque:id-is-not-kind",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "version": "a425b54de0961fbebd4f9ed9e9f2ab37f52775a9f9ce70bd16df1d99162fa376",
+    "watch": true
+  }
+}

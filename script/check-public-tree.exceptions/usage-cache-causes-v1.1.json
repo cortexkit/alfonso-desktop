@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/usage-cache-causes-v1.1/reply-cache-steps.json",
+    "category": "account-id",
+    "sha256": "b8f0607cbfb50dfb30fd1cd39b7b30fef207b83c6e122746c29da26a75a07459",
+    "reason": "One letter repeated stands for a hashed account in Spending Tracker's samples."
+  },
+  {
+    "path": "fixtures/usage-cache-causes-v1.1/reply-feed-read.json",
+    "category": "account-id",
+    "sha256": "4ab13fb0238c0f77098ea8008605f514e999604d841025b7783804d4b78e6b70",
+    "reason": "One letter repeated stands for a hashed account in Spending Tracker's samples."
+  }
+]

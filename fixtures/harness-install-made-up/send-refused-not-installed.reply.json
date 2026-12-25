@@ -1,0 +1,8 @@
+{
+  "code": "runner_refused",
+  "detail": {
+    "class": "final",
+    "runnerCode": "harness_not_installed"
+  },
+  "message": "Claude Code isn't installed on this computer."
+}

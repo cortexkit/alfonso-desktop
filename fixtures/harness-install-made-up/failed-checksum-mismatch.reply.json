@@ -1,0 +1,37 @@
+{
+  "result": {
+    "harnesses": [
+      {
+        "download_bytes": 231000000,
+        "harness": "claude-code",
+        "reason": "downloaded artifact SHA-256 does not match the list",
+        "reason_code": "checksum_mismatch",
+        "received_bytes": 84000000,
+        "sign_ins": [
+          "oauth:anthropic"
+        ],
+        "state": "failed",
+        "total_bytes": 231000000
+      },
+      {
+        "harness": "antigravity",
+        "sign_ins": [
+          "antigravity:google"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "harness": "opencode",
+        "sign_ins": [
+          "apikey:opencode-zen"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "harness": "pi",
+        "sign_ins": [],
+        "state": "not_installed"
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "result": {
+    "computer": "0123456789abcdef0123456789abcdef",
+    "created_at_ms": 1800000000000,
+    "expires_at_ms": 1802592000000,
+    "groups": [],
+    "review_digest": "7b2745354b6950ff1259eb26598e69dcac0e55e38d91acbb748e274a10bb624a",
+    "review_id": "a15e5692930f4cb8976313d5bcbf7379",
+    "sharing": "off"
+  }
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/route-settings-page-v1.2/page.json",
+    "category": "account-id",
+    "sha256": "ff032104bdadf466315310ce3c96d6359c2464f364202ca38268c2e042b59041",
+    "reason": "Account names made up for the sample, such as account-example-ai"
+  }
+]

@@ -1,0 +1,3658 @@
+//! The Overview and Explore tabs' rules: which of Astrocyte's spend reports
+//! they need, when each is read again, and how a report's rows become the
+//! figures, stacked bars, ranked lists and tables they draw.
+//!
+//! Astrocyte serves rows per bucket and group key. Where a tab needs one
+//! figure per group over the whole span, the rows are added up here; a row
+//! counting a measurement whose quantity is unknown makes its sum a lower
+//! bound, which the views say as "at least". A group key Astrocyte doesn't
+//! know is its own series, "Not known", never dropped or merged.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
+
+use crate::clock::Zone;
+use chrono::{DateTime, Days, NaiveDate, TimeZone};
+use cortexkit_agent_identity::Presence;
+
+use super::{
+    Analytics, Notice, Page, PendingRead, Place, REREAD, RETRY_AFTER, ReadSession, ReadTicket,
+    Span, Tab, Target, failure_words, read_or_notice,
+};
+use crate::wire::analytics::Failure;
+use crate::wire::analytics::computers::{Computers, Coverage};
+use crate::wire::analytics::report::{
+    Amounts, ComputerReport, Grain, Grouping, IngestFreshness, Range, Report, Request,
+    ScopedReport, Tokens, reply_too_large,
+};
+
+/// A figure in words: tokens and calls short ("138m"), money as money, in
+/// dollars when Astrocyte valued it, and an estimate marked "≈".
+pub fn figure(metric: Metric, value: f64, currency: &str) -> String {
+    if !metric.money() {
+        return crate::model::tokens(value);
+    }
+    let currency = if metric.valued() { "USD" } else { currency };
+    let money = crate::model::money(currency, (value * 1e9).round() as i64);
+    if metric.estimate() {
+        format!("\u{2248} {money}")
+    } else {
+        money
+    }
+}
+
+/// [`figure`] as a screen reader says it: "about" for "≈".
+fn spoken(words: &str) -> String {
+    words.replace('\u{2248}', "about")
+}
+
+/// What a figure Astrocyte hasn't valued yet says in its place.
+const NOT_VALUED: &str = "Not yet valued";
+
+/// A runner by its plain name, as the person knows it.
+fn runner_name(runner: &str) -> String {
+    crate::module_names::label(runner).into()
+}
+
+/// What the fleet calls the ids Astrocyte keys attribution splits by:
+/// Alfonsos, projects and workspaces. An id the fleet doesn't list, such as
+/// a retired Alfonso's, shows as itself.
+#[derive(Default)]
+pub struct Names {
+    // The Runs tab names its rows and filter choices by the same ids.
+    pub(super) alfonsos: HashMap<String, String>,
+    pub(super) projects: HashMap<String, String>,
+    pub(super) workspaces: HashMap<String, String>,
+}
+
+impl Names {
+    /// Names of the Alfonsos, projects and workspaces the fleet last reported.
+    pub fn of(fleet: &crate::wire::fleet::Fleet) -> Names {
+        let mut names = Names::default();
+        for agent in fleet.agents.values() {
+            names
+                .alfonsos
+                .insert(agent.agent_id.clone(), agent.display_name.clone());
+            // `Presence` may gain variants; only a present value names one.
+            if let Presence::Present(project) = &agent.project {
+                names
+                    .projects
+                    .insert(project.id.clone(), project.name.clone());
+            }
+            if let Presence::Present(workspace) = &agent.workspace {
+                names
+                    .workspaces
+                    .insert(workspace.id.clone(), workspace.name.clone());
+            }
+        }
+        names
+    }
+}
+
+/// The id a Fonso group carries, without inferring one from its display name.
+fn agent_id(grouping: Grouping, key: &Key) -> Option<&str> {
+    match (grouping, key) {
+        (Grouping::Alfonso | Grouping::ParentAlfonso, Key::Named(id)) => Some(id),
+        _ => None,
+    }
+}
+
+/// A group key as the rest of the app names it: Alfonsos, projects and
+/// workspaces as the fleet names them, programs, runners and providers by
+/// their names, a kind of payment or workload in words, other keys as
+/// Astrocyte sends them.
+pub(super) fn display(grouping: Grouping, key: &Key, names: &Names) -> String {
+    let Key::Named(name) = key else {
+        // Astrocyte names no runner for a call that none ran: one from a
+        // person's own sessions, which it reads from their files.
+        if grouping == Grouping::Runner {
+            return "Outside a runner".into();
+        }
+        // A null attribution key covers calls no publisher attributed and
+        // calls whose attribution names nothing for this dimension (a
+        // delegated worker's calls name the Alfonso that launched it, not one
+        // of their own), so it can't say which.
+        match grouping {
+            Grouping::Alfonso if key == &Key::Unknown => return "No Fonso named".into(),
+            Grouping::ParentAlfonso if key == &Key::Unknown => {
+                return "No delegating Fonso named".into();
+            }
+            Grouping::Workload if key == &Key::Unknown => return "No workload named".into(),
+            Grouping::ProjectId if key == &Key::Unknown => return "No project named".into(),
+            Grouping::Workspace if key == &Key::Unknown => return "No workspace named".into(),
+            _ => {}
+        }
+        return key.label().to_string();
+    };
+    let named = |by: &HashMap<String, String>| by.get(name).unwrap_or(name).clone();
+    match grouping {
+        Grouping::Alfonso | Grouping::ParentAlfonso => named(&names.alfonsos),
+        Grouping::ProjectId => named(&names.projects),
+        Grouping::Workspace => named(&names.workspaces),
+        Grouping::Producer | Grouping::Harness => crate::panes::runs::harness_name(name),
+        Grouping::Runner => runner_name(name),
+        Grouping::Provider => super::provider_name(name),
+        // Astrocyte's own names for calls no single plan covers.
+        Grouping::Plan => match name.as_str() {
+            "api" => "API keys".into(),
+            "none" => "No plan".into(),
+            "pending" => NOT_VALUED.into(),
+            "pool_conflict" => "More than one plan".into(),
+            _ => name.clone(),
+        },
+        Grouping::PlanAccount if name == "account_unknown" => "Account not known".into(),
+        Grouping::ChargeBasis | Grouping::WorkClass | Grouping::Workload => {
+            let words = name.replace('_', " ");
+            let mut chars = words.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        }
+        _ => name.clone(),
+    }
+}
+
+/// The hint above spend when no dimension is held to one value.
+pub const DRILL_HINT: &str = "Press a row, a legend entry or a cell to look closer at it.";
+/// The first button in the trail back to the whole fleet.
+pub const ALL_WORK: &str = "All work";
+/// The spoken label of the trail's first button.
+pub const ALL_WORK_LABEL: &str = "All work: back to the whole fleet";
+/// The caption beside the trail's back shortcut.
+pub const BACK: &str = "Back";
+/// The key hint that accompanies Back.
+pub const BACK_HINT: &str = "⌫";
+/// The mark between steps in the trail.
+pub const TRAIL_SEPARATOR: &str = "›";
+/// The mark on the button that drops one step.
+pub const TRAIL_DROP: &str = "×";
+
+/// One step shown in the trail, with the words spoken by its remove button.
+pub struct TrailStep {
+    /// The group the step holds a dimension to.
+    pub name: String,
+    /// What a screen reader says for the step's remove button.
+    pub drop_label: String,
+}
+
+/// The trail of dimensions held to one value, in the order they were picked.
+pub fn trail(analytics: &Analytics, names: &Names) -> Vec<TrailStep> {
+    analytics
+        .drills
+        .iter()
+        .map(|drill| {
+            let key = drill.value.clone().map_or(Key::Unknown, Key::Named);
+            let name = format!(
+                "{}: {}",
+                split_label(drill.grouping),
+                display(drill.grouping, &key, names)
+            );
+            TrailStep {
+                drop_label: format!("Stop holding {name}"),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// What the heading above an Alfonso's or model's page shows and says aloud.
+pub struct PageHeading {
+    pub name: String,
+    /// What the page gathers, such as "Every Alfonso's work on this model".
+    pub detail: &'static str,
+    /// Name and detail as one spoken line.
+    pub label: String,
+}
+
+/// The whole fleet doesn't need a heading below the trail; a named page does.
+pub fn page_heading(analytics: &Analytics, names: &Names) -> Option<PageHeading> {
+    let (grouping, value, detail) = match analytics.page() {
+        Page::Fleet => return None,
+        Page::Alfonso(value) => (
+            Grouping::Alfonso,
+            value,
+            "Its own work and the work it delegated, by workload",
+        ),
+        Page::Model(value) => (Grouping::Model, value, "Every Fonso's work on this model"),
+    };
+    let name = display(grouping, &value.map_or(Key::Unknown, Key::Named), names);
+    Some(PageHeading {
+        label: format!("{name}: {detail}"),
+        name,
+        detail,
+    })
+}
+
+fn read<'a>(
+    analytics: &'a Analytics,
+    key: &ReportKey,
+    unlinked: bool,
+) -> Result<&'a Report, Notice<'a>> {
+    read_or_notice(
+        analytics.reports.get(key),
+        unlinked,
+        "Spend appears once the app reaches CortexKit.",
+        "Reading the ledger…",
+    )
+}
+
+/// A row that looks closer at a group when pressed, and whether it is selected.
+#[derive(Clone)]
+pub struct Pick {
+    /// What a press on the row looks closer at.
+    pub target: Target,
+    /// The keyboard's pick stands on this row.
+    pub selected: bool,
+}
+
+fn pick(analytics: &Analytics, target: Target) -> Pick {
+    Pick {
+        selected: analytics.picked.as_ref() == Some(&target),
+        target,
+    }
+}
+
+/// What a row opens. Other contains several groups and opens none.
+pub(super) fn target(place: Place, grouping: Grouping, key: &Key) -> Option<Target> {
+    (*key != Key::Other).then(|| Target {
+        place,
+        steps: vec![(grouping, key.clone())],
+    })
+}
+
+/// The meaning of a change, so a caller can choose a matching colour.
+pub enum Tone {
+    Quiet,
+    Neutral,
+    Good,
+    Warning,
+}
+
+fn movement(metric: Metric, by: f64) -> Tone {
+    match metric {
+        Metric::Saved if by >= 0. => Tone::Good,
+        Metric::Saved => Tone::Warning,
+        m if m.money() && by > 0. => Tone::Warning,
+        m if m.money() => Tone::Good,
+        _ => Tone::Neutral,
+    }
+}
+
+/// The value, lower-bound mark and previous-period change on one Overview card.
+pub struct MetricCard {
+    pub metric: Metric,
+    /// The chart and the lists show this card's metric.
+    pub selected: bool,
+    /// The figure, or the words for one that is not valued yet.
+    pub value: String,
+    /// The card as a screen reader says it.
+    pub label: String,
+    /// Whether the value is a number rather than an explanation of missing valuation.
+    pub valued: bool,
+    /// "at least", when the figure is a lower bound.
+    pub bound: Option<&'static str>,
+    /// The change from the period before, such as "+12% vs before", and
+    /// /// whether it is good or bad news.
+    pub comparison: Option<(String, Tone)>,
+}
+
+fn metric_card(
+    metric: Metric,
+    selected: bool,
+    now: &Figures,
+    before: Option<&Figures>,
+    currency: &str,
+) -> MetricCard {
+    let value = now.amount(metric, currency);
+    let bound = value.is_some() && now.bound(metric);
+    let comparison = before.zip(value).and_then(|(before, value)| {
+        let then = before.amount(metric, currency)?;
+        Some(if then == 0. {
+            ("no use before".to_string(), Tone::Quiet)
+        } else {
+            let share = (value - then) / then.abs();
+            let sign = if share >= 0. { "+" } else { "\u{2212}" };
+            let words = format!("{sign}{} vs before", crate::model::percent(share.abs()));
+            (words, movement(metric, share))
+        })
+    });
+    let shown = value.map_or_else(
+        || NOT_VALUED.to_string(),
+        |value| figure(metric, value, currency),
+    );
+    let label = format!(
+        "{}: {}{}",
+        metric.label(),
+        if bound { "at least " } else { "" },
+        spoken(&shown)
+    );
+    MetricCard {
+        metric,
+        selected,
+        label,
+        value: shown,
+        valued: value.is_some(),
+        bound: bound.then_some("at least"),
+        comparison,
+    }
+}
+
+/// The colour slot shared by a named group and its bar; unnamed groups use grey.
+#[derive(Clone, Copy)]
+pub enum Series {
+    Named(usize),
+    Unnamed,
+}
+
+fn series_color(index: usize, key: &Key) -> Series {
+    match key {
+        Key::Named(_) => Series::Named(index),
+        _ => Series::Unnamed,
+    }
+}
+
+/// The words and key on a control that steps through choices.
+pub struct Stepper {
+    /// The choice shown.
+    pub value: &'static str,
+    /// The key that steps to the next choice.
+    pub key: &'static str,
+    /// The control as a screen reader says it, with its key.
+    pub label: String,
+}
+
+fn stepper(value: &'static str, key: &'static str) -> Stepper {
+    Stepper {
+        value,
+        key,
+        label: format!("{value}, press {key} for the next"),
+    }
+}
+
+/// The Overview switch that adds the period before to the figures and the plot.
+pub struct CompareSwitch {
+    pub words: &'static str,
+    /// The key that turns it on and off.
+    pub key: &'static str,
+    pub on: bool,
+}
+
+/// A single stack in the plot, with its visible and spoken inspection text.
+pub struct ChartBar {
+    /// Fraction of the whole plot's height.
+    pub height: f32,
+    /// From top to bottom, each with its fraction of the stack's height.
+    pub segments: Vec<(Series, f32)>,
+    /// What the stack shows under the pointer: its slot and each series' figure.
+    pub tooltip: String,
+    /// The same, as a screen reader says it.
+    pub label: String,
+}
+
+/// One interval in the plot, even if no calls fell in it.
+pub struct ChartSlot {
+    /// The slot's date or hour under the plot. Empty where labels are thinned
+    /// /// out so that they do not run into each other.
+    pub axis: String,
+    /// None when no call fell in the slot.
+    pub bar: Option<ChartBar>,
+}
+
+/// A key to the colours of the Overview chart, or a row to look closer at.
+pub struct LegendEntry {
+    /// Also the spoken label.
+    pub name: String,
+    pub series: Series,
+    pub pick: Option<Pick>,
+}
+
+/// The Overview plot and the controls and labels attached to it.
+pub struct Chart {
+    /// The metric and its interval, such as "Deduced cost per day".
+    pub title: String,
+    /// The word between the title and the split control: "by".
+    pub split_prefix: &'static str,
+    pub split: Stepper,
+    pub compare: CompareSwitch,
+    /// Scale labels from the top of the plot down to zero.
+    pub scale: [String; 3],
+    pub slots: Vec<ChartSlot>,
+    /// Points on the line of the period before, in fractions across and down the plot.
+    pub previous: Vec<(f32, f32)>,
+    pub legend: Vec<LegendEntry>,
+    /// The legend's entry for the comparison line, while Compare is on.
+    pub previous_legend: Option<&'static str>,
+}
+
+struct Slot {
+    start: i64,
+    end: i64,
+}
+
+// Include every day or hour even when it held no work.
+fn slots(span: Span, now: DateTime<Zone>, hourly: bool) -> Vec<Slot> {
+    let (from, to) = span.bounds(now);
+    let mut slots = Vec::new();
+    if hourly {
+        let hour = 60 * 60 * 1000;
+        let mut start = from;
+        while start < to {
+            slots.push(Slot {
+                start,
+                end: start + hour,
+            });
+            start += hour;
+        }
+        return slots;
+    }
+    let zone = now.timezone();
+    let mut day = zone
+        .timestamp_millis_opt(from)
+        .single()
+        .map_or(now.date_naive(), |at| at.date_naive());
+    while let Some(start) = super::range::midnight(&zone, day) {
+        if start >= to {
+            break;
+        }
+        let next = day.checked_add_days(Days::new(1)).unwrap_or(day);
+        let end = super::range::midnight(&zone, next).unwrap_or(start + 24 * 60 * 60 * 1000);
+        if start < end {
+            slots.push(Slot { start, end });
+        }
+        if next == day {
+            break;
+        }
+        day = next;
+    }
+    slots
+}
+
+/// A bucket's start on this computer's clock, such as “14:00” or “9 Nov”.
+pub(super) fn bucket_words(at_ms: i64, span: Span, zone: Zone) -> String {
+    let Some(at) = zone.at(at_ms) else {
+        return String::new();
+    };
+    match span {
+        Span::Today => at.format("%H:%M").to_string(),
+        _ => at.format("%-d %b").to_string(),
+    }
+}
+
+fn chart(
+    analytics: &Analytics,
+    names: &Names,
+    stack: &Stack,
+    before: Option<&[(i64, i64, f64)]>,
+    currency: &str,
+    now: DateTime<Zone>,
+    by_day: bool,
+) -> Chart {
+    let metric = analytics.metric;
+    let split = analytics.split();
+    let days = analytics.span.days(now.date_naive());
+    let hourly = days == 1 && !by_day;
+    let slots = slots(analytics.span, now, hourly);
+    let slot_of = |at| {
+        slots
+            .iter()
+            .position(|slot| slot.start <= at && at < slot.end)
+    };
+    let mut totals = vec![0.; slots.len()];
+    let mut values = vec![None; slots.len()];
+    for bar in &stack.bars {
+        if let Some(i) = slot_of(bar.start_ms) {
+            totals[i] += bar.values.iter().sum::<f64>();
+            let (values, bound) =
+                values[i].get_or_insert_with(|| (vec![0.; bar.values.len()], false));
+            for (total, part) in values.iter_mut().zip(&bar.values) {
+                *total += part;
+            }
+            *bound |= bar.bound;
+        }
+    }
+    // Keep the same local hour or day after crossing a clock change.
+    let mut past = vec![None; slots.len()];
+    for &(start, _, value) in before.unwrap_or_default() {
+        if let Some(i) = later(&now.timezone(), start, days).and_then(slot_of) {
+            *past[i].get_or_insert(0.) += value;
+        }
+    }
+    let top = totals
+        .iter()
+        .chain(past.iter().flatten())
+        .fold(0_f64, |a, b| a.max(*b));
+    let colors: Vec<_> = stack
+        .keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| series_color(i, key))
+        .collect();
+    let legend: Vec<_> = stack
+        .keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| LegendEntry {
+            name: display(split, key, names),
+            series: colors[i],
+            pick: target(Place::Legend, split, key).map(|t| pick(analytics, t)),
+        })
+        .collect();
+    let every = (slots.len() / 8).max(1);
+    let count = slots.len().max(1) as f32;
+    let slots = slots
+        .into_iter()
+        .enumerate()
+        .map(|(i, slot)| {
+            let start = bucket_words(
+                slot.start,
+                if hourly { Span::Today } else { Span::Week },
+                now.timezone(),
+            );
+            let bar = values[i].as_ref().map(|(values, bound)| {
+                let mut lines = vec![format!(
+                    "{start}{}{}",
+                    if *bound { ": at least " } else { ": " },
+                    figure(metric, totals[i], currency)
+                )];
+                for (entry, value) in legend.iter().zip(values) {
+                    if *value > 0. {
+                        lines.push(format!(
+                            "{}: {}",
+                            entry.name,
+                            figure(metric, *value, currency)
+                        ));
+                    }
+                }
+                if let Some(then) = past[i] {
+                    lines.push(format!("Period before: {}", figure(metric, then, currency)));
+                }
+                ChartBar {
+                    height: if top > 0. {
+                        (totals[i] / top) as f32
+                    } else {
+                        0.
+                    },
+                    segments: values
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .filter(|(_, v)| **v > 0.)
+                        .map(|(k, v)| (colors[k], (v / totals[i].max(f64::MIN_POSITIVE)) as f32))
+                        .collect(),
+                    tooltip: lines.join("\n"),
+                    label: lines.join(", "),
+                }
+            });
+            ChartSlot {
+                axis: if i % every == 0 { start } else { String::new() },
+                bar,
+            }
+        })
+        .collect();
+    let previous = if top > 0. {
+        past.iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.map(|v| ((i as f32 + 0.5) / count, 1. - (v / top) as f32)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let per = if hourly { "hour" } else { "day" };
+    Chart {
+        title: format!("{} per {per}", metric.label()),
+        split_prefix: "by",
+        split: stepper(split_label(split), "s"),
+        compare: CompareSwitch {
+            words: "Compare with the period before",
+            key: "c",
+            on: analytics.compare,
+        },
+        scale: [top, top / 2., 0.].map(|value| figure(metric, value, currency)),
+        slots,
+        previous,
+        legend,
+        previous_legend: before.is_some().then_some("┄ Period before"),
+    }
+}
+
+/// How many of the span's calls a publisher attributed, under a split by
+/// Alfonso, workload, project or workspace. The split's "No … named" group
+/// can't tell those apart from attributed calls that name nothing for it, so
+/// this says how much of the work isn't attributed at all. Astrocyte counts
+/// every call in the span here, whatever the report's filters keep.
+fn coverage(report: &Report) -> Option<String> {
+    let counts = report.attribution_coverage.as_ref()?;
+    let calls = |n: u64| figure(Metric::Calls, n as f64, "USD");
+    let total = counts.attributed_calls + counts.unattributed_calls;
+    let words = match (counts.unattributed_calls, total) {
+        (0, 1) => "The span\u{2019}s 1 call is attributed.".into(),
+        (0, _) => format!(
+            "All of the span\u{2019}s {} calls are attributed.",
+            calls(total)
+        ),
+        (rest, _) => format!(
+            "{} of the span\u{2019}s {} {} attributed. The other {} {} no Fonso, workload, project or workspace named.",
+            calls(counts.attributed_calls),
+            calls(total),
+            match (counts.attributed_calls, total) {
+                (_, 1) => "call is",
+                (1, _) => "calls is",
+                _ => "calls are",
+            },
+            calls(rest),
+            if rest == 1 { "has" } else { "have" },
+        ),
+    };
+    Some(words)
+}
+
+/// What the valued figures leave out, one quiet line each: work Astrocyte
+/// hasn't valued yet, plan fees no work in the span carried, and plans whose
+/// fees aren't part of the estimate of what the fleet paid.
+fn valuation_notes(report: &Report, now: &Figures) -> Vec<String> {
+    let mut lines = Vec::new();
+    if now.list_value == Some(Valuation::Pending) {
+        lines.push(
+            concat!(
+                crate::module_name!(ASTROCYTE),
+                " is still valuing this span\u{2019}s work at API list prices."
+            )
+            .to_string(),
+        );
+    }
+    if let Some(fees) = usd_fee_diagnostics(report) {
+        if let Some(nanos) = fees.unspread_nanos.filter(|nanos| *nanos > 0) {
+            lines.push(format!(
+                "Plan fees with no work recorded under the plan's account: {}",
+                crate::model::money("USD", nanos)
+            ));
+        }
+        let plans = |count: u64| {
+            if count == 1 {
+                "1 plan".to_string()
+            } else {
+                format!("{count} plans")
+            }
+        };
+        if let Some(count) = fees.non_usd_plans.filter(|count| *count > 0) {
+            lines.push(format!(
+                "{} paid in another currency {} in the deduced cost.",
+                plans(count),
+                if count == 1 {
+                    "isn\u{2019}t"
+                } else {
+                    "aren\u{2019}t"
+                }
+            ));
+        }
+        if let Some(count) = fees.conflict_plans.filter(|count| *count > 0) {
+            lines.push(format!(
+                "{} could belong to more than one plan, so {} fees are counted as unused.",
+                plans(count),
+                if count == 1 { "its" } else { "their" }
+            ));
+        }
+    }
+    lines
+}
+
+/// One group in a ranked list, named and sized over the shown period.
+pub struct RankedRow {
+    pub name: String,
+    /// The Fonso id when this row is one of the Fonso groups.
+    pub agent: Option<String>,
+    /// The group's figure over the span.
+    pub value: String,
+    /// Its share of the total, such as "25%".
+    pub share_words: String,
+    /// The row as a screen reader says it.
+    pub label: String,
+    /// Fraction of the list's total, used as the width of this group's bar.
+    pub share: f32,
+    /// The colour of the row's share bar.
+    pub series: Series,
+    pub pick: Option<Pick>,
+}
+
+/// A link to see the remaining groups of a ranked list in Explore.
+pub struct More {
+    /// Both the visible and spoken text.
+    pub words: String,
+    /// The dimensions Explore will open with: down, then across.
+    pub dimensions: (Grouping, Grouping),
+}
+
+impl More {
+    /// Applies the Explore choice the link offers and opens that tab.
+    pub fn open(dimensions: (Grouping, Grouping), analytics: &mut Analytics) {
+        analytics.explore = Some(dimensions);
+        analytics.tab = Tab::Explore;
+    }
+}
+
+/// A ranked list's rows, and the link below them when more groups exist.
+pub struct RankedRows {
+    pub rows: Vec<RankedRow>,
+    pub more: Option<More>,
+}
+
+/// One Overview card listing the largest groups under a dimension.
+pub struct RankedList<'a> {
+    pub grouping: Grouping,
+    /// Where this list differs from the main figures, or uses an older read.
+    pub computers: Option<super::coverage::Line>,
+    pub title: &'static str,
+    /// The metric's name, at the far end of the card's heading.
+    pub metric: &'static str,
+    pub body: Result<RankedRows, Notice<'a>>,
+}
+
+fn ranked_list<'a>(
+    analytics: &'a Analytics,
+    grouping: Grouping,
+    names: &Names,
+    currency: &str,
+) -> RankedList<'a> {
+    let metric = analytics.metric;
+    let title = match grouping {
+        Grouping::Alfonso => "Fonsos",
+        Grouping::Workload => "Workloads",
+        Grouping::Model => "Models",
+        Grouping::ProjectId => "Projects",
+        Grouping::Provider => "Providers",
+        Grouping::Harness => "Programs",
+        other => split_label(other),
+    };
+    let body =
+        read_or_notice(analytics.list_report(grouping), false, "", "Reading…").map(|report| {
+            let ranked = ranked(report, grouping, metric, currency);
+            let total: f64 = ranked.iter().map(|(_, f)| f.value(metric, currency)).sum();
+            let more = ranked.len().saturating_sub(LIST_ROWS);
+            let rows = ranked
+                .into_iter()
+                .take(LIST_ROWS)
+                .enumerate()
+                .map(|(i, (key, figures))| {
+                    let value = figures.value(metric, currency);
+                    let share = if total > 0. { value / total } else { 0. };
+                    let value = match figures.amount(metric, currency) {
+                        Some(amount) => format!(
+                            "{}{}",
+                            if figures.bound(metric) { "≥ " } else { "" },
+                            figure(metric, amount, currency)
+                        ),
+                        None => NOT_VALUED.into(),
+                    };
+                    let name = display(grouping, &key, names);
+                    let share_words = crate::model::percent(share);
+                    RankedRow {
+                        label: format!("{name}: {}, {share_words}", spoken(&value)),
+                        name,
+                        agent: agent_id(grouping, &key).map(str::to_owned),
+                        value,
+                        share_words,
+                        share: share as f32,
+                        series: series_color(i, &key),
+                        pick: target(Place::List(grouping), grouping, &key)
+                            .map(|t| pick(analytics, t)),
+                    }
+                })
+                .collect();
+            let more = (more > 0).then(|| {
+                let (_, across) = analytics.explore();
+                let across = if across == grouping {
+                    next_split(grouping)
+                } else {
+                    across
+                };
+                More {
+                    words: format!("{more} more in Explore"),
+                    dimensions: (grouping, across),
+                }
+            });
+            RankedRows { rows, more }
+        });
+    RankedList {
+        grouping,
+        computers: analytics.reports.difference(
+            &analytics.key(vec![analytics.split()], false, RowUse::Buckets),
+            &analytics.list_key(grouping),
+        ),
+        title,
+        metric: metric.label(),
+        body,
+    }
+}
+
+/// One group on the biggest changes card, with its previous and current figures.
+pub struct ChangeRow {
+    pub name: String,
+    /// The Fonso id when the Overview is split by Fonso.
+    pub agent: Option<String>,
+    /// Previous and current figures, joined by an arrow.
+    pub from_to: String,
+    /// The signed change, such as "+$3.10".
+    pub value: String,
+    /// The row as a screen reader says it, with the figure before and now.
+    pub label: String,
+    /// Whether the change is good or bad news.
+    pub tone: Tone,
+    pub pick: Option<Pick>,
+}
+
+/// The biggest changes by the Overview's split, even when comparison is off.
+pub struct Changes<'a> {
+    pub title: &'static str,
+    /// The split and the stretch compared, beside the title.
+    pub detail: String,
+    pub previous_computers: Option<super::coverage::Line>,
+    pub body: Result<Vec<ChangeRow>, Notice<'a>>,
+}
+
+const DIFFERENT_COMPUTERS: &str = "Can’t compare periods that include different computers.";
+
+fn changes_card<'a>(
+    analytics: &'a Analytics,
+    names: &Names,
+    currency: &str,
+    now: DateTime<Zone>,
+) -> Changes<'a> {
+    let split = analytics.split();
+    let metric = analytics.metric;
+    let whole = if analytics.span.days(now.date_naive()) == 1
+        && !analytics.reports.used_daily_fallback(&analytics.key(
+            vec![split],
+            true,
+            RowUse::Buckets,
+        ))
+        && !analytics.reports.used_daily_fallback(&analytics.key(
+            vec![split],
+            false,
+            RowUse::Buckets,
+        )) {
+        "whole hours"
+    } else {
+        "whole days"
+    };
+    let main = analytics.key(vec![split], false, RowUse::Buckets);
+    let previous = analytics.key(vec![split], true, RowUse::Buckets);
+    let body = match analytics.changes(now) {
+        None => match analytics.reports.get(&previous) {
+            Some(Err(reason)) => Err(Notice::Failed(reason)),
+            Some(Ok(_)) => Err(Notice::Failed(DIFFERENT_COMPUTERS)),
+            _ => Err(Notice::Unread("Reading the period before…")),
+        },
+        Some(changes) if changes.is_empty() => Err(Notice::Empty("Nothing moved.")),
+        Some(changes) => Ok(changes
+            .into_iter()
+            .map(|change| {
+                let name = display(split, &change.key, names);
+                let moved = change.now - change.before;
+                let sign = if moved >= 0. { "+" } else { "−" };
+                // An estimate's mark goes before the sign: “≈ +$3.10”.
+                let size = figure(metric, moved.abs(), currency);
+                let value = match size.strip_prefix("≈ ") {
+                    Some(money) => format!("≈ {sign}{money}"),
+                    None => format!("{sign}{size}"),
+                };
+                let then = figure(metric, change.before, currency);
+                let now = figure(metric, change.now, currency);
+                ChangeRow {
+                    label: format!(
+                        "{name}: {}, from {} to {}",
+                        spoken(&value),
+                        spoken(&then),
+                        spoken(&now)
+                    ),
+                    name,
+                    agent: agent_id(split, &change.key).map(str::to_owned),
+                    from_to: format!("{then} → {now}"),
+                    value,
+                    tone: movement(metric, moved),
+                    pick: target(Place::Changes, split, &change.key).map(|t| pick(analytics, t)),
+                }
+            })
+            .collect()),
+    };
+    Changes {
+        title: "Biggest changes",
+        previous_computers: analytics.reports.difference(&main, &previous),
+        detail: format!(
+            "{} · {whole}, against the period before",
+            split_label(split)
+        ),
+        body,
+    }
+}
+
+/// The Overview's cards, chart, ranked lists and notes after its main report answers.
+pub struct Overview<'a> {
+    pub cards: [MetricCard; 6],
+    pub computers: Option<super::coverage::Line>,
+    pub comparison_note: Option<super::coverage::Line>,
+    pub valuation_notes: Vec<String>,
+    /// Why the latest main report failed, when a previous answer is still shown.
+    pub stale: Option<String>,
+    pub coverage: Option<String>,
+    pub grain_note: Option<&'static str>,
+    pub chart: Chart,
+    pub lists: Vec<RankedList<'a>>,
+    pub changes: Changes<'a>,
+}
+
+/// The Overview's data in drawing order. Before the main read succeeds, the
+/// heading and drill trail can still be shown above the returned notice.
+pub fn overview<'a>(
+    analytics: &'a Analytics,
+    names: &Names,
+    unlinked: bool,
+    now: DateTime<Zone>,
+) -> Result<Overview<'a>, Notice<'a>> {
+    let split = analytics.split();
+    let key = analytics.key(vec![split], false, RowUse::Buckets);
+    let main = read(analytics, &key, unlinked)?;
+    let currency = currency(main);
+    let metric = analytics.metric;
+    let previous_key = analytics.key(Vec::new(), true, RowUse::Buckets);
+    let previous = analytics
+        .compare
+        .then(|| analytics.reports.get(&previous_key))
+        .flatten()
+        .and_then(|read| read.as_ref().ok());
+    let mismatch = previous.is_some()
+        && !analytics
+            .reports
+            .comparable(analytics.computers(), &key, &previous_key);
+    let previous = previous.filter(|_| !mismatch);
+    let previous_by_day =
+        previous.is_some() && analytics.reports.used_daily_fallback(&previous_key);
+    let by_day = analytics.reports.used_daily_fallback(&key) || previous_by_day;
+    let comparison_note = if mismatch {
+        let mut words = DIFFERENT_COMPUTERS.to_owned();
+        if let Some(line) = analytics.reports.difference(&key, &previous_key) {
+            words.push_str(&format!(" Previous period: {}", line.words));
+        }
+        Some(super::coverage::Line {
+            words,
+            warning: true,
+        })
+    } else if analytics.compare {
+        analytics
+            .reports
+            .difference(&key, &previous_key)
+            .map(|mut line| {
+                line.words = format!("Previous period: {}", line.words);
+                line
+            })
+    } else {
+        None
+    };
+    let (figures, before) = match previous {
+        Some(previous) => {
+            let (now, before) =
+                compared_with_grain(analytics.span, main, previous, now, previous_by_day);
+            (now, Some(before))
+        }
+        None => (totals(main), None),
+    };
+    let stack = stack(main, split, metric, &currency, TOP);
+    let before_line = previous.map(|report| series(report, metric, &currency));
+    Ok(Overview {
+        computers: analytics
+            .reports
+            .coverage(&key)
+            .and_then(super::coverage::line),
+        comparison_note,
+        cards: Metric::ALL
+            .map(|m| metric_card(m, m == metric, &figures, before.as_ref(), &currency)),
+        valuation_notes: valuation_notes(main, &figures),
+        stale: analytics
+            .reports
+            .failed(&key)
+            .map(|reason| format!("Showing the last read. The latest failed: {reason}")),
+        coverage: coverage(main),
+        grain_note: by_day
+            .then_some("Shown by the day because this span is too detailed by the hour."),
+        chart: chart(
+            analytics,
+            names,
+            &stack,
+            before_line.as_deref(),
+            &currency,
+            now,
+            by_day,
+        ),
+        lists: analytics
+            .lists()
+            .into_iter()
+            .map(|grouping| ranked_list(analytics, grouping, names, &currency))
+            .collect(),
+        changes: changes_card(analytics, names, &currency, now),
+    })
+}
+
+/// A dimension in Explore's menu, with its visible name and selected state.
+pub struct Dimension {
+    pub grouping: Grouping,
+    pub name: &'static str,
+    pub selected: bool,
+}
+
+/// The control, tooltip and menu for one dimension of Explore's table.
+pub struct DimensionPicker {
+    /// "Rows" or "Columns".
+    pub heading: &'static str,
+    /// The dimension chosen.
+    pub name: &'static str,
+    pub tooltip: String,
+    /// The control as a screen reader says it, with its key.
+    pub label: String,
+    pub choices: Vec<Dimension>,
+}
+
+fn dimension_picker(
+    heading: &'static str,
+    picked: Grouping,
+    other: Grouping,
+    key: &str,
+) -> DimensionPicker {
+    let name = split_label(picked);
+    DimensionPicker {
+        heading,
+        name,
+        tooltip: format!("Pick from the list, or press {key} for the next"),
+        label: format!("{name}, press {key} for the next"),
+        choices: SPLITS
+            .into_iter()
+            .filter(|g| *g != other)
+            .map(|grouping| Dimension {
+                grouping,
+                name: split_label(grouping),
+                selected: grouping == picked,
+            })
+            .collect(),
+    }
+}
+
+/// A column name or row name that can be pressed to hold its dimension.
+pub struct ExploreHeading {
+    pub name: String,
+    /// The Fonso id when this heading names a Fonso group.
+    pub agent: Option<String>,
+    pub pick: Option<Pick>,
+}
+
+/// One cell of Explore's table: pressing it holds both of its dimensions.
+pub struct ExploreCell {
+    /// The figure where the row's group meets the column's.
+    pub value: String,
+    /// The cell as a screen reader says it, with both groups' names.
+    pub label: String,
+    /// The share of the largest cell, for the cell's shading.
+    pub weight: Option<f64>,
+    pub pick: Option<Pick>,
+}
+
+/// One row of Explore's table, with its group name, cells and total.
+pub struct ExploreRow {
+    pub heading: ExploreHeading,
+    pub cells: Vec<ExploreCell>,
+    pub total: String,
+}
+
+/// Explore's pivot table and the attribution line above it.
+pub struct ExploreTable {
+    /// How much of the span's work names a group, above the table.
+    pub coverage: Option<String>,
+    /// The figure picked, or the whole table's, which Show runs opens.
+    pub path: ExplorePath,
+    /// The top-left cell: which dimension runs down and which across.
+    pub corner: String,
+    pub columns: Vec<ExploreHeading>,
+    pub rows: Vec<ExploreRow>,
+    pub total_heading: &'static str,
+    /// Each column's total, under the rows.
+    pub column_totals: Vec<String>,
+    /// The total of the whole table.
+    pub total: String,
+}
+
+/// The line above Explore's table: the figure the keyboard picked, by its
+/// row's and column's names, or the table's total with nothing picked; and
+/// the steps down a Show runs from it adds to the trail. A row's name and a
+/// column's are their totals: no step for the axis they total.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExplorePath {
+    /// The row's name, the column's, or Total.
+    pub name: String,
+    /// The Fonso id behind the primary name, if it names one.
+    pub agent: Option<String>,
+    /// The column's name beside a cell's row.
+    pub detail: Option<String>,
+    /// The Fonso id behind the secondary name, if it names one.
+    pub detail_agent: Option<String>,
+    pub figure: String,
+    /// The line as a screen reader says it.
+    pub label: String,
+    pub steps: Vec<(Grouping, Key)>,
+}
+
+/// Explore's controls remain visible while its table is unread or failed.
+pub struct Explore<'a> {
+    pub computers: Option<super::coverage::Line>,
+    pub rows: DimensionPicker,
+    pub columns: DimensionPicker,
+    pub values_heading: &'static str,
+    pub metric: Stepper,
+    pub table: Result<ExploreTable, Notice<'a>>,
+}
+
+/// One cell's drill, except where a side is the aggregate Other group.
+pub(super) fn cell_target(
+    down: Grouping,
+    row: &Key,
+    across: Grouping,
+    column: &Key,
+) -> Option<Target> {
+    (*row != Key::Other && *column != Key::Other).then(|| Target {
+        place: Place::Cell {
+            row: row.clone(),
+            column: Some(column.clone()),
+        },
+        steps: vec![(down, row.clone()), (across, column.clone())],
+    })
+}
+
+/// Explore's table and the choices of what goes down, across and into it.
+pub fn explore<'a>(analytics: &'a Analytics, names: &Names, unlinked: bool) -> Explore<'a> {
+    let (down, across) = analytics.explore();
+    let metric = analytics.metric;
+    let key = analytics.explore_key();
+    let table = read(analytics, &key, unlinked).map(|report| {
+        let currency = currency(report);
+        let table = table(report, down, across, metric, &currency, EXPLORE_SIZE);
+        let top = table.cells.iter().flatten().fold(0_f64, |a, b| a.max(*b));
+        let columns: Vec<_> = table
+            .columns
+            .iter()
+            .map(|key| ExploreHeading {
+                name: display(across, key, names),
+                agent: agent_id(across, key).map(str::to_owned),
+                pick: target(Place::Column(key.clone()), across, key).map(|t| pick(analytics, t)),
+            })
+            .collect();
+        let rows: Vec<ExploreRow> = table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| {
+                let name = display(down, row, names);
+                let heading = ExploreHeading {
+                    name: name.clone(),
+                    agent: agent_id(down, row).map(str::to_owned),
+                    pick: target(
+                        Place::Cell {
+                            row: row.clone(),
+                            column: None,
+                        },
+                        down,
+                        row,
+                    )
+                    .map(|t| pick(analytics, t)),
+                };
+                let cells = table.cells[r]
+                    .iter()
+                    .enumerate()
+                    .map(|(c, v)| {
+                        let value = if *v > 0. {
+                            figure(metric, *v, &currency)
+                        } else {
+                            String::new()
+                        };
+                        let spoken_value = if value.is_empty() {
+                            "none".into()
+                        } else {
+                            spoken(&value)
+                        };
+                        ExploreCell {
+                            label: format!("{name}, {}: {spoken_value}", columns[c].name),
+                            value,
+                            weight: (top > 0. && *v > 0.).then(|| v / top),
+                            pick: cell_target(down, row, across, &table.columns[c])
+                                .map(|t| pick(analytics, t)),
+                        }
+                    })
+                    .collect();
+                ExploreRow {
+                    heading,
+                    cells,
+                    total: figure(metric, table.row_totals[r], &currency),
+                }
+            })
+            .collect();
+        let column_totals: Vec<String> = table
+            .column_totals
+            .iter()
+            .map(|v| figure(metric, *v, &currency))
+            .collect();
+        let total = figure(metric, table.row_totals.iter().sum(), &currency);
+        let cell = |r: usize, c: usize| figure(metric, table.cells[r][c], &currency);
+        let path = explore_path(analytics, &table, &rows, &columns, &column_totals, cell)
+            .unwrap_or_else(|| ExplorePath {
+                name: "Total".into(),
+                agent: None,
+                detail: None,
+                detail_agent: None,
+                label: format!("Total: {}", spoken(&total)),
+                figure: total.clone(),
+                steps: Vec::new(),
+            });
+        ExploreTable {
+            coverage: coverage(report),
+            path,
+            corner: format!("{} ↓ {} →", split_label(down), split_label(across)),
+            columns,
+            rows,
+            total_heading: "Total",
+            column_totals,
+            total,
+        }
+    });
+    Explore {
+        computers: analytics.reports.computer_line(&key),
+        rows: dimension_picker("Rows", down, across, "y"),
+        columns: dimension_picker("Columns", across, down, "x"),
+        values_heading: "Values",
+        metric: stepper(metric.label(), "m"),
+        table,
+    }
+}
+
+/// The line above Explore's table for what the keyboard picked, or `None`
+/// with nothing picked in the table shown.
+fn explore_path(
+    analytics: &Analytics,
+    table: &Table,
+    rows: &[ExploreRow],
+    columns: &[ExploreHeading],
+    column_totals: &[String],
+    cell: impl Fn(usize, usize) -> String,
+) -> Option<ExplorePath> {
+    let picked = analytics.picked.as_ref()?;
+    let row_at = |key: &Key| table.rows.iter().position(|row| row == key);
+    let column_at = |key: &Key| table.columns.iter().position(|column| column == key);
+    let (name, agent, detail, detail_agent, figure) = match &picked.place {
+        Place::Cell {
+            row,
+            column: Some(column),
+        } => {
+            let (r, c) = (row_at(row)?, column_at(column)?);
+            (
+                rows[r].heading.name.clone(),
+                rows[r].heading.agent.clone(),
+                Some(columns[c].name.clone()),
+                columns[c].agent.clone(),
+                cell(r, c),
+            )
+        }
+        Place::Cell { row, column: None } => {
+            let r = row_at(row)?;
+            (
+                rows[r].heading.name.clone(),
+                rows[r].heading.agent.clone(),
+                None,
+                None,
+                rows[r].total.clone(),
+            )
+        }
+        Place::Column(column) => {
+            let c = column_at(column)?;
+            (
+                columns[c].name.clone(),
+                columns[c].agent.clone(),
+                None,
+                None,
+                column_totals[c].clone(),
+            )
+        }
+        Place::Legend | Place::List(_) | Place::Changes => return None,
+    };
+    let label = match &detail {
+        Some(detail) => format!("{name}, {detail}: {}", spoken(&figure)),
+        None => format!("{name}: {}", spoken(&figure)),
+    };
+    Some(ExplorePath {
+        name,
+        agent,
+        detail,
+        detail_agent,
+        figure,
+        label,
+        steps: picked.steps.clone(),
+    })
+}
+
+/// What the Overview's chart and ranked lists count.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    /// Paid on API keys, plus each plan's fee spread over the work the plan
+    /// covered: an estimate, and the figure the place opens on.
+    #[default]
+    Deduced,
+    /// Every call priced at its provider's published API rates on its day.
+    ListValue,
+    /// Money a provider charged per token, on API keys.
+    Paid,
+    /// What the plans saved: the work at list price less its deduced cost.
+    Saved,
+    Tokens,
+    Calls,
+}
+
+impl Metric {
+    pub const ALL: [Metric; 6] = [
+        Metric::Deduced,
+        Metric::ListValue,
+        Metric::Paid,
+        Metric::Saved,
+        Metric::Tokens,
+        Metric::Calls,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Metric::Deduced => "Deduced cost",
+            Metric::ListValue => "At API list price",
+            Metric::Paid => "Paid on API keys",
+            Metric::Saved => "Saved by plans",
+            Metric::Tokens => "Tokens",
+            Metric::Calls => "Model calls",
+        }
+    }
+
+    pub fn next(self) -> Metric {
+        let at = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
+
+    /// Whether the figure is money.
+    pub fn money(self) -> bool {
+        !matches!(self, Metric::Tokens | Metric::Calls)
+    }
+
+    /// Whether the figure is worked out by rule rather than recorded, which
+    /// the place marks "≈".
+    pub fn estimate(self) -> bool {
+        matches!(self, Metric::Deduced | Metric::Saved)
+    }
+
+    /// Whether the figure is valued by Astrocyte, and so in dollars whatever
+    /// currency the calls were charged in.
+    pub fn valued(self) -> bool {
+        matches!(self, Metric::Deduced | Metric::ListValue | Metric::Saved)
+    }
+}
+
+/// The dimensions the place splits work by, in the order the chart's split
+/// and Explore's rows and columns step through them.
+pub const SPLITS: [Grouping; 13] = [
+    Grouping::Model,
+    Grouping::Alfonso,
+    Grouping::ParentAlfonso,
+    Grouping::Workload,
+    Grouping::Workspace,
+    Grouping::ProjectId,
+    Grouping::Provider,
+    Grouping::Harness,
+    Grouping::Runner,
+    Grouping::Project,
+    Grouping::Account,
+    Grouping::ChargeBasis,
+    Grouping::Plan,
+];
+
+/// A dimension's name for the person.
+pub fn split_label(grouping: Grouping) -> &'static str {
+    match grouping {
+        Grouping::Provider => "Provider",
+        Grouping::Model => "Model",
+        Grouping::Account => "Account",
+        Grouping::AuthSelection => "Sign-in",
+        Grouping::ChargeBasis => "What paid",
+        Grouping::WorkClass => "Kind of work",
+        // The folder the call ran in, which every call has; `ProjectId` is
+        // the project a publisher attributed it to, by name.
+        Grouping::Project => "Project folder",
+        // What recorded the call: Thalamus's runner for every program it
+        // runs, so not what the person would call the program.
+        Grouping::Producer => "Recorded by",
+        Grouping::Harness => "Program",
+        Grouping::Runner => "Runner",
+        Grouping::Plan => "Plan",
+        Grouping::PlanAccount => "Plan account",
+        Grouping::Alfonso => "Fonso",
+        Grouping::ParentAlfonso => "Delegating Fonso",
+        Grouping::Workload => "Workload",
+        Grouping::ProjectId => "Project",
+        Grouping::Workspace => "Workspace",
+    }
+}
+
+/// How many series the chart shows on its own, and how many rows a ranked
+/// list and the biggest changes show.
+/// The Overview's ranked lists for the whole fleet, each read on its own.
+pub const LISTS: [Grouping; 4] = [
+    Grouping::Alfonso,
+    Grouping::Workload,
+    Grouping::Model,
+    Grouping::ProjectId,
+];
+
+pub const TOP: usize = 6;
+pub const LIST_ROWS: usize = 7;
+pub const CHANGE_ROWS: usize = 6;
+/// Explore's table: its largest rows and columns, each with an "Other".
+pub const EXPLORE_SIZE: (usize, usize) = (14, 6);
+
+/// The path a drill goes down when it is on the dimension the chart splits
+/// by: the chart then splits by the next one, so each step shows the level
+/// below.
+pub const DRILL_PATH: [Grouping; 5] = [
+    Grouping::Workspace,
+    Grouping::ProjectId,
+    Grouping::Alfonso,
+    Grouping::Workload,
+    Grouping::Model,
+];
+
+/// The split after `grouping`, wrapping.
+pub fn next_split(grouping: Grouping) -> Grouping {
+    let at = SPLITS.iter().position(|g| *g == grouping).unwrap_or(0);
+    SPLITS[(at + 1) % SPLITS.len()]
+}
+
+/// Every token a measurement counted: what was sent, read from cache and
+/// written to it, and what came back. Output already includes reasoning;
+/// reasoning counts alone only where a row stated no output. None when no
+/// role was stated, which is unknown, not zero.
+pub fn token_total(tokens: &Tokens) -> Option<u64> {
+    let parts = [
+        tokens.input,
+        tokens.cache_read,
+        tokens.cache_write,
+        tokens.output.or(tokens.reasoning),
+    ];
+    parts
+        .iter()
+        .any(Option::is_some)
+        .then(|| parts.iter().flatten().sum())
+}
+
+/// A USD valuation can be absent (`None`), awaiting computation, or computed.
+/// Computed lower bounds retain the amount already known without claiming it
+/// covers pending hours, pending fee days or measurements lacking a usable rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Valuation {
+    Pending,
+    Computed { nanos: i64, lower_bound: bool },
+}
+
+impl Valuation {
+    fn new(nanos: i64, pending: bool, lower_bound: bool) -> Self {
+        if pending && nanos == 0 {
+            Self::Pending
+        } else {
+            Self::Computed {
+                nanos,
+                lower_bound: pending || lower_bound,
+            }
+        }
+    }
+
+    fn add(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Pending, Self::Pending) => Self::Pending,
+            (Self::Pending, Self::Computed { nanos, .. })
+            | (Self::Computed { nanos, .. }, Self::Pending) => Self::Computed {
+                nanos,
+                lower_bound: true,
+            },
+            (
+                Self::Computed {
+                    nanos: a,
+                    lower_bound: a_bound,
+                },
+                Self::Computed {
+                    nanos: b,
+                    lower_bound: b_bound,
+                },
+            ) => Self::Computed {
+                nanos: a + b,
+                lower_bound: a_bound || b_bound,
+            },
+        }
+    }
+
+    /// Dollars for drawing, never a numeric zero for an uncomputed valuation.
+    pub fn for_drawing(self) -> Option<f64> {
+        match self {
+            Self::Pending => None,
+            Self::Computed { nanos, .. } => Some(nanos as f64 / 1e9),
+        }
+    }
+}
+
+/// One row's or served currency total's list value, without changing its basis
+/// to recorded spend. Known missing rates and untested tiers make a lower bound.
+pub fn list_value(amounts: &Amounts) -> Option<Valuation> {
+    let value = amounts.list_value.as_ref()?;
+    Some(Valuation::new(
+        value.nanos,
+        value.not_yet_valued_hours > 0,
+        value.unvalued.measurements > 0 || value.base_rate_tier_untested_tokens > 0,
+    ))
+}
+
+/// One recorded-USD row's or served USD total's cost, including fee shares.
+pub fn deduced_cost(amounts: &Amounts) -> Option<Valuation> {
+    let value = amounts.deduced.as_ref()?;
+    Some(Valuation::new(value.nanos, value.pending_days > 0, false))
+}
+
+/// Fee disclosures belong to the served USD total, not to a sum of row fees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeeDiagnostics {
+    pub unspread_nanos: Option<i64>,
+    pub non_usd_plans: Option<u64>,
+    pub conflict_plans: Option<u64>,
+}
+
+pub fn usd_fee_diagnostics(report: &Report) -> Option<FeeDiagnostics> {
+    let total = report
+        .totals
+        .iter()
+        .find(|total| total.currency.as_deref() == Some("USD"))?;
+    Some(FeeDiagnostics {
+        unspread_nanos: total.deduced_unspread_nanos,
+        non_usd_plans: total.deduced_non_usd_plans,
+        conflict_plans: total.deduced_conflict_plans,
+    })
+}
+
+fn add_valuation(sum: &mut Option<Valuation>, part: Option<Valuation>) {
+    if let Some(part) = part {
+        *sum = Some(sum.map_or(part, |sum| sum.add(part)));
+    }
+}
+
+/// One population's figures, added up from Astrocyte's amounts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Figures {
+    pub tokens: u64,
+    /// Some measurement's token count is unknown, so `tokens` is at least.
+    pub tokens_bound: bool,
+    pub calls: u64,
+    /// Money charged, by currency, in billionths. Calls in no currency are
+    /// not free; they are counted in `unpriced`.
+    pub paid: BTreeMap<String, i64>,
+    pub unpriced: u64,
+    pub list_value: Option<Valuation>,
+    pub deduced_cost: Option<Valuation>,
+}
+
+impl Figures {
+    pub fn add(&mut self, amounts: &Amounts) {
+        self.tokens += token_total(&amounts.tokens).unwrap_or(0);
+        self.tokens_bound |= amounts
+            .unknown_quantities
+            .as_ref()
+            .is_some_and(|unknown| unknown.values().any(|count| *count > 0));
+        self.calls += amounts.events_total;
+        if let Some(currency) = &amounts.currency {
+            *self.paid.entry(currency.clone()).or_default() += amounts.total_nanos;
+        }
+        self.unpriced += amounts.events_unpriced;
+        add_valuation(&mut self.list_value, list_value(amounts));
+        add_valuation(&mut self.deduced_cost, deduced_cost(amounts));
+    }
+
+    /// The figure `metric` counts; recorded money in `currency`, valued
+    /// money in dollars. None when Astrocyte hasn't valued it yet, or sent
+    /// no valuation for this work: never a zero standing in for unknown.
+    pub fn amount(&self, metric: Metric, currency: &str) -> Option<f64> {
+        match metric {
+            Metric::Tokens => Some(self.tokens as f64),
+            Metric::Calls => Some(self.calls as f64),
+            Metric::Paid => Some(self.paid.get(currency).copied().unwrap_or(0) as f64 / 1e9),
+            Metric::ListValue => self.list_value?.for_drawing(),
+            Metric::Deduced => self.deduced_cost?.for_drawing(),
+            // What a plan saved can't be told while its fee for some days is
+            // still to be spread: the deduced cost would only grow.
+            Metric::Saved => match (self.list_value?, self.deduced_cost?) {
+                (
+                    Valuation::Computed { nanos: list, .. },
+                    Valuation::Computed {
+                        nanos: deduced,
+                        lower_bound: false,
+                    },
+                ) => Some((list - deduced) as f64 / 1e9),
+                _ => None,
+            },
+        }
+    }
+
+    /// [`Self::amount`] as a number to draw, where a figure not valued yet
+    /// draws nothing. A plan that cost more than its work at list price has
+    /// a negative saving: charts can't stack a negative bar, so it draws as
+    /// zero, while the figure in words (from `amount`) keeps the minus.
+    pub fn value(&self, metric: Metric, currency: &str) -> f64 {
+        self.amount(metric, currency).unwrap_or(0.).max(0.)
+    }
+
+    /// Whether the figure is a lower bound: unknown token counts for
+    /// tokens, calls not priced yet for money, and for valued money, calls
+    /// with no published rate or hours not valued yet.
+    pub fn bound(&self, metric: Metric) -> bool {
+        let short = |valuation: Option<Valuation>| {
+            matches!(
+                valuation,
+                Some(Valuation::Computed {
+                    lower_bound: true,
+                    ..
+                })
+            )
+        };
+        match metric {
+            Metric::Tokens => self.tokens_bound,
+            Metric::Calls => false,
+            Metric::Paid => self.unpriced > 0,
+            Metric::ListValue | Metric::Saved => short(self.list_value),
+            Metric::Deduced => short(self.deduced_cost),
+        }
+    }
+}
+
+/// The figures for a single row or served currency total.
+pub fn figures(amounts: &Amounts) -> Figures {
+    let mut figures = Figures::default();
+    figures.add(amounts);
+    figures
+}
+
+/// A report's served totals, added across currencies.
+pub fn totals(report: &Report) -> Figures {
+    let mut figures = Figures::default();
+    for total in &report.totals {
+        figures.add(total);
+    }
+    figures
+}
+
+/// The currency money is drawn in: dollars when any call was paid in them,
+/// else the currency with the most charged.
+pub fn currency(report: &Report) -> String {
+    let paid = totals(report).paid;
+    if paid.contains_key("USD") {
+        return "USD".into();
+    }
+    paid.into_iter()
+        .max_by_key(|(_, nanos)| *nanos)
+        .map_or_else(|| "USD".into(), |(currency, _)| currency)
+}
+
+/// A series in a split: a group key, the calls whose key Astrocyte doesn't
+/// know, or every key past the ones drawn on their own.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Key {
+    Named(String),
+    Unknown,
+    Other,
+}
+
+impl Key {
+    fn of(value: Option<&Option<String>>) -> Key {
+        match value {
+            Some(Some(name)) => Key::Named(name.clone()),
+            _ => Key::Unknown,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Key::Named(name) => name,
+            Key::Unknown => "Not known",
+            Key::Other => "Other",
+        }
+    }
+}
+
+/// Each group's figures over the whole report, largest first by `metric`.
+pub fn ranked(
+    report: &Report,
+    grouping: Grouping,
+    metric: Metric,
+    currency: &str,
+) -> Vec<(Key, Figures)> {
+    let mut by: HashMap<Key, Figures> = HashMap::new();
+    for row in &report.rows {
+        by.entry(Key::of(row.groups.get(&grouping)))
+            .or_default()
+            .add(&row.amounts);
+    }
+    let mut ranked: Vec<(Key, Figures)> = by.into_iter().collect();
+    ranked.sort_by(|(ka, a), (kb, b)| {
+        b.value(metric, currency)
+            .total_cmp(&a.value(metric, currency))
+            .then_with(|| ka.cmp(kb))
+    });
+    ranked
+}
+
+/// The stacked bars: a bar per bucket, a segment per series.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stack {
+    /// Largest first, then "Not known" where it is not among them, then
+    /// "Other".
+    pub keys: Vec<Key>,
+    pub bars: Vec<Bar>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    /// One value per key, in the stack's order.
+    pub values: Vec<f64>,
+    /// Exact figures in the same series order, including valuation status.
+    pub figures: Vec<Figures>,
+    pub bound: bool,
+}
+
+/// `report`'s rows as stacked bars by `grouping`: the `top` largest series
+/// on their own, the rest as "Other". "Not known" always keeps its own
+/// series, so calls no one can place stay visible.
+pub fn stack(
+    report: &Report,
+    grouping: Grouping,
+    metric: Metric,
+    currency: &str,
+    top: usize,
+) -> Stack {
+    let ranked = ranked(report, grouping, metric, currency);
+    let mut keys: Vec<Key> = ranked
+        .iter()
+        .map(|(key, _)| key.clone())
+        .filter(|key| *key != Key::Unknown)
+        .take(top)
+        .collect();
+    let others = ranked
+        .iter()
+        .any(|(key, _)| *key != Key::Unknown && !keys.contains(key));
+    if ranked.iter().any(|(key, _)| *key == Key::Unknown) {
+        keys.push(Key::Unknown);
+    }
+    if others {
+        keys.push(Key::Other);
+    }
+    let mut bars: BTreeMap<(i64, i64), Vec<Figures>> = BTreeMap::new();
+    for row in &report.rows {
+        let key = Key::of(row.groups.get(&grouping));
+        let index = keys
+            .iter()
+            .position(|k| *k == key)
+            .unwrap_or(keys.len().saturating_sub(1));
+        let figures = bars
+            .entry((row.bucket_start_ms, row.bucket_end_ms))
+            .or_insert_with(|| vec![Figures::default(); keys.len()]);
+        figures[index].add(&row.amounts);
+    }
+    Stack {
+        keys,
+        bars: bars
+            .into_iter()
+            .map(|((start_ms, end_ms), figures)| Bar {
+                start_ms,
+                end_ms,
+                values: figures.iter().map(|f| f.value(metric, currency)).collect(),
+                bound: figures.iter().any(|f| f.bound(metric)),
+                figures,
+            })
+            .collect(),
+    }
+}
+
+/// An ungrouped report as one value per bucket, for the period before's
+/// line.
+pub fn series(report: &Report, metric: Metric, currency: &str) -> Vec<(i64, i64, f64)> {
+    let mut by: BTreeMap<(i64, i64), Figures> = BTreeMap::new();
+    for row in &report.rows {
+        by.entry((row.bucket_start_ms, row.bucket_end_ms))
+            .or_default()
+            .add(&row.amounts);
+    }
+    by.into_iter()
+        .map(|((start, end), figures)| (start, end, figures.value(metric, currency)))
+        .collect()
+}
+
+/// `at_ms` moved `days` later on `zone`'s calendar, keeping its time of day
+/// across a clock change.
+pub fn later<Tz: TimeZone>(zone: &Tz, at_ms: i64, days: u64) -> Option<i64> {
+    zone.timestamp_millis_opt(at_ms)
+        .single()?
+        .checked_add_days(chrono::Days::new(days))
+        .map(|at| at.timestamp_millis())
+}
+
+/// The span's figures beside the period before's, over the same stretch of time.
+pub fn compared<Tz: TimeZone>(
+    span: Span,
+    now: &Report,
+    before: &Report,
+    at: DateTime<Tz>,
+) -> (Figures, Figures) {
+    compared_with_grain(span, now, before, at, false)
+}
+
+fn compared_with_grain<Tz: TimeZone>(
+    span: Span,
+    now: &Report,
+    before: &Report,
+    at: DateTime<Tz>,
+    widened_to_day: bool,
+) -> (Figures, Figures) {
+    let dates = span.dates(at.date_naive());
+    let days = dates.day_count();
+    if dates.last != at.date_naive() || (days <= 30 && !widened_to_day) {
+        return (totals(now), totals(before));
+    }
+    // Whole-day widening makes the preceding span's final day longer than
+    // today. Leave both final days out of the comparison in that case.
+    let (today, _) = Span::Today.bounds(at.clone());
+    let zone = at.timezone();
+    let mut figures = (Figures::default(), Figures::default());
+    for row in &now.rows {
+        if row.bucket_start_ms < today {
+            figures.0.add(&row.amounts);
+        }
+    }
+    for row in &before.rows {
+        if later(&zone, row.bucket_start_ms, days).is_some_and(|at| at < today) {
+            figures.1.add(&row.amounts);
+        }
+    }
+    figures
+}
+
+/// Explore's table: one dimension down, another across.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    pub rows: Vec<Key>,
+    pub columns: Vec<Key>,
+    /// `cells[row][column]`.
+    pub cells: Vec<Vec<f64>>,
+    pub row_totals: Vec<f64>,
+    pub column_totals: Vec<f64>,
+}
+
+/// A two-dimension report as a table of the `rows` largest row keys by the
+/// `columns` largest column keys, each with an "Other" for the rest.
+pub fn table(
+    report: &Report,
+    down: Grouping,
+    across: Grouping,
+    metric: Metric,
+    currency: &str,
+    (rows, columns): (usize, usize),
+) -> Table {
+    let pick = |grouping: Grouping, limit: usize| {
+        let ranked = ranked(report, grouping, metric, currency);
+        let mut keys: Vec<Key> = ranked.iter().take(limit).map(|(k, _)| k.clone()).collect();
+        if ranked.len() > limit {
+            keys.push(Key::Other);
+        }
+        keys
+    };
+    let rows = pick(down, rows);
+    let columns = pick(across, columns);
+    let place = |keys: &[Key], key: Key| {
+        keys.iter()
+            .position(|k| *k == key)
+            .unwrap_or(keys.len().saturating_sub(1))
+    };
+    let mut cells = vec![vec![0.; columns.len()]; rows.len()];
+    for row in &report.rows {
+        let r = place(&rows, Key::of(row.groups.get(&down)));
+        let c = place(&columns, Key::of(row.groups.get(&across)));
+        let mut figures = Figures::default();
+        figures.add(&row.amounts);
+        cells[r][c] += figures.value(metric, currency);
+    }
+    let row_totals = cells.iter().map(|row| row.iter().sum()).collect();
+    let column_totals = (0..columns.len())
+        .map(|c| cells.iter().map(|row| row[c]).sum())
+        .collect();
+    Table {
+        rows,
+        columns,
+        cells,
+        row_totals,
+        column_totals,
+    }
+}
+
+/// When the ledger last heard from every producer: the earliest of their
+/// last successful reads, or None when Astrocyte can't say.
+pub fn current_as_of(freshness: &IngestFreshness) -> Option<i64> {
+    let times: Vec<Option<i64>> = freshness
+        .producers
+        .iter()
+        .map(|producer| producer.last_success_ms)
+        .collect();
+    if times.is_empty() || times.iter().any(Option::is_none) {
+        return None;
+    }
+    times.into_iter().flatten().min()
+}
+
+/// What the readers of a report need from its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowUse {
+    /// At least one reader uses the individual time buckets.
+    Buckets,
+    /// All readers only sum figures by group over the span.
+    Totals,
+}
+
+/// Which report a tab needs: its span, groups, whether it is the previous
+/// period, the drill filters (`None` is an unnamed group), and how it is read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ReportKey {
+    pub span: Span,
+    pub groups: Vec<Grouping>,
+    pub previous: bool,
+    pub filters: Vec<(Grouping, Option<String>)>,
+    pub row_use: RowUse,
+}
+
+/// A report read going out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportAsk {
+    pub key: ReportKey,
+    pub request: Request,
+    ticket: ReadTicket,
+}
+
+/// Together with ReportKey, these identify a retained query. The rolling
+/// end of an unfinished day and the connection epoch do not change it.
+struct Calendar {
+    scope_visit: u64,
+    computers: Computers,
+    start_day: NaiveDate,
+    grain: Grain,
+    zone: String,
+    long: bool,
+    ends_today: bool,
+}
+
+impl Calendar {
+    fn matches(&self, start_day: NaiveDate, grain: Grain, zone: &str) -> bool {
+        self.start_day == start_day && self.grain == grain && self.zone == zone
+    }
+}
+
+struct Answer {
+    result: Result<Report, String>,
+    coverage: Option<Coverage<ComputerReport>>,
+    by_day: bool,
+}
+
+struct ReportError {
+    failure: Failure,
+    words: String,
+}
+
+#[derive(Default)]
+struct Entry {
+    answer: Option<Answer>,
+    error: Option<ReportError>,
+    calendar: Option<Calendar>,
+    pending: PendingRead<ReadTicket>,
+    too_large: bool,
+    by_day: bool,
+    daily_retry: Option<Request>,
+    asked: Option<Instant>,
+    answered: Option<Instant>,
+}
+
+/// The reports read, by what they were read for.
+#[derive(Default)]
+pub struct Reports {
+    by: HashMap<ReportKey, Entry>,
+    epoch: Option<u64>,
+    visible_tab: Option<Tab>,
+    // Issued numbers outlive evicted entries: returning to the same groups
+    // and filters must not let an older read match a new one.
+    issue: u64,
+}
+
+impl Reports {
+    /// A report row identifies its groups by name, not position. Reuse an
+    /// existing query in either order without changing its ticket or filters.
+    pub(super) fn pair_key(&self, mut key: ReportKey) -> ReportKey {
+        if !self.by.contains_key(&key) {
+            key.groups.reverse();
+            if !self.by.contains_key(&key) {
+                key.groups.reverse();
+            }
+        }
+        key
+    }
+
+    /// The last good read for `key`, or why there has been none.
+    pub fn get(&self, key: &ReportKey) -> Option<&Result<Report, String>> {
+        Some(&self.by.get(key)?.answer.as_ref()?.result)
+    }
+
+    /// Why the latest read for `key` failed, when an earlier one stands.
+    pub fn failed(&self, key: &ReportKey) -> Option<&str> {
+        let entry = self.by.get(key)?;
+        entry.answer.as_ref()?.result.as_ref().ok()?;
+        Some(&entry.error.as_ref()?.words)
+    }
+
+    /// The latest error for this query, with or without a last good read.
+    pub fn latest_error(&self, key: &ReportKey) -> Option<&Failure> {
+        Some(&self.by.get(key)?.error.as_ref()?.failure)
+    }
+
+    /// The computers described by this entry's last good read.
+    pub fn coverage(&self, key: &ReportKey) -> Option<&Coverage<ComputerReport>> {
+        self.by.get(key)?.answer.as_ref()?.coverage.as_ref()
+    }
+
+    /// A local read has no computer list. A combined comparison needs
+    /// two lists: absence never means every computer answered.
+    pub(super) fn comparable(
+        &self,
+        scope: Computers,
+        current: &ReportKey,
+        previous: &ReportKey,
+    ) -> bool {
+        match (scope, self.coverage(current), self.coverage(previous)) {
+            (Computers::This, None, None) => true,
+            (Computers::All, Some(now), Some(before)) => {
+                super::coverage::same_contributors(now, before)
+            }
+            _ => false,
+        }
+    }
+
+    fn computer_line(&self, key: &ReportKey) -> Option<super::coverage::Line> {
+        let line = self.coverage(key).and_then(super::coverage::line);
+        if let Some(reason) = self.failed(key) {
+            let mut words = format!("Showing the last read. The latest failed: {reason}");
+            if let Some(line) = line {
+                words.push(' ');
+                words.push_str(&line.words);
+            }
+            return Some(super::coverage::Line {
+                words,
+                warning: true,
+            });
+        }
+        line
+    }
+
+    /// The main figures already name their computers. Repeat the notice
+    /// beside another block only when its answer tells a different story.
+    fn difference(&self, main: &ReportKey, key: &ReportKey) -> Option<super::coverage::Line> {
+        if main == key {
+            return None;
+        }
+        let line = self.computer_line(key);
+        if let Some((now, other)) = self.coverage(main).zip(self.coverage(key))
+            && !super::coverage::same_contributors(now, other)
+        {
+            return line.or_else(|| {
+                Some(super::coverage::Line {
+                    words: "Includes only this computer.".into(),
+                    warning: true,
+                })
+            });
+        }
+        line.filter(|line| self.computer_line(main).as_ref() != Some(line))
+    }
+
+    pub(super) fn on_epoch(&mut self, epoch: u64) {
+        if self
+            .epoch
+            .replace(epoch)
+            .is_some_and(|prior| prior != epoch)
+        {
+            for entry in self.by.values_mut() {
+                entry.restart();
+            }
+        }
+    }
+
+    pub(super) fn hide(&mut self) {
+        self.visible_tab = None;
+    }
+
+    pub(super) fn show(&mut self, tab: Tab, wanted: &[ReportKey], clock: Instant) {
+        if self.visible_tab.replace(tab) == Some(tab) {
+            return;
+        }
+        // Check the age only on return, not on later polls of the same view.
+        for key in wanted {
+            if let Some(entry) = self.by.get_mut(key)
+                && entry
+                    .calendar
+                    .as_ref()
+                    .is_some_and(|calendar| calendar.long)
+                && entry.error.is_none()
+                && !entry.too_large
+                && matches!(entry.pending, PendingRead::Idle)
+                && entry
+                    .answered
+                    .is_some_and(|at| clock.saturating_duration_since(at) >= REREAD)
+            {
+                entry.asked = None;
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.by.clear();
+    }
+
+    /// Retire the previous filter's live tickets and replies. A scene has
+    /// no service to ask when a filter opens: it loaded all its answers
+    /// up front through `apply`, each under that filter's exact key.
+    pub(super) fn change_filter(&mut self) {
+        self.by.retain(|_, entry| entry.calendar.is_none());
+    }
+
+    pub(super) fn keep_wanted(&mut self, wanted: &[ReportKey]) -> bool {
+        if wanted.is_empty() {
+            // A tab with no reports can leave the matching answers in place.
+            for entry in self
+                .by
+                .values_mut()
+                .filter(|entry| entry.pending.ticket().is_some())
+            {
+                entry.pending = PendingRead::Idle;
+                entry.asked = None;
+            }
+            return false;
+        }
+        let mut cleared = false;
+        self.by.retain(|key, entry| {
+            let keep = entry.calendar.is_none() || wanted.contains(key);
+            cleared |= !keep && entry.answer.is_some();
+            keep
+        });
+        cleared
+    }
+
+    /// Whether `key` should be read now: never read, failed more than
+    /// [`RETRY_AFTER`] ago, or a short report stood for [`REREAD`], unless it
+    /// is on its way or its reply was too large.
+    pub fn due(&self, key: &ReportKey) -> bool {
+        self.wait(key, Instant::now()) == Some(std::time::Duration::ZERO)
+    }
+
+    pub(super) fn wait(&self, key: &ReportKey, clock: Instant) -> Option<std::time::Duration> {
+        let Some(entry) = self.by.get(key) else {
+            return Some(std::time::Duration::ZERO);
+        };
+        // Astrocyte builds the whole reply before it checks the frame limit.
+        // Repeating an oversized read would do that work again for a refusal.
+        if !matches!(entry.pending, PendingRead::Idle) || entry.too_large {
+            return None;
+        }
+        let failed = entry.error.is_some();
+        if !failed && entry.asked.is_some() && entry.calendar.as_ref().is_some_and(|c| c.long) {
+            return None;
+        }
+        Some(entry.asked.map_or(std::time::Duration::ZERO, |at| {
+            let interval = if failed { RETRY_AFTER } else { REREAD };
+            interval.saturating_sub(clock.saturating_duration_since(at))
+        }))
+    }
+
+    /// Starts reading `key`, ending at `now` in the computer's time zone
+    /// `zone`, when it is due.
+    pub fn begin<Tz: TimeZone>(
+        &mut self,
+        key: &ReportKey,
+        now: DateTime<Tz>,
+        zone: &str,
+    ) -> Option<ReportAsk> {
+        self.begin_at(key, now, zone, Instant::now())
+    }
+
+    fn begin_at<Tz: TimeZone>(
+        &mut self,
+        key: &ReportKey,
+        now: DateTime<Tz>,
+        zone: &str,
+        clock: Instant,
+    ) -> Option<ReportAsk> {
+        self.begin_on(
+            key,
+            now,
+            zone,
+            clock,
+            Computers::This,
+            ReadSession::default(),
+        )
+        .0
+    }
+
+    pub(super) fn begin_on<Tz: TimeZone>(
+        &mut self,
+        key: &ReportKey,
+        now: DateTime<Tz>,
+        zone: &str,
+        clock: Instant,
+        computers: Computers,
+        session: ReadSession,
+    ) -> (Option<ReportAsk>, bool) {
+        let period = period(key, now);
+        let mut cleared = false;
+        if let Some(entry) = self.by.get_mut(key)
+            && let Some(old) = &entry.calendar
+        {
+            if old.computers != computers
+                || old.scope_visit != session.scope_visit
+                || !old.matches(period.start_day, period.grain, zone)
+            {
+                cleared = entry.answer.is_some();
+                *entry = Entry::default();
+            } else if old.long && old.ends_today && period.complete {
+                // Midnight completes the range. Keep the part-day figures
+                // visible until the new bounds have been read.
+                entry.restart();
+            }
+        }
+        let discarded = self
+            .by
+            .get(key)
+            .is_some_and(|entry| matches!(entry.pending, PendingRead::Discarded));
+        if !discarded && self.wait(key, clock) != Some(std::time::Duration::ZERO) {
+            return (None, cleared);
+        }
+        let entry = self.by.entry(key.clone()).or_default();
+        entry.calendar = Some(Calendar {
+            scope_visit: session.scope_visit,
+            computers,
+            start_day: period.start_day,
+            grain: period.grain,
+            zone: zone.into(),
+            long: period.long,
+            ends_today: period.ends_today,
+        });
+        self.issue = self.issue.checked_add(1).expect("report issues exhausted");
+        let ticket = ReadTicket {
+            session,
+            issue: self.issue,
+        };
+        entry.pending = PendingRead::InFlight(ticket);
+        entry.asked = Some(clock);
+        let request = entry.daily_retry.take().unwrap_or_else(|| {
+            let planned = request_in(key, period.range, period.grain, zone).computers(computers);
+            if entry.by_day {
+                planned.by_day()
+            } else {
+                planned
+            }
+        });
+        let ask = ReportAsk {
+            key: key.clone(),
+            request,
+            ticket,
+        };
+        (Some(ask), cleared)
+    }
+
+    pub(super) fn apply_scoped<Tz: TimeZone>(
+        &mut self,
+        ask: &ReportAsk,
+        result: Result<ScopedReport, Failure>,
+        session: ReadSession,
+        now: DateTime<Tz>,
+        zone: &str,
+        received: Instant,
+    ) -> Option<bool> {
+        let entry = self.by.get_mut(&ask.key)?;
+        if ask.ticket.session != session || entry.pending.ticket() != Some(ask.ticket) {
+            return None;
+        }
+        let period = period(&ask.key, now);
+        if !entry
+            .calendar
+            .as_ref()?
+            .matches(period.start_day, period.grain, zone)
+        {
+            entry.pending = PendingRead::Discarded;
+            return None;
+        }
+        if result.is_ok() {
+            entry.answered = Some(received);
+        }
+        Some(entry.apply(ask, result.map(ScopedReport::into_parts), true))
+    }
+
+    #[cfg(test)]
+    fn apply_with_day_fallback(&mut self, ask: &ReportAsk, result: Result<Report, Failure>) {
+        if let Some(entry) = self.by.get_mut(&ask.key)
+            && entry.pending.ticket() == Some(ask.ticket)
+        {
+            entry.apply(ask, result.map(|report| (report, None)), true);
+        }
+    }
+
+    pub(super) fn used_daily_fallback(&self, key: &ReportKey) -> bool {
+        self.by
+            .get(key)
+            .and_then(|entry| entry.answer.as_ref())
+            .is_some_and(|answer| answer.by_day)
+    }
+
+    /// Feeds recorded answers to a scene without a connection. Live replies
+    /// go through [`Analytics::apply_report_at`] to check the issue first.
+    pub fn apply(&mut self, ask: &ReportAsk, result: Result<Report, Failure>) {
+        if ask.ticket.session.epoch.is_some() {
+            return;
+        }
+        let entry = self.by.entry(ask.key.clone()).or_default();
+        // A scene can show its recording against a different date. Only a
+        // reply from a real calendar-bound request belongs to that calendar.
+        entry.calendar = None;
+        entry.apply(ask, result.map(|report| (report, None)), false);
+    }
+}
+
+impl Entry {
+    fn restart(&mut self) {
+        self.pending = PendingRead::Idle;
+        self.asked = None;
+        self.too_large = false;
+        self.by_day = false;
+        self.daily_retry = None;
+    }
+
+    fn apply(
+        &mut self,
+        ask: &ReportAsk,
+        result: Result<(Report, Option<Coverage<ComputerReport>>), Failure>,
+        fallback: bool,
+    ) -> bool {
+        self.pending = PendingRead::Idle;
+        if fallback
+            && ask.request.grain() == Grain::Hour
+            && matches!(&result, Err(failure) if reply_too_large(failure).is_some())
+        {
+            // Retry the same period and filters, changing only the grain.
+            self.daily_retry = Some(ask.request.clone().by_day());
+            self.by_day = true;
+            self.asked = None;
+            return false;
+        }
+        match result {
+            Ok((report, coverage)) => {
+                let by_day = self.by_day && ask.request.grain() == Grain::Day;
+                let changed = self.error.is_some()
+                    || !self.answer.as_ref().is_some_and(|prior| {
+                        prior.by_day == by_day
+                            && prior.result.as_ref().ok() == Some(&report)
+                            && prior.coverage == coverage
+                    });
+                self.answer = Some(Answer {
+                    result: Ok(report),
+                    coverage,
+                    by_day,
+                });
+                self.error = None;
+                changed
+            }
+            Err(failure) => {
+                self.too_large = reply_too_large(&failure).is_some();
+                let words = failure_words(&failure);
+                log_line!("analytics: spend report: {words}");
+                let changed = self
+                    .error
+                    .as_ref()
+                    .is_none_or(|prior| prior.failure != failure);
+                if self
+                    .answer
+                    .as_ref()
+                    .is_none_or(|answer| answer.result.is_err())
+                {
+                    self.answer = Some(Answer {
+                        result: Err(words.clone()),
+                        coverage: None,
+                        by_day: false,
+                    });
+                }
+                self.error = Some(ReportError { failure, words });
+                changed
+            }
+        }
+    }
+}
+
+/// The request for `key`: the span ending `now`, or the same length just
+/// before it, held to the key's filters. Readers that only sum by group ask
+/// for one row per group. Other readers ask for buckets by the hour for Today
+/// and by the day otherwise. The period before's line is read by the hour where
+/// Astrocyte allows it: a range is widened to whole buckets, and whole days
+/// would stretch its part-day end to midnight and compare more time than
+/// the span has had. The period before split by a dimension, for the
+/// biggest changes, is read by the day: [`changes`] compares whole days
+/// only, so the stretched day is left out, and hours split by a dimension
+/// over a month would be a large read.
+pub fn request<Tz: TimeZone>(key: &ReportKey, now: DateTime<Tz>, zone: &str) -> Request {
+    let period = period(key, now);
+    request_in(key, period.range, period.grain, zone)
+}
+
+pub(super) const TIMER_MAX_DAYS: u64 = 90;
+
+struct Period {
+    range: Range,
+    grain: Grain,
+    start_day: NaiveDate,
+    long: bool,
+    ends_today: bool,
+    complete: bool,
+}
+
+fn period<Tz: TimeZone>(key: &ReportKey, now: DateTime<Tz>) -> Period {
+    let today = now.date_naive();
+    let dates = key.span.dates(today);
+    let ends_today = dates.last == today;
+    let report_dates = if key.previous {
+        dates.previous()
+    } else {
+        dates
+    };
+    let days = dates.day_count();
+    let grain = if key.row_use == RowUse::Totals {
+        Grain::Range
+    } else if days == 1 || (key.previous && key.groups.is_empty() && days <= 30 && ends_today) {
+        Grain::Hour
+    } else {
+        Grain::Day
+    };
+    let (from_ms, to_ms) = if key.previous {
+        key.span.previous_bounds(now)
+    } else {
+        key.span.bounds(now)
+    };
+    Period {
+        range: Range { from_ms, to_ms },
+        grain,
+        start_day: report_dates.first,
+        long: report_dates.day_count() > TIMER_MAX_DAYS,
+        ends_today,
+        complete: dates.last < today,
+    }
+}
+
+fn request_in(key: &ReportKey, range: Range, grain: Grain, zone: &str) -> Request {
+    let mut request = Request::new(grain, zone).range(range);
+    for (dimension, value) in &key.filters {
+        request = request.filter(*dimension, vec![value.clone()]);
+    }
+    match key.groups.as_slice() {
+        [] => request,
+        [first, rest @ ..] => request.group_by(*first, rest.first().copied()),
+    }
+}
+
+/// One group's figure in the span and in the period before, over the same
+/// stretch of whole buckets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub key: Key,
+    pub now: f64,
+    pub before: f64,
+}
+
+/// The groups whose figure moved most against the period before, largest
+/// move first, leaving out groups that didn't move. Only whole buckets are
+/// compared: the bucket under way now (today, or this hour for Today) is
+/// left out on both sides, so a half-finished day never reads as a drop.
+pub fn changes<Tz: TimeZone>(
+    span: Span,
+    now: &Report,
+    before: &Report,
+    grouping: Grouping,
+    metric: Metric,
+    currency: &str,
+    at: DateTime<Tz>,
+) -> Vec<Change> {
+    changes_with_grain(span, now, before, grouping, metric, currency, at, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn changes_with_grain<Tz: TimeZone>(
+    span: Span,
+    now: &Report,
+    before: &Report,
+    grouping: Grouping,
+    metric: Metric,
+    currency: &str,
+    at: DateTime<Tz>,
+    by_day: bool,
+) -> Vec<Change> {
+    let zone = at.timezone();
+    let dates = span.dates(at.date_naive());
+    let days = dates.day_count();
+    let closed = dates.last != at.date_naive();
+    let (today, _) = Span::Today.bounds(at.clone());
+    let (start, end) = span.bounds(at.clone());
+    let cutoff = if closed {
+        end
+    } else if days == 1 && !by_day {
+        let hour = 60 * 60 * 1000;
+        let into = (at.timestamp_millis() - today).max(0);
+        today + into / hour * hour
+    } else {
+        today
+    };
+    let mut by: BTreeMap<Key, (Figures, Figures)> = BTreeMap::new();
+    for row in &now.rows {
+        if row.bucket_start_ms < cutoff {
+            by.entry(Key::of(row.groups.get(&grouping)))
+                .or_default()
+                .0
+                .add(&row.amounts);
+        }
+    }
+    for row in &before.rows {
+        let whole = if closed {
+            row.bucket_start_ms < start
+        } else {
+            later(&zone, row.bucket_start_ms, days).is_some_and(|at| at < cutoff)
+        };
+        if whole {
+            by.entry(Key::of(row.groups.get(&grouping)))
+                .or_default()
+                .1
+                .add(&row.amounts);
+        }
+    }
+    let mut changes: Vec<Change> = by
+        .into_iter()
+        .map(|(key, (now, before))| Change {
+            key,
+            now: now.value(metric, currency),
+            before: before.value(metric, currency),
+        })
+        .filter(|change| change.now != change.before)
+        .collect();
+    changes.sort_by(|a, b| {
+        (b.now - b.before)
+            .abs()
+            .total_cmp(&(a.now - a.before).abs())
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    changes.truncate(CHANGE_ROWS);
+    changes
+}
+
+/// The computer's time zone by its IANA name, which day buckets start in.
+/// UTC when the system won't say, and the place then says its dates are UTC's.
+pub fn zone() -> String {
+    iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::analytics::report::report;
+
+    #[test]
+    fn late_local_report_after_reattachment_is_not_applied() {
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 28, 12, 0, 0)
+            .unwrap();
+        let clock = Instant::now();
+        let mut held = Analytics {
+            tab: Tab::Explore,
+            ..Analytics::default()
+        };
+        held.set_computers(Computers::This);
+        let reads = held.begin_reads_on(at, "UTC", clock, 8);
+        let ask = &reads.reports[0];
+        held.reports
+            .apply(ask, Err(Failure::Transport("sample reply".into())));
+        assert!(
+            held.reports.get(&ask.key).is_none(),
+            "a live issue cannot take a sample reply"
+        );
+        let result = crate::wire::analytics::report::report_scoped(
+            include_bytes!(
+                "../../../../fixtures/analytics-reads-v4/attribution-alfonso-model.json"
+            ),
+            Computers::This,
+        );
+        assert!(result.is_ok());
+        assert!(
+            !held.apply_report_at(ask, result, 9, at, "UTC"),
+            "a local report sent before reattachment must not be published"
+        );
+        assert!(held.reports.get(&ask.key).is_none());
+    }
+    use serde_json::{Value, json};
+
+    fn sample(name: &str) -> Report {
+        let bytes = match name {
+            "two-groupings" => fixture_bytes!("analytics-reads-v4/two-groupings.json").to_vec(),
+            "one-grouping" => fixture_bytes!("analytics-reads-v4/one-grouping.json").to_vec(),
+            "plan" => fixture_bytes!("analytics-reads-v4/plan.json").to_vec(),
+            "plan-account" => fixture_bytes!("analytics-reads-v4/plan-account.json").to_vec(),
+            "where-plan" => fixture_bytes!("analytics-reads-v4/where-plan.json").to_vec(),
+            "pending" => fixture_bytes!("analytics-reads-v4/pending.json").to_vec(),
+            "no-usd-fees" => fixture_bytes!("analytics-reads-v4/no-usd-fees.json").to_vec(),
+            _ => unreachable!(),
+        };
+        report(&bytes).unwrap()
+    }
+
+    #[test]
+    fn the_line_on_attributed_calls_counts_one_call_as_one() {
+        use crate::wire::analytics::report::AttributionCoverage;
+
+        let mut report = sample("two-groupings");
+        let mut line = |attributed_calls, unattributed_calls| {
+            report.attribution_coverage = Some(AttributionCoverage {
+                attributed_calls,
+                unattributed_calls,
+            });
+            coverage(&report).unwrap()
+        };
+        let unnamed = "no Fonso, workload, project or workspace named.";
+        assert_eq!(line(1, 0), "The span\u{2019}s 1 call is attributed.");
+        assert_eq!(
+            line(2, 0),
+            "All of the span\u{2019}s 2 calls are attributed."
+        );
+        assert_eq!(
+            line(1, 2),
+            format!("1 of the span\u{2019}s 3 calls is attributed. The other 2 have {unnamed}")
+        );
+        assert_eq!(
+            line(2, 1),
+            format!("2 of the span\u{2019}s 3 calls are attributed. The other 1 has {unnamed}")
+        );
+        assert_eq!(
+            line(0, 1),
+            format!("0 of the span\u{2019}s 1 call is attributed. The other 1 has {unnamed}")
+        );
+    }
+
+    /// The biggest changes compare whole days only: today, half over, is
+    /// left out, and so is the period before's day that would land on it.
+    /// Groups that held still aren't listed.
+    #[test]
+    fn biggest_changes_compare_whole_days_and_leave_out_groups_that_held_still() {
+        use chrono::{TimeZone as _, Utc};
+        let at = Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap();
+        let day = 86_400_000;
+        let (today, _) = Span::Today.bounds(at);
+        let base = sample("two-groupings");
+        let on = |start: i64| {
+            let mut report = base.clone();
+            for row in &mut report.rows {
+                row.bucket_start_ms = start;
+                row.bucket_end_ms = start + day;
+            }
+            report
+        };
+        let alpha = |row: &crate::wire::analytics::report::Row| {
+            Key::of(row.groups.get(&Grouping::Model)) == Key::Named("alpha".into())
+        };
+        let yesterday = on(today - day);
+        let mut now = yesterday.clone();
+        now.rows.extend(on(today).rows);
+        let mut before = on(today - 8 * day);
+        before.rows.retain(|row| !alpha(row));
+        before.rows.extend(on(today - 7 * day).rows);
+        let calls: f64 = yesterday
+            .rows
+            .iter()
+            .filter(|row| alpha(row))
+            .map(|row| row.amounts.events_total as f64)
+            .sum();
+        assert!(calls > 0.);
+        assert_eq!(
+            changes(
+                Span::Week,
+                &now,
+                &before,
+                Grouping::Model,
+                Metric::Calls,
+                "USD",
+                at
+            ),
+            vec![Change {
+                key: Key::Named("alpha".into()),
+                now: calls,
+                before: 0.,
+            }]
+        );
+    }
+
+    #[test]
+    fn closed_spans_compare_every_bucket_on_both_sides() {
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 20, 12, 0, 0)
+            .unwrap();
+        let mut current = sample("two-groupings");
+        current.rows.truncate(1);
+        current.rows[0].bucket_start_ms = Span::Yesterday.bounds(at).1 - 3_600_000;
+        current.rows[0].amounts.events_total = 4;
+        let mut before = current.clone();
+        before.rows[0].bucket_start_ms -= 86_400_000;
+        before.rows[0].amounts.events_total = 2;
+        let changes = changes(
+            Span::Yesterday,
+            &current,
+            &before,
+            Grouping::Model,
+            Metric::Calls,
+            "USD",
+            at,
+        );
+        assert_eq!(changes.len(), 1);
+        assert_eq!((changes[0].now, changes[0].before), (4., 2.));
+    }
+
+    #[test]
+    fn legacy_quick_spans_keep_the_exact_report_requests() {
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 28, 11, 30, 0)
+            .unwrap();
+        let day = 86_400_000;
+        let end = at.timestamp_millis();
+        let midnight = end.div_euclid(day) * day;
+        for (span, days) in [
+            (Span::Today, 1),
+            (Span::Week, 7),
+            (Span::Month, 30),
+            (Span::Quarter, 90),
+        ] {
+            for previous in [false, true] {
+                for groups in [
+                    vec![],
+                    vec![Grouping::Model],
+                    vec![Grouping::Model, Grouping::Harness],
+                ] {
+                    for row_use in [RowUse::Totals, RowUse::Buckets] {
+                        let key = ReportKey {
+                            span,
+                            previous,
+                            groups: groups.clone(),
+                            filters: vec![(Grouping::Alfonso, Some("agent_1".into()))],
+                            row_use,
+                        };
+                        let old_grain = match (row_use, span, previous, groups.is_empty()) {
+                            (RowUse::Totals, _, _, _) => Grain::Range,
+                            (_, Span::Today, _, _) | (_, Span::Week | Span::Month, true, true) => {
+                                Grain::Hour
+                            }
+                            _ => Grain::Day,
+                        };
+                        let shift = if previous { days * day } else { 0 };
+                        let mut old = Request::new(old_grain, "UTC")
+                            .range(Range {
+                                from_ms: midnight - (days - 1) * day - shift,
+                                to_ms: end - shift,
+                            })
+                            .filter(Grouping::Alfonso, vec![Some("agent_1".into())]);
+                        if let [first, rest @ ..] = groups.as_slice() {
+                            old = old.group_by(*first, rest.first().copied());
+                        }
+                        let bytes =
+                            |request: Request| serde_json::to_vec(&request.params()).unwrap();
+                        let current = bytes(request(&key, at, "UTC"));
+                        assert_eq!(current, bytes(old));
+                        let fixed = ReportKey {
+                            span: span.dates(at.date_naive()).span(),
+                            ..key
+                        };
+                        assert_eq!(current, bytes(request(&fixed, at, "UTC")));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_one_daily_retry_follows_an_oversized_hourly_reply() {
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 28, 11, 30, 0)
+            .unwrap();
+        let clock = Instant::now();
+        let key = ReportKey {
+            span: Span::Today,
+            previous: false,
+            groups: vec![Grouping::Model],
+            filters: vec![],
+            row_use: RowUse::Buckets,
+        };
+        let refusal = || Failure::Refused {
+            code: "reply_too_large".into(),
+            detail: None,
+            message: "Too large".into(),
+        };
+        let mut reports = Reports::default();
+        let hourly = reports.begin_at(&key, at, "UTC", clock).unwrap();
+        assert_eq!(hourly.request.grain(), Grain::Hour);
+        reports.apply_with_day_fallback(&hourly, Err(refusal()));
+        let daily = reports
+            .begin_at(&key, at + chrono::TimeDelta::minutes(1), "UTC", clock)
+            .unwrap();
+        assert_eq!(daily.request, hourly.request.by_day());
+        reports.apply_with_day_fallback(&daily, Err(refusal()));
+        assert!(reports.begin_at(&key, at, "UTC", clock + REREAD).is_none());
+    }
+
+    /// Every report keeps to the steps down as `where` filters, one value
+    /// each, the group with no value named as null; the period before split
+    /// by a dimension comes by the day.
+    #[test]
+    fn a_report_keeps_to_the_steps_down() {
+        use chrono::{TimeZone as _, Utc};
+        let at = Utc.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap();
+        let key = ReportKey {
+            span: Span::Week,
+            groups: vec![Grouping::Workload],
+            previous: true,
+            row_use: RowUse::Buckets,
+            filters: vec![
+                (Grouping::Alfonso, Some("agent_1".into())),
+                (Grouping::Model, None),
+            ],
+        };
+        let params = request(&key, at, "UTC").params();
+        assert_eq!(
+            params["where"],
+            json!({"alfonso": ["agent_1"], "model": [null]})
+        );
+        assert_eq!(params["grain"], json!("day"));
+        let line = ReportKey {
+            groups: Vec::new(),
+            ..key
+        };
+        assert_eq!(request(&line, at, "UTC").params()["grain"], json!("hour"));
+    }
+
+    #[test]
+    fn report_grain_follows_what_the_reader_needs() {
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 20, 12, 0, 0)
+            .unwrap();
+        for (span, bucket_grain) in [(Span::Today, "hour"), (Span::Quarter, "day")] {
+            let buckets = ReportKey {
+                span,
+                groups: vec![Grouping::Model],
+                previous: false,
+                filters: vec![],
+                row_use: RowUse::Buckets,
+            };
+            let totals = ReportKey {
+                row_use: RowUse::Totals,
+                ..buckets.clone()
+            };
+            let mut reports = Reports::default();
+            let clock = Instant::now();
+            for (key, grain) in [(&buckets, bucket_grain), (&totals, "range")] {
+                let ask = reports.begin_at(key, at, "UTC", clock).unwrap();
+                assert_eq!(ask.request.params()["grain"], json!(grain));
+            }
+        }
+    }
+
+    #[test]
+    fn list_value_and_deduced_cost_use_served_amounts_not_recorded_zero() {
+        let computed = |nanos| {
+            Some(Valuation::Computed {
+                nanos,
+                lower_bound: false,
+            })
+        };
+        for name in ["plan", "plan-account", "where-plan"] {
+            let report = sample(name);
+            let total = totals(&report);
+            assert_eq!(total.paid.get("USD"), Some(&0));
+            assert_eq!(total.list_value, computed(600_000));
+            assert_eq!(total.deduced_cost, computed(645_161_290));
+            for row in &report.rows {
+                let row_figures = figures(&row.amounts);
+                assert_eq!(row_figures.list_value, list_value(&row.amounts));
+                assert_eq!(row_figures.deduced_cost, deduced_cost(&row.amounts));
+            }
+        }
+        let report = sample("plan");
+        assert_eq!(list_value(&report.rows[0].amounts), computed(600_000));
+        assert_eq!(deduced_cost(&report.rows[0].amounts), computed(645_161_290));
+        assert_eq!(
+            list_value(&report.rows[0].amounts).unwrap().for_drawing(),
+            Some(0.0006)
+        );
+        assert_eq!(
+            usd_fee_diagnostics(&report),
+            Some(FeeDiagnostics {
+                unspread_nanos: Some(0),
+                non_usd_plans: Some(0),
+                conflict_plans: Some(0),
+            })
+        );
+    }
+
+    #[test]
+    fn not_yet_valued_is_pending_never_computed_zero() {
+        let report = sample("pending");
+        let pending = &report.rows[0];
+        assert_eq!(pending.groups[&Grouping::Plan].as_deref(), Some("pending"));
+        assert_eq!(pending.amounts.tokens.input, Some(100));
+        assert_eq!(pending.amounts.events_total, 1);
+        assert_eq!(
+            pending
+                .amounts
+                .list_value
+                .as_ref()
+                .unwrap()
+                .not_yet_valued_hours,
+            1
+        );
+        assert_eq!(pending.amounts.deduced.as_ref().unwrap().pending_days, 1);
+        assert_eq!(list_value(&pending.amounts), Some(Valuation::Pending));
+        assert_eq!(deduced_cost(&pending.amounts), Some(Valuation::Pending));
+        assert_eq!(list_value(&pending.amounts).unwrap().for_drawing(), None);
+        assert_eq!(
+            totals(&report).list_value,
+            Some(Valuation::Computed {
+                nanos: 200_000,
+                lower_bound: true,
+            })
+        );
+        assert_eq!(totals(&report).deduced_cost, Some(Valuation::Pending));
+        assert!(
+            ranked(&report, Grouping::Plan, Metric::Tokens, "USD")
+                .iter()
+                .any(|(key, figures)| *key == Key::Named("pending".into())
+                    && figures.list_value == Some(Valuation::Pending))
+        );
+
+        let mut zero = pending.amounts.clone();
+        zero.list_value.as_mut().unwrap().not_yet_valued_hours = 0;
+        zero.deduced.as_mut().unwrap().pending_days = 0;
+        assert_eq!(
+            list_value(&zero),
+            Some(Valuation::Computed {
+                nanos: 0,
+                lower_bound: false
+            })
+        );
+        assert_eq!(
+            deduced_cost(&zero),
+            Some(Valuation::Computed {
+                nanos: 0,
+                lower_bound: false
+            })
+        );
+        zero.list_value = None;
+        zero.deduced = None;
+        assert_eq!(list_value(&zero), None);
+        assert_eq!(deduced_cost(&zero), None);
+    }
+
+    #[test]
+    fn no_usd_fees_never_synthesizes_a_usd_total_or_deduced_cost() {
+        let report = sample("no-usd-fees");
+        assert_eq!(report.totals.len(), 1);
+        assert_eq!(report.totals[0].currency, None);
+        assert_eq!(usd_fee_diagnostics(&report), None);
+        let figures = totals(&report);
+        assert!(!figures.paid.contains_key("USD"));
+        assert_eq!(figures.deduced_cost, None);
+        assert_eq!(figures.list_value, Some(Valuation::Pending));
+    }
+
+    #[test]
+    fn fee_diagnostics_preserve_unspread_absence_and_nonzero_plan_counts() {
+        let mut report = sample("plan");
+        report.totals[0].deduced_unspread_nanos = Some(700_000);
+        report.totals[0].deduced_non_usd_plans = Some(3);
+        report.totals[0].deduced_conflict_plans = Some(2);
+        assert_eq!(
+            usd_fee_diagnostics(&report),
+            Some(FeeDiagnostics {
+                unspread_nanos: Some(700_000),
+                non_usd_plans: Some(3),
+                conflict_plans: Some(2),
+            })
+        );
+        report.totals[0].deduced_unspread_nanos = None;
+        assert_eq!(usd_fee_diagnostics(&report).unwrap().unspread_nanos, None);
+    }
+
+    #[test]
+    fn overview_names_plan_fees_with_no_work_under_the_plan_account() {
+        let mut report = sample("plan");
+        for absent in [Some(0), None] {
+            report.totals[0].deduced_unspread_nanos = absent;
+            assert!(valuation_notes(&report, &totals(&report)).is_empty());
+        }
+        report.totals[0].deduced_unspread_nanos = Some(12_340_000_000);
+        assert_eq!(
+            valuation_notes(&report, &totals(&report)),
+            ["Plan fees with no work recorded under the plan's account: $12.34"]
+        );
+    }
+
+    #[test]
+    fn valuation_status_survives_totals_ranked_and_stack_sums() {
+        for pending_first in [true, false] {
+            let mut report = sample("pending");
+            // Both rows share a series, so the chart must combine their status.
+            for row in &mut report.rows {
+                row.groups.insert(Grouping::Plan, Some("provider".into()));
+            }
+            report.rows[1].amounts.deduced.as_mut().unwrap().nanos = 400_000;
+            report.rows[1]
+                .amounts
+                .deduced
+                .as_mut()
+                .unwrap()
+                .pending_days = 0;
+            if !pending_first {
+                report.rows.reverse();
+            }
+            // Exercise the same addition over served currency-total parts.
+            report.totals = report.rows.iter().map(|row| row.amounts.clone()).collect();
+            let expected_list = Some(Valuation::Computed {
+                nanos: 200_000,
+                lower_bound: true,
+            });
+            let expected_cost = Some(Valuation::Computed {
+                nanos: 400_000,
+                lower_bound: true,
+            });
+            let total = totals(&report);
+            assert_eq!(total.list_value, expected_list);
+            assert_eq!(total.deduced_cost, expected_cost);
+            let ranked = ranked(&report, Grouping::Plan, Metric::Tokens, "USD");
+            assert_eq!(ranked.len(), 1);
+            assert_eq!(ranked[0].1.list_value, expected_list);
+            assert_eq!(ranked[0].1.deduced_cost, expected_cost);
+            let stack = stack(&report, Grouping::Plan, Metric::Tokens, "USD", 1);
+            assert_eq!(stack.bars.len(), 1);
+            assert_eq!(stack.bars[0].figures[0].list_value, expected_list);
+            assert_eq!(stack.bars[0].figures[0].deduced_cost, expected_cost);
+        }
+
+        let mut pending = sample("pending");
+        pending.rows[1].amounts = pending.rows[0].amounts.clone();
+        pending.totals = pending.rows.iter().map(|row| row.amounts.clone()).collect();
+        assert_eq!(totals(&pending).list_value, Some(Valuation::Pending));
+        for (_, figures) in ranked(&pending, Grouping::Model, Metric::Tokens, "USD") {
+            assert_eq!(figures.list_value, Some(Valuation::Pending));
+            assert_eq!(figures.deduced_cost, Some(Valuation::Pending));
+        }
+        let stack = stack(&pending, Grouping::Model, Metric::Tokens, "USD", 1);
+        assert_eq!(
+            stack.bars[0].figures[0].list_value,
+            Some(Valuation::Pending)
+        );
+        assert_eq!(
+            stack.bars[0].figures[0].deduced_cost,
+            Some(Valuation::Pending)
+        );
+    }
+
+    #[test]
+    fn unvalued_measurements_and_untested_tiers_keep_every_sum_a_lower_bound() {
+        for untested_tier in [false, true] {
+            let mut report = sample("where-plan");
+            let value = report.rows[0].amounts.list_value.as_mut().unwrap();
+            if untested_tier {
+                value.base_rate_tier_untested_tokens = 50;
+            } else {
+                value.unvalued.measurements = 1;
+            }
+            report.rows[0]
+                .groups
+                .insert(Grouping::Model, Some("same".into()));
+            report.rows[1]
+                .groups
+                .insert(Grouping::Model, Some("same".into()));
+            report.totals = report.rows.iter().map(|row| row.amounts.clone()).collect();
+            let expected = Some(Valuation::Computed {
+                nanos: 600_000,
+                lower_bound: true,
+            });
+            assert_eq!(totals(&report).list_value, expected);
+            assert_eq!(
+                ranked(&report, Grouping::Model, Metric::Tokens, "USD")[0]
+                    .1
+                    .list_value,
+                expected
+            );
+            assert_eq!(
+                stack(&report, Grouping::Model, Metric::Tokens, "USD", 1).bars[0].figures[0]
+                    .list_value,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn output_already_holds_reasoning_and_reasoning_counts_alone_only_without_it() {
+        let tokens = |value: Value| serde_json::from_value::<Tokens>(value).unwrap();
+        let full = tokens(json!({"input": 100, "output": 42, "reasoning": 12, "cache_write": 8}));
+        assert_eq!(token_total(&full), Some(150));
+        let reasoning_only = tokens(json!({"reasoning": 12}));
+        assert_eq!(token_total(&reasoning_only), Some(12));
+        assert_eq!(token_total(&tokens(json!({}))), None);
+    }
+
+    #[test]
+    fn served_totals_add_across_currencies_and_unknown_tokens_make_a_lower_bound() {
+        let report = sample("one-grouping");
+        let figures = totals(&report);
+        // input 300 + cache_write 24 + output 126 (reasoning is inside output).
+        assert_eq!(figures.tokens, 450);
+        assert!(
+            figures.tokens_bound,
+            "one input measurement has no quantity"
+        );
+        assert_eq!(figures.calls, 4);
+        assert!(figures.bound(Metric::Paid), "every call is still unpriced");
+    }
+
+    #[test]
+    fn a_stack_keeps_unknown_keys_apart_and_folds_the_rest_into_other() {
+        let report = sample("two-groupings");
+        let stack = stack(&report, Grouping::Model, Metric::Tokens, "USD", 1);
+        assert_eq!(stack.keys.first(), Some(&Key::Named("alpha".into())));
+        // The sample has a row with no model: it stays "Not known".
+        assert!(stack.keys.contains(&Key::Unknown));
+        let drawn: f64 = stack.bars.iter().flat_map(|bar| bar.values.iter()).sum();
+        let total: f64 = report
+            .rows
+            .iter()
+            .map(|row| token_total(&row.amounts.tokens).unwrap_or(0) as f64)
+            .sum();
+        assert_eq!(drawn, total, "every row lands in some series");
+    }
+
+    #[test]
+    fn a_report_is_read_again_when_stale_and_not_while_on_its_way() {
+        let mut reports = Reports::default();
+        // The period before's line, which compares with the span to the
+        // same time of day.
+        let key = ReportKey {
+            span: Span::Week,
+            groups: Vec::new(),
+            previous: true,
+            filters: Vec::new(),
+            row_use: RowUse::Buckets,
+        };
+        let now = DateTime::parse_from_rfc3339("2026-11-15T11:30:00+01:00").unwrap();
+        let ask = reports
+            .begin(&key, now, "Europe/Berlin")
+            .expect("never read");
+        let params = ask.request.params();
+        // By the hour, so its part-day end isn't widened to midnight.
+        assert_eq!(params["grain"], json!("hour"));
+        assert_eq!(params["timezone"], json!("Europe/Berlin"));
+        // The period before: the seven days before, to the same time of day.
+        let at = |t: &str| DateTime::parse_from_rfc3339(t).unwrap().timestamp_millis();
+        assert_eq!(params["from_ms"], json!(at("2026-11-02T00:00:00+01:00")));
+        assert_eq!(params["to_ms"], json!(at("2026-11-08T11:30:00+01:00")));
+        assert!(reports.begin(&key, now, "Europe/Berlin").is_none());
+        reports.apply(&ask, Err(Failure::Transport("time out".into())));
+        assert!(matches!(reports.get(&key), Some(Err(_))));
+        assert!(!reports.due(&key), "a failure waits before trying again");
+    }
+
+    #[test]
+    fn an_oversized_reply_is_not_due_again_but_a_transport_failure_is() {
+        let mut reports = Reports::default();
+        let now = chrono::Utc
+            .with_ymd_and_hms(2026, 11, 20, 12, 0, 0)
+            .unwrap();
+        let clock = Instant::now();
+        let words = "This is too much to read at once. Choose a shorter period.";
+        for (span, last_good) in [(Span::Week, false), (Span::Quarter, true)] {
+            let key = ReportKey {
+                span,
+                groups: vec![Grouping::Model, Grouping::Alfonso],
+                previous: false,
+                filters: vec![],
+                row_use: RowUse::Totals,
+            };
+            let mut asked_at = clock;
+            let mut ask = reports.begin_at(&key, now, "UTC", asked_at).unwrap();
+            if last_good {
+                reports.apply(&ask, Ok(sample("two-groupings")));
+                asked_at += REREAD;
+                ask = reports.begin_at(&key, now, "UTC", asked_at).unwrap();
+            }
+            reports.apply(
+                &ask,
+                report(fixture_bytes!("analytics-reads-v5/reply-too-large.json")),
+            );
+            if last_good {
+                assert!(matches!(reports.get(&key), Some(Ok(_))));
+                assert_eq!(reports.failed(&key), Some(words));
+            } else {
+                assert!(matches!(reports.get(&key), Some(Err(reason)) if reason == words));
+            }
+            assert!(
+                reports
+                    .begin_at(&key, now, "UTC", asked_at + RETRY_AFTER)
+                    .is_none()
+            );
+            assert!(
+                reports
+                    .begin_at(&key, now, "UTC", asked_at + REREAD)
+                    .is_none()
+            );
+        }
+
+        let key = ReportKey {
+            span: Span::Today,
+            groups: vec![Grouping::Model],
+            previous: false,
+            filters: vec![],
+            row_use: RowUse::Buckets,
+        };
+        let ask = reports.begin_at(&key, now, "UTC", clock).unwrap();
+        reports.apply(&ask, Err(Failure::Transport("time out".into())));
+        assert!(reports.begin_at(&key, now, "UTC", clock).is_none());
+        assert!(
+            reports
+                .begin_at(&key, now, "UTC", clock + RETRY_AFTER)
+                .is_some()
+        );
+    }
+}
+
+#[cfg(test)]
+mod pane_names_tests {
+    use super::*;
+
+    /// A call no runner ran is from the person's own sessions, which is not
+    /// the same as not knowing; programs and runners read by their names.
+    #[test]
+    fn runners_and_programs_read_by_name_and_no_runner_is_not_unknown() {
+        let names = Names::default();
+        assert_eq!(
+            display(Grouping::Runner, &Key::Unknown, &names),
+            "Outside a runner"
+        );
+        assert_eq!(
+            display(Grouping::Runner, &Key::Named("thalamus".into()), &names),
+            "Third-Party Harnesses"
+        );
+        assert_eq!(
+            display(Grouping::Harness, &Key::Named("claude-code".into()), &names),
+            "Claude Code"
+        );
+        assert_eq!(
+            display(Grouping::Harness, &Key::Unknown, &names),
+            "Not known"
+        );
+    }
+
+    /// Attribution keys are ids: the fleet's names stand in for them, an id
+    /// it doesn't list stays itself, and a null key says nothing is named,
+    /// which isn't the same as a key Astrocyte lost.
+    #[test]
+    fn attribution_keys_read_by_the_fleets_names() {
+        let mut names = Names::default();
+        names.alfonsos.insert("agent_1".into(), "Alma".into());
+        names
+            .projects
+            .insert("project_1".into(), "Prefrontal".into());
+        names.workspaces.insert("ws_1".into(), "Bakehouse".into());
+        let named = |grouping, key: &str| display(grouping, &Key::Named(key.into()), &names);
+        assert_eq!(named(Grouping::Alfonso, "agent_1"), "Alma");
+        assert_eq!(named(Grouping::ParentAlfonso, "agent_1"), "Alma");
+        assert_eq!(named(Grouping::Alfonso, "agent_gone"), "agent_gone");
+        assert_eq!(named(Grouping::ProjectId, "project_1"), "Prefrontal");
+        assert_eq!(named(Grouping::Workspace, "ws_1"), "Bakehouse");
+        assert_eq!(
+            named(Grouping::Workload, "athena_consult"),
+            "Athena consult"
+        );
+        for (grouping, words) in [
+            (Grouping::Alfonso, "No Fonso named"),
+            (Grouping::ParentAlfonso, "No delegating Fonso named"),
+            (Grouping::Workload, "No workload named"),
+            (Grouping::ProjectId, "No project named"),
+            (Grouping::Workspace, "No workspace named"),
+        ] {
+            assert_eq!(display(grouping, &Key::Unknown, &names), words);
+        }
+        assert_eq!(
+            display(Grouping::Project, &Key::Unknown, &names),
+            "Not known"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pane_tests {
+    use super::*;
+    use crate::wire::analytics::report::report;
+
+    #[test]
+    fn a_computer_switch_retires_the_row_that_return_would_open() {
+        let mut analytics = Analytics::default();
+        analytics.set_computers(Computers::This);
+        let target = target(Place::Legend, Grouping::Model, &Key::Named("old".into())).unwrap();
+        analytics.step_pick(std::slice::from_ref(&target), 1);
+        assert_eq!(analytics.picked.as_ref(), Some(&target));
+        assert!(!analytics.set_computers(Computers::This));
+        assert_eq!(analytics.picked.as_ref(), Some(&target));
+        assert!(analytics.set_computers(Computers::All));
+        analytics.open_picked();
+        assert!(
+            analytics.filters().is_empty(),
+            "Return opened a row from the old report"
+        );
+        assert!(!analytics.reveal && analytics.picked.is_none());
+    }
+
+    #[test]
+    fn comparisons_require_the_same_computers_for_each_pair_of_reports() {
+        use serde_json::json;
+        let now = Zone::Utc.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
+        let mut analytics = Analytics {
+            split: Some(Grouping::Plan),
+            compare: true,
+            span: Span::Week,
+            ..Analytics::default()
+        };
+        analytics.set_computers(Computers::All);
+        let served = report(include_bytes!(
+            "../../../../fixtures/analytics-reads-v4/plan.json"
+        ))
+        .unwrap();
+        let main = analytics.key(vec![Grouping::Plan], false, RowUse::Buckets);
+        let previous = analytics.key(Vec::new(), true, RowUse::Buckets);
+        let prior_split = analytics.key(vec![Grouping::Plan], true, RowUse::Buckets);
+        let put = |held: &mut Analytics, key: &ReportKey, present: bool| {
+            let mut rows = vec![
+                json!({"computer":"0".repeat(32),"name":"Studio","included":true,"totals":[],"ingest_freshness":{}}),
+            ];
+            rows.push(if present {
+                json!({"computer":"1".repeat(32),"name":"Shed","included":true,"totals":[],"ingest_freshness":{}})
+            } else {
+                json!({"computer":"1".repeat(32),"name":"Shed","included":false,"reason":"offline"})
+            });
+            let coverage = Coverage::decode_report(Computers::All, Some(rows.into()), |_, _| {
+                Some(ComputerReport {
+                    totals: served.totals.clone(),
+                    ingest_freshness: served.ingest_freshness.clone(),
+                })
+            })
+            .unwrap();
+            held.reports.by.entry(key.clone()).or_default().answer = Some(Answer {
+                result: Ok(served.clone()),
+                coverage,
+                by_day: false,
+            });
+        };
+        put(&mut analytics, &main, true);
+        put(&mut analytics, &previous, false);
+        put(&mut analytics, &prior_split, true);
+        let names = Names::default();
+        let view = overview(&analytics, &names, false, now).unwrap();
+        assert!(
+            view.cards.iter().all(|card| card.comparison.is_none()),
+            "the previous period omits Shed"
+        );
+        assert!(view.chart.previous.is_empty() && view.chart.previous_legend.is_none());
+        assert!(
+            analytics.changes(now).is_some(),
+            "the split still includes Shed"
+        );
+        put(&mut analytics, &previous, true);
+        put(&mut analytics, &prior_split, false);
+        let view = overview(&analytics, &names, false, now).unwrap();
+        assert!(view.cards.iter().any(|card| card.comparison.is_some()));
+        assert!(view.chart.previous_legend.is_some());
+        assert!(
+            analytics.changes(now).is_none(),
+            "the earlier split now omits Shed"
+        );
+        assert!(matches!(view.changes.body, Err(Notice::Failed(_))));
+        assert!(
+            analytics
+                .targets(now)
+                .iter()
+                .all(|t| t.place != Place::Changes)
+        );
+    }
+
+    #[test]
+    fn overview_preserves_valued_cards_after_a_failed_refresh() {
+        let now = chrono::Local::now().with_timezone(&Zone::Local);
+        let mut analytics = Analytics {
+            split: Some(Grouping::Plan),
+            ..Analytics::default()
+        };
+        let names = Names::default();
+        assert_eq!(
+            overview(&analytics, &names, false, now)
+                .err()
+                .unwrap()
+                .words(),
+            "Reading…"
+        );
+        let key = analytics.key(vec![Grouping::Plan], false, RowUse::Buckets);
+        let ask = analytics.reports.begin(&key, now, "UTC").unwrap();
+        analytics.reports.apply(
+            &ask,
+            Err(Failure::Refused {
+                code: "dimension_unavailable".into(),
+                message: "dimension is not available".into(),
+                detail: None,
+            }),
+        );
+        assert_eq!(
+            overview(&analytics, &names, false, now)
+                .err()
+                .unwrap()
+                .words(),
+            "Spending Tracker can't split by that yet."
+        );
+        let served = report(include_bytes!(
+            "../../../../fixtures/analytics-reads-v4/plan.json"
+        ))
+        .unwrap();
+        analytics.reports.apply(&ask, Ok(served));
+        analytics.reports.apply(
+            &ask,
+            Err(Failure::Transport(
+                "Spending Tracker can't be reached right now".into(),
+            )),
+        );
+        let view = overview(&analytics, &names, false, now).ok().unwrap();
+        assert_eq!(view.cards[0].label, "Deduced cost: about $0.65");
+        assert_eq!(view.cards[1].label, "At API list price: <$0.01");
+        assert_eq!(view.cards[3].label, "Saved by plans: about −$0.64");
+        assert_eq!(
+            view.stale.as_deref(),
+            Some(
+                "Showing the last read. The latest failed: Spending Tracker can't be reached right now"
+            )
+        );
+    }
+
+    #[test]
+    fn explore_swap_drops_a_pick_that_folds_into_other() {
+        let mut analytics = Analytics {
+            tab: Tab::Explore,
+            explore: Some((Grouping::Alfonso, Grouping::Model)),
+            metric: Metric::Tokens,
+            ..Analytics::default()
+        };
+        let mut reply = report(fixture_bytes!(
+            "analytics-reads-v4/attribution-alfonso-model.json"
+        ))
+        .unwrap();
+        let row = reply.rows[0].clone();
+        let column_limit = EXPLORE_SIZE.1;
+        reply.rows = (0..=column_limit)
+            .map(|i| {
+                let mut row = row.clone();
+                row.groups
+                    .insert(Grouping::Alfonso, Some(format!("agent-{i}")));
+                row
+            })
+            .collect();
+        let key = analytics.explore_key();
+        let at = chrono::Utc.with_ymd_and_hms(1970, 1, 2, 0, 0, 4).unwrap();
+        let ask = analytics.reports.begin(&key, at, "UTC").unwrap();
+        analytics.reports.apply(&ask, Ok(reply));
+        let before = explore(&analytics, &Names::default(), false).table.unwrap();
+        let last = &before.rows[column_limit];
+        analytics.pick(last.cells[0].pick.as_ref().unwrap().target.clone());
+        analytics.swap_dimensions();
+        let after = explore(&analytics, &Names::default(), false).table.unwrap();
+        assert_eq!(before.total, after.total);
+        assert_eq!(after.columns.len(), column_limit + 1);
+        assert!(after.columns.last().unwrap().pick.is_none());
+        assert!(after.columns.iter().all(|c| c.name != last.heading.name));
+        assert!(analytics.picked.is_none());
+        assert!(after.path.steps.is_empty());
+        analytics.open_picked();
+        assert_eq!(analytics.tab, Tab::Explore);
+        assert!(analytics.filters().is_empty());
+    }
+
+    #[test]
+    fn explore_builds_its_two_way_table_from_a_range_reply() {
+        let now = chrono::Utc.with_ymd_and_hms(1970, 1, 2, 0, 0, 4).unwrap();
+        let mut analytics = Analytics {
+            tab: Tab::Explore,
+            span: Span::Quarter,
+            explore: Some((Grouping::Workload, Grouping::ParentAlfonso)),
+            metric: Metric::Tokens,
+            ..Analytics::default()
+        };
+        let reads = analytics.begin_reads(now, "UTC", Instant::now());
+        let [ask] = reads.reports.as_slice() else {
+            panic!("Explore should read one report");
+        };
+        assert_eq!(ask.request.params()["grain"], "range");
+        analytics.reports.apply(
+            ask,
+            report(fixture_bytes!(
+                "analytics-reads-v5/range-attribution-where.json"
+            )),
+        );
+        let model = explore(&analytics, &Names::default(), false);
+        let table = model.table.unwrap();
+        let [row] = table.rows.as_slice() else {
+            panic!("expected one workload");
+        };
+        assert_eq!(row.heading.name, "Summary");
+        let [column] = table.columns.as_slice() else {
+            panic!("expected one delegating Fonso");
+        };
+        assert_eq!(column.name, "agent_fixture");
+        let [cell] = row.cells.as_slice() else {
+            panic!("expected one table cell");
+        };
+        assert_eq!(cell.value, "150");
+        assert_eq!(row.total, "150");
+        assert_eq!(table.column_totals, ["150"]);
+        assert_eq!(table.total, "150");
+    }
+
+    /// Work that a subscription covered records no money, so its row has no
+    /// currency, yet the row carries its share of the plan's fee. The
+    /// Overview's card shows the served total and Explore's table adds up
+    /// rows, so the two agree only when that share is counted. Before
+    /// Astrocyte's `analytics-reads-v6` such a row carried no share, and the
+    /// table's total fell short of the card for the same period.
+    #[test]
+    fn a_row_without_a_currency_counts_its_fee_share_in_the_tables_total() {
+        let sample = || {
+            report(fixture_bytes!(
+                "analytics-reads-v7/null-currency-deduced.json"
+            ))
+            .unwrap()
+        };
+        let served = sample();
+        assert_eq!(served.rows[0].amounts.currency, None);
+        assert_eq!(
+            served.rows[0]
+                .amounts
+                .deduced
+                .as_ref()
+                .map(|share| share.nanos),
+            Some(645_161_290)
+        );
+
+        // The card, from the served total.
+        let now = chrono::Local::now().with_timezone(&Zone::Local);
+        let mut analytics = Analytics {
+            split: Some(Grouping::Plan),
+            ..Analytics::default()
+        };
+        let key = analytics.key(vec![Grouping::Plan], false, RowUse::Buckets);
+        let ask = analytics.reports.begin(&key, now, "UTC").unwrap();
+        analytics.reports.apply(&ask, Ok(served));
+        let view = overview(&analytics, &Names::default(), false, now)
+            .ok()
+            .unwrap();
+        assert_eq!(view.cards[0].label, "Deduced cost: about $0.65");
+
+        // The table's total, from its rows.
+        let table_total = |reply| {
+            let at = chrono::Utc.with_ymd_and_hms(1970, 1, 2, 0, 0, 4).unwrap();
+            let mut analytics = Analytics {
+                tab: Tab::Explore,
+                span: Span::Quarter,
+                explore: Some((Grouping::Workload, Grouping::ParentAlfonso)),
+                metric: Metric::Deduced,
+                ..Analytics::default()
+            };
+            let reads = analytics.begin_reads(at, "UTC", Instant::now());
+            let [ask] = reads.reports.as_slice() else {
+                panic!("Explore should read one report");
+            };
+            analytics.reports.apply(ask, Ok(reply));
+            explore(&analytics, &Names::default(), false)
+                .table
+                .unwrap()
+                .total
+        };
+        let total = table_total(sample());
+        assert!(total.contains("$0.65"), "{total}");
+
+        // The same reply as Astrocyte served it before: the row has no share.
+        let mut before = sample();
+        before.rows[0].amounts.deduced = None;
+        let short = table_total(before);
+        assert!(!short.contains("$0.65"), "{short}");
+    }
+}

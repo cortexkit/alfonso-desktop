@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/manage-phone-v1/README.md",
+    "category": "account-id",
+    "sha256": "ed2ac4f1c484aa5324932c508adeb93a791cb7c210e971485df91b8f4c4b597c",
+    "reason": "Invented account names in the Credential Vault's samples."
+  },
+  {
+    "path": "fixtures/manage-phone-v1/cases.json",
+    "category": "account-id",
+    "sha256": "875768c51426e30db7769c576441945e456836614a588ba7bbfb5c76de2b182b",
+    "reason": "Invented account names in the Credential Vault's samples."
+  }
+]

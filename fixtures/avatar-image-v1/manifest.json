@@ -1,0 +1,88 @@
+{
+  "entries": [
+    {
+      "type": "creature.wild",
+      "genome": "wild-port-0022",
+      "version": 2,
+      "mood": "neutral",
+      "size_px": 256,
+      "ground_shadow": "drop",
+      "alpha": "straight",
+      "genome_hex": "wild/wild-port-0022.hex",
+      "tree": "tree/wild-port-0022__v2__neutral.json",
+      "file": "wild__wild-port-0022__v2__neutral__256px__drop__straight.png"
+    },
+    {
+      "type": "creature.wild-plus",
+      "genome": "wild-port-0005",
+      "version": 1,
+      "mood": "neutral",
+      "size_px": 256,
+      "ground_shadow": "drop",
+      "alpha": "straight",
+      "genome_hex": "wild/wild-port-0005.hex",
+      "tree": "wild-plus/tree/wild-port-0005__neutral.json",
+      "file": "wild-plus__wild-port-0005__v1__neutral__256px__drop__straight.png"
+    },
+    {
+      "type": "creature.sprouts",
+      "genome": "wild-port-0005",
+      "version": 1,
+      "mood": "neutral",
+      "size_px": 256,
+      "ground_shadow": "drop",
+      "alpha": "straight",
+      "genome_hex": "wild/wild-port-0005.hex",
+      "tree": "sprouts/tree/wild-port-0005__neutral.json",
+      "file": "sprouts__wild-port-0005__v1__neutral__256px__drop__straight.png"
+    },
+    {
+      "type": "creature.pixel-critters",
+      "genome": "wild-port-0005",
+      "version": 1,
+      "mood": "neutral",
+      "size_px": 256,
+      "ground_shadow": "drop",
+      "alpha": "straight",
+      "genome_hex": "wild/wild-port-0005.hex",
+      "tree": "pixel-critters/tree/wild-port-0005__neutral.json",
+      "file": "pixel-critters__wild-port-0005__v1__neutral__256px__drop__straight.png"
+    },
+    {
+      "type": "creature.knitted-toys",
+      "genome": "wild-port-0005",
+      "version": 1,
+      "mood": "neutral",
+      "size_px": 256,
+      "ground_shadow": "drop",
+      "alpha": "straight",
+      "genome_hex": "wild/wild-port-0005.hex",
+      "tree": "knitted-toys/tree/wild-port-0005__neutral.json",
+      "file": "knitted-toys__wild-port-0005__v1__neutral__256px__drop__straight.png"
+    },
+    {
+      "type": "creature.small-robots",
+      "genome": "wild-port-0005",
+      "version": 1,
+      "mood": "neutral",
+      "size_px": 256,
+      "ground_shadow": "drop",
+      "alpha": "straight",
+      "genome_hex": "wild/wild-port-0005.hex",
+      "tree": "small-robots/tree/wild-port-0005__neutral.json",
+      "file": "small-robots__wild-port-0005__v1__neutral__256px__drop__straight.png"
+    },
+    {
+      "type": "creature.drawn-heads",
+      "genome": "wild-port-0005",
+      "version": 1,
+      "mood": "neutral",
+      "size_px": 256,
+      "ground_shadow": "drop",
+      "alpha": "straight",
+      "genome_hex": "wild/wild-port-0005.hex",
+      "tree": "drawn-heads/tree/wild-port-0005__neutral.json",
+      "file": "drawn-heads__wild-port-0005__v1__neutral__256px__drop__straight.png"
+    }
+  ]
+}

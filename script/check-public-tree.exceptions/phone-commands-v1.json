@@ -1,0 +1,122 @@
+[
+  {
+    "path": "fixtures/phone-commands-v1/01-details-broca.json",
+    "category": "execution-id",
+    "sha256": "841059bcd0f79efdc54584dc4d4c1822d9ac9dcf32e3acbc857f5072bbe7d31c",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/01-details-broca.request.json",
+    "category": "execution-id",
+    "sha256": "1a2cdd786a3e54184fa4d5e7d86d75803700c85435c29f40111a5b333d381a07",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/02-details-opencode2.json",
+    "category": "execution-id",
+    "sha256": "fd9cb2b83162e96f272fc03862313a902646cd64bb94afd90efc03ffc2f6ae6e",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/02-details-opencode2.request.json",
+    "category": "execution-id",
+    "sha256": "a6639c4ef949256b2a975aaac8d6c111c9a580f33127f89735a01ae5f516221b",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/04-details-opencode1.request.json",
+    "category": "execution-id",
+    "sha256": "5f148ae4948eada9d2b3b4d4d14e8bb960f3c808ab6111fad916acbd774c7702",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/05-list-opencode2.request.json",
+    "category": "execution-id",
+    "sha256": "87e752101569f3b9b374f27548cc6f8b5342a07ff28bf8c97a0cf95b7fb110e9",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/06-preview-flush.request.json",
+    "category": "execution-id",
+    "sha256": "33207553bc3c91060100d8204c37729e779ae3dbdfa8b94e508a10ba81545e60",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/07-preview-status.request.json",
+    "category": "execution-id",
+    "sha256": "fb08a7e3782dc0604d73d2168c8f9afb2447c07c0312403bf0dcc089c7d00335",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/08-run-flush-stale.request.json",
+    "category": "execution-id",
+    "sha256": "9e6c624188eb020ff1349bf5721b1d816fd1ad92762d186bb1cab827a7114316",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/09-unknown-module.request.json",
+    "category": "execution-id",
+    "sha256": "f32924c086754866cbd29edde010e8b76641e29ba9abd9a3f3a00cc056079725",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/10-preview-flush-available.request.json",
+    "category": "execution-id",
+    "sha256": "0b72be462dc0399d967b248c305f76b2e2298197d7b0d7bf3ecd78c8725e45a1",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/11-run-flush-scheduled.request.json",
+    "category": "execution-id",
+    "sha256": "2a790d9db788f07ad7d870390b948c3d07f972a91f407ff479fb82aadcc4ccde",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/12-run-flush-repeat.request.json",
+    "category": "execution-id",
+    "sha256": "2a790d9db788f07ad7d870390b948c3d07f972a91f407ff479fb82aadcc4ccde",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/OCCI-README.md",
+    "category": "home-path",
+    "sha256": "cc5880130733ba87360c47caf859c70bc3acf8ebe65ec13e228d03796a9030b9",
+    "reason": "Chat Views replaced the name of the home folder before it recorded this sample."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/phone-01-details.json",
+    "category": "execution-id",
+    "sha256": "267ba7ef3d38b55166f1197c2257bb6e2dd2d3fce5d4686240b1ac4e3f018395",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/phone-01-details.request.json",
+    "category": "execution-id",
+    "sha256": "6046ddaad31633848ae7f50bc27035984b202a33bf9edbd9265078de5bbb49a8",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/phone-01-details.request.json",
+    "category": "home-path",
+    "sha256": "6046ddaad31633848ae7f50bc27035984b202a33bf9edbd9265078de5bbb49a8",
+    "reason": "Chat Views replaced the name of the home folder before it recorded this sample."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/phone-02-list.request.json",
+    "category": "execution-id",
+    "sha256": "8fb76e08e7dbf29620943073683120c12441e5ef288d7ff7457de697c429e31c",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/phone-03-preview-flush.request.json",
+    "category": "execution-id",
+    "sha256": "ff59c9e4db3ef6a66bbdad629a3c4c3bb8a2ef6a0a22a2fdd505a2410da5d3c0",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  },
+  {
+    "path": "fixtures/phone-commands-v1/phone-04-preview-status.request.json",
+    "category": "execution-id",
+    "sha256": "34806c3b09443f888edc20dd5fe2bdb408634ccab97f14e9ff72425c712dad2f",
+    "reason": "Ids of the chat, the run or the tool call that Chat Views' sample records. They open nothing outside the computer they were recorded on."
+  }
+]

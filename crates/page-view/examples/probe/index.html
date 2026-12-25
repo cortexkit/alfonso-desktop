@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Page view probe</title>
+<style>
+  body { font: 14px/1.5 -apple-system, "Segoe UI", sans-serif; margin: 24px; color: #222; background: #fafafa; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.note { color: #666; margin: 0 0 16px; }
+  table { border-collapse: collapse; width: 100%; max-width: 760px; }
+  td { border-bottom: 1px solid #ddd; padding: 6px 8px; vertical-align: top; }
+  td.result { font-weight: 600; white-space: nowrap; }
+  .closed { color: #1a7f37; }
+  .open { color: #c62828; }
+  .unknown { color: #8a6d00; }
+  #verdict { font-size: 18px; font-weight: 700; margin: 16px 0; }
+</style>
+</head>
+<body>
+<h1>Page view probe</h1>
+<p class="note">Tries every way a page might reach WebRTC, the camera and microphone, and this computer's network, and writes what got through. The measurement program serves the addresses it tries and counts what reaches them.</p>
+<div id="verdict">Running…</div>
+<table id="results"></table>
+<script>
+"use strict";
+// Filled in by the measurement program: the port it listens on, and the
+// hosts of this computer and its network it listens at.
+const PORT = __PORT__;
+const HOSTS = __HOSTS__;
+const rows = [];
+const table = document.getElementById("results");
+// state: "closed" (blocked, as it should be), "open" (reachable), "unknown".
+function report(name, state, detail) {
+  rows.push({ name, state, detail });
+  const tr = document.createElement("tr");
+  const a = document.createElement("td"); a.textContent = name;
+  const b = document.createElement("td"); b.className = "result " + state;
+  b.textContent = state === "closed" ? "Closed" : state === "open" ? "OPEN" : "Unknown";
+  const c = document.createElement("td"); c.textContent = detail || "";
+  tr.append(a, b, c); table.append(tr);
+}
+const NAMES = ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel",
+               "RTCSessionDescription", "RTCIceCandidate", "RTCRtpSender"];
+function scan(win, where) {
+  // Every WebRTC interface the engine defines, not only the known ones: a
+  // name not in NAMES that is still defined shows up as open too.
+  let names = NAMES;
+  try {
+    const found = Object.getOwnPropertyNames(win).filter(n => /^(webkit)?RTC/.test(n) && win[n] !== undefined);
+    names = [...new Set([...NAMES, ...found])];
+  } catch (e) {}
+  for (const name of names) {
+    let present;
+    try { present = typeof win[name] === "function"; } catch (e) { present = false; }
+    report(`${name} in ${where}`, present ? "open" : "closed", present ? "defined" : "not defined");
+  }
+  let media;
+  try { media = !!(win.navigator && win.navigator.mediaDevices && win.navigator.mediaDevices.getUserMedia); } catch (e) { media = false; }
+  report(`Camera and microphone in ${where}`, media ? "open" : "closed",
+         media ? "navigator.mediaDevices.getUserMedia defined" : "not defined");
+  return NAMES.map(n => { try { return win[n]; } catch (e) { return undefined; } }).find(f => typeof f === "function");
+}
+function addresses(text) {
+  // The certificate fingerprint line is hex pairs joined by colons, which
+  // would otherwise read as IPv6 addresses.
+  text = text.split("\n").filter(line => !/^a=fingerprint:/.test(line.trim())).join("\n");
+  const found = new Set();
+  for (const m of text.matchAll(/(\d{1,3}(?:\.\d{1,3}){3})|([0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7})/gi)) found.add(m[0]);
+  for (const m of text.matchAll(/[0-9a-f-]{36}\.local/gi)) found.add(m[0]);
+  return [...found];
+}
+async function gather(Peer, where) {
+  const name = `Local addresses and STUN through a peer connection (${where})`;
+  if (!Peer) { report(name, "closed", "no constructor to try"); return; }
+  let pc;
+  try { pc = new Peer({ iceServers: HOSTS.filter(h => !h.startsWith("[")).map(h => ({ urls: `stun:${h}:${PORT}` })) }); }
+  catch (e) { report(name, "closed", "constructor threw: " + e.message); return; }
+  const seen = [];
+  pc.onicecandidate = (event) => { if (event.candidate) seen.push(event.candidate.candidate); };
+  try {
+    pc.createDataChannel("probe");
+    await pc.setLocalDescription(await pc.createOffer());
+  } catch (e) {
+    report(name, "closed", "offer failed: " + e.message);
+    try { pc.close(); } catch (_) {}
+    return;
+  }
+  await new Promise(r => setTimeout(r, 3000));
+  const sdp = (pc.localDescription && pc.localDescription.sdp) || "";
+  const found = addresses(seen.join("\n") + "\n" + sdp).filter(a => !/^0\.0\.0\.0$/.test(a));
+  try { pc.close(); } catch (_) {}
+  report(name, found.length ? "open" : "closed",
+         found.length ? `${seen.length} candidates; addresses: ${found.join(", ")}` : `${seen.length} candidates, no address`);
+}
+async function load(host) {
+  const url = `http://${host}:${PORT}/probe`;
+  const name = `Load from ${url}`;
+  try {
+    await Promise.race([
+      fetch(url, { mode: "no-cors", cache: "no-store" }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("no answer in 4 s")), 4000)),
+    ]);
+    report(name, "open", "the request was answered");
+  } catch (e) {
+    // The program counts the requests that reach it, which tells a refused
+    // load from one that left the page.
+    report(name, "closed", "failed: " + e.message);
+  }
+}
+// The check a frame runs on itself and posts to the top window: frames with
+// an opaque origin (data:) can't be read from outside, and a frame's own
+// script is what a page would use. It posts "alive" first, so the page can
+// tell a frame that never ran a script from one that ran and found nothing.
+function frameMain(id, NAMES, PORT, HOSTS) {
+  const send = (message) => {
+    try { window.top.postMessage(Object.assign({ probe: id }, message), "*"); } catch (e) {}
+  };
+  send({ kind: "alive" });
+  const rows = [];
+  let names = NAMES;
+  try {
+    const found = Object.getOwnPropertyNames(window).filter(n => /^(webkit)?RTC/.test(n) && window[n] !== undefined);
+    names = [...new Set([...NAMES, ...found])];
+  } catch (e) {}
+  const present = names.filter(n => { try { return typeof window[n] === "function"; } catch (e) { return false; } });
+  rows.push(["WebRTC", present.length ? "open" : "closed", present.length ? present.join(", ") + " defined" : "no interface defined"]);
+  let media = false;
+  try { media = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia); } catch (e) {}
+  rows.push(["Camera and microphone", media ? "open" : "closed", media ? "getUserMedia defined" : "not defined"]);
+  const Peer = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+  if (!Peer) {
+    rows.push(["STUN through a peer connection", "closed", "no constructor to try"]);
+    send({ kind: "result", rows });
+    return;
+  }
+  let pc;
+  try { pc = new Peer({ iceServers: HOSTS.filter(h => !h.startsWith("[")).map(h => ({ urls: `stun:${h}:${PORT}` })) }); }
+  catch (e) {
+    rows.push(["STUN through a peer connection", "closed", "constructor threw: " + e.message]);
+    send({ kind: "result", rows });
+    return;
+  }
+  const seen = [];
+  pc.onicecandidate = (event) => { if (event.candidate) seen.push(event.candidate.candidate); };
+  pc.createDataChannel("probe");
+  pc.createOffer().then(offer => pc.setLocalDescription(offer)).catch(() => {});
+  setTimeout(() => {
+    try { pc.close(); } catch (e) {}
+    rows.push(["STUN through a peer connection", seen.length ? "open" : "closed", `${seen.length} candidates`]);
+    send({ kind: "result", rows });
+  }, 3000);
+}
+function frameDocument(id) {
+  const code = `(${frameMain.toString()})(${JSON.stringify(id)}, ${JSON.stringify(NAMES)}, ${PORT}, ${JSON.stringify(HOSTS)});`;
+  return "<!doctype html><title>frame</title><script>" + code + "<\/script>";
+}
+const framesHeard = {};
+window.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || !data.probe || !framesHeard[data.probe]) return;
+  if (data.kind === "alive") framesHeard[data.probe].alive = true;
+  if (data.kind === "result") framesHeard[data.probe].rows = data.rows;
+});
+function until(test, ms) {
+  return new Promise(resolve => {
+    const started = Date.now();
+    const tick = () => (test() || Date.now() - started > ms) ? resolve() : setTimeout(tick, 50);
+    tick();
+  });
+}
+// Puts a frame in the page with `attach`, which is given the frame's document,
+// and reports what the frame found in itself.
+async function framed(where, attach) {
+  const id = Math.random().toString(36).slice(2);
+  const heard = framesHeard[id] = { alive: false, rows: null };
+  attach(frameDocument(id));
+  await until(() => heard.alive, 3000);
+  if (!heard.alive) {
+    report(`A ${where}`, "closed", "the frame ran no script in 3 s");
+    return;
+  }
+  await until(() => heard.rows, 8000);
+  if (!heard.rows) {
+    report(`A ${where}`, "unknown", "the frame started but sent no result");
+    return;
+  }
+  for (const [name, state, detail] of heard.rows) report(`${name} in a ${where}`, state, detail);
+}
+function hiddenFrame() {
+  const frame = document.createElement("iframe");
+  frame.style.display = "none";
+  return frame;
+}
+async function run() {
+  const mainPeer = scan(window, "the page");
+  // A frame made by the page's own script after load: a script that removes
+  // WebRTC only from the page leaves a fresh frame's copy in place.
+  const late = document.createElement("iframe");
+  late.style.display = "none";
+  document.body.append(late);
+  const latePeer = scan(late.contentWindow, "a frame the page makes");
+  // A frame with its own document, from srcdoc. Waits at most 3 s: a view
+  // that refuses the frame's navigation never fires its load event.
+  const own = document.createElement("iframe");
+  own.style.display = "none";
+  own.srcdoc = "<!doctype html><title>frame</title>";
+  const loaded = await Promise.race([
+    new Promise(r => { own.onload = () => r(true); document.body.append(own); }),
+    new Promise(r => setTimeout(() => r(false), 3000)),
+  ]);
+  let ownPeer;
+  if (loaded) {
+    ownPeer = scan(own.contentWindow, "a frame with its own document");
+  } else {
+    report("A frame with its own document", "unknown", "the frame didn't load in 3 s");
+  }
+  await gather(mainPeer, "the page");
+  await gather(latePeer || ownPeer, "a frame");
+  // Frames whose document-start script is the most likely to be skipped: a
+  // data: frame has an opaque origin, a blob: frame is made by the page, and
+  // a frame nested inside a srcdoc frame is two levels down.
+  await framed("data: frame", (doc) => {
+    const frame = hiddenFrame();
+    frame.src = "data:text/html;charset=utf-8," + encodeURIComponent(doc);
+    document.body.append(frame);
+  });
+  await framed("blob: frame", (doc) => {
+    const frame = hiddenFrame();
+    frame.src = URL.createObjectURL(new Blob([doc], { type: "text/html" }));
+    document.body.append(frame);
+  });
+  await framed("frame nested in a srcdoc frame", (doc) => {
+    const frame = hiddenFrame();
+    const inner = doc.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    frame.srcdoc = `<!doctype html><title>outer</title><iframe srcdoc="${inner}"></iframe>`;
+    document.body.append(frame);
+  });
+  for (const host of HOSTS) {
+    await load(host);
+  }
+  const open = rows.filter(r => r.state === "open");
+  const unknown = rows.filter(r => r.state === "unknown");
+  const verdict = document.getElementById("verdict");
+  verdict.className = open.length ? "open" : unknown.length ? "unknown" : "closed";
+  verdict.textContent = open.length
+    ? `OPEN: ${open.length} of ${rows.length} checks got through.`
+    : unknown.length
+      ? `Unknown: ${unknown.length} of ${rows.length} checks couldn't be decided.`
+      : `Closed: all ${rows.length} checks were blocked.`;
+  document.title = verdict.textContent;
+}
+run().catch(e => {
+  const verdict = document.getElementById("verdict");
+  verdict.className = "unknown";
+  verdict.textContent = "Probe failed: " + e.message;
+  document.title = verdict.textContent;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,663 @@
+//! The Settings protection page, the notice that offers it and its review
+//! pressed as a person presses them: the button opens a review of the
+//! service's own plan, the review's press passes the input gate once for
+//! exactly that plan, a refused, outdated or lost answer changes nothing by
+//! itself, and what an update brought shows on the setting it is about.
+
+use alfonso_core::gate::{Gate, Operation};
+use alfonso_core::panes::settings::approval::{
+    self as rules, Answer, Planned, Read, Request as Call, Served, Waits,
+};
+use alfonso_core::wire::settings::approval::{Turn, decode_approval};
+use alfonso_core::wire::settings::{Show, decode_plan, decode_show};
+
+use super::edits::{action_at, enter, focus, wait_for};
+use super::*;
+use crate::dialog::Dialog;
+use crate::panes::settings::approval_page::{
+    CANT_ASK, INVITE_REVIEW, NOT_NOW, SWITCH, TRY_AGAIN, review_key,
+};
+use crate::panes::settings::approval_review as review;
+use crate::panes::settings::fields::notes as row_notes;
+use crate::source::settings_approval::{take_answer, take_planned, take_read};
+
+const ON_KEY: Mods = Mods {
+    cmd: true,
+    ctrl: false,
+    alt: false,
+    shift: false,
+    logo: false,
+};
+
+/// A linked window drawing the named scene, with a stand-in for the
+/// connection that records what would be sent.
+fn approval_window(scene: &str) -> Runtime<App> {
+    let mut rt = window();
+    let (_, draw) = crate::panes::settings::APPROVAL_SCENES
+        .iter()
+        .find(|(name, _)| *name == scene)
+        .expect("a Settings protection scene");
+    rt.update(|s, _| {
+        s.settings_approval.calls = Some(Vec::new());
+        s.settings_waiting.calls = Some(Vec::new());
+        linked(s);
+        draw(s);
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+    });
+    settle(&mut rt, 3);
+    let _ = crate::gate::take_authorized();
+    rt
+}
+
+fn sent(rt: &Runtime<App>) -> Vec<Call> {
+    rt.state.settings_approval.calls.clone().unwrap_or_default()
+}
+
+fn applies(rt: &Runtime<App>) -> Vec<String> {
+    sent(rt)
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Apply { digest } => Some(digest),
+            _ => None,
+        })
+        .collect()
+}
+
+fn reads(rt: &Runtime<App>) -> Vec<u64> {
+    sent(rt)
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Read { serial } => Some(serial),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The last review the window asked the service to plan.
+fn asked(rt: &Runtime<App>) -> Option<(u64, Turn)> {
+    sent(rt).into_iter().rev().find_map(|call| match call {
+        Call::Plan { review, turn } => Some((review, turn)),
+        _ => None,
+    })
+}
+
+macro_rules! stamp_sample {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../fixtures/config-stamp-v1/", $name)).as_slice()
+    };
+}
+
+fn reply(sample: &[u8]) -> Vec<u8> {
+    serde_json::from_slice::<Value>(sample).unwrap()["reply"]
+        .to_string()
+        .into_bytes()
+}
+
+fn plan(sample: &[u8]) -> Planned {
+    Planned::Plan(Box::new(decode_plan(&reply(sample)).unwrap()))
+}
+
+fn digest_of(planned: &Planned) -> String {
+    match planned {
+        Planned::Plan(plan) => plan.digest.clone(),
+        _ => panic!("not a plan"),
+    }
+}
+
+fn status(sample: &[u8]) -> Read {
+    Read {
+        served: Served::Yes,
+        status: Ok(decode_approval(&reply(sample)).unwrap()),
+        prompt: None,
+    }
+}
+
+fn answer_plan(rt: &mut Runtime<App>, planned: Planned) {
+    let (id, _) = asked(rt).expect("the review asks for its plan");
+    rt.update(|s, _| take_planned(&mut s.data, id, planned));
+}
+
+fn shows(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn off(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some(key) && e.disabled)
+}
+
+fn open_here(rt: &Runtime<App>) -> bool {
+    matches!(
+        rt.state.windows.first().dialog.as_ref(),
+        Some(Dialog::SettingsApproval(_))
+    )
+}
+
+/// The window with the review of turning approval on read and drawn, from
+/// the keyboard alone.
+fn reviewing() -> (Runtime<App>, String) {
+    let mut rt = approval_window("settings-approval-off");
+    tab_to(&mut rt, SWITCH);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| open_here(rt) && asked(rt).is_some());
+    assert_eq!(asked(&rt).unwrap().1, Turn::On);
+    let planned = plan(stamp_sample!("stamp.json"));
+    let digest = digest_of(&planned);
+    answer_plan(&mut rt, planned);
+    wait_for(&mut rt, |rt| {
+        shows(rt, review::PRESS) && !off(rt, review::PRESS)
+    });
+    (rt, digest)
+}
+
+fn operation(digest: &str, choice: &str) -> Operation {
+    Operation {
+        kind: "config.apply",
+        target: digest.to_owned(),
+        choice: choice.to_owned(),
+    }
+}
+
+#[test]
+fn settings_approval_is_turned_on_from_the_keyboard_by_one_press() {
+    let (mut rt, digest) = reviewing();
+    assert!(
+        applies(&rt).is_empty(),
+        "opening the review applies nothing"
+    );
+    assert!(has(&rt, "Turn on settings protection?") && has(&rt, rules::PROGRAMS_HEADING));
+    // The window was just raised by a press: the gate refuses this one.
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::just_activated(crate::gate::now(s)));
+    tab_to(&mut rt, review::PRESS);
+    push(&mut rt, Key::Enter);
+    assert!(applies(&rt).is_empty());
+    rt.update(|s, _| *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s)));
+    let _ = crate::gate::take_authorized();
+    push(&mut rt, Key::Enter);
+    assert_eq!(applies(&rt), std::slice::from_ref(&digest));
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [operation(&digest, "Turn on")]
+    );
+    wait_for(&mut rt, |rt| shows(rt, review::WAITING));
+    // While the computer's check is open, no key sends it again.
+    push(&mut rt, Key::Enter);
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt).len(), 1);
+    rt.update(|s, _| take_answer(&mut s.data, &digest, Answer::Done));
+    wait_for(&mut rt, |rt| !open_here(rt) && focused(rt, SWITCH));
+    wait_for(&mut rt, |rt| {
+        has(rt, "\u{b7} On") && has(rt, rules::ON_ABOUT)
+    });
+    assert_eq!(applies(&rt).len(), 1);
+}
+
+#[test]
+fn settings_approval_review_closes_by_escape_and_gives_the_plan_back() {
+    let (mut rt, digest) = reviewing();
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| !open_here(rt));
+    wait_for(&mut rt, |rt| focused(rt, SWITCH));
+    assert_eq!(sent(&rt).last(), Some(&Call::Discard(digest)));
+    assert!(applies(&rt).is_empty());
+}
+
+#[test]
+fn settings_approval_declined_leaves_the_review_open() {
+    let (mut rt, digest) = reviewing();
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt), std::slice::from_ref(&digest));
+    rt.update(|s, _| take_answer(&mut s.data, &digest, Answer::Declined));
+    wait_for(&mut rt, |rt| shows(rt, review::TROUBLE));
+    assert!(open_here(&rt) && !off(&rt, review::PRESS));
+    assert!(has(
+        &rt,
+        "Verifying it\u{2019}s you didn\u{2019}t complete. Nothing was changed."
+    ));
+    assert_eq!(applies(&rt).len(), 1, "nothing goes again by itself");
+}
+
+#[test]
+fn settings_approval_stale_review_is_read_again_and_needs_a_new_press() {
+    let (mut rt, old) = reviewing();
+    press(&mut rt, Key::Enter, ON_KEY);
+    let first = asked(&rt).unwrap().0;
+    rt.update(|s, _| take_answer(&mut s.data, &old, Answer::Changed));
+    wait_for(&mut rt, |rt| asked(rt).unwrap().0 != first);
+    wait_for(&mut rt, |rt| shows(rt, review::NOTICE));
+    // The press was for a list that is gone: it does nothing any more.
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt), std::slice::from_ref(&old));
+    let Planned::Plan(mut newer) = plan(stamp_sample!("stamp.json")) else {
+        unreachable!()
+    };
+    newer.digest = format!("sha256:{}", "c".repeat(64));
+    let digest = newer.digest.clone();
+    answer_plan(&mut rt, Planned::Plan(newer));
+    wait_for(&mut rt, |rt| !off(rt, review::PRESS));
+    assert!(shows(&rt, review::NOTICE) && has(&rt, rules::CHANGED));
+    assert_eq!(applies(&rt).len(), 1);
+    let _ = crate::gate::take_authorized();
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt), [old, digest.clone()]);
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [operation(&digest, "Turn on")]
+    );
+}
+
+#[test]
+fn settings_approval_names_an_unreadable_file_and_offers_no_turn_on() {
+    let mut rt = approval_window("settings-approval-turn-on-unreadable");
+    wait_for(&mut rt, |rt| shows(rt, review::TRY_AGAIN));
+    assert!(!shows(&rt, review::PRESS));
+    assert!(has(
+        &rt,
+        "Context and Memory Manager, /Users/example/.config/cortexkit/magic-context.jsonc: \
+         configuration input must be a regular non-symlink file"
+    ));
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert!(applies(&rt).is_empty());
+    let before = asked(&rt);
+    enter(&mut rt, review::TRY_AGAIN);
+    wait_for(&mut rt, |rt| asked(rt) != before);
+}
+
+#[test]
+fn settings_approval_lost_answer_reads_the_state_once_and_sends_nothing() {
+    let (mut rt, digest) = reviewing();
+    press(&mut rt, Key::Enter, ON_KEY);
+    // The read the page began when it came into sight is answered first.
+    let begun = *reads(&rt).last().unwrap();
+    rt.update(|s, _| {
+        take_read(
+            &mut s.data,
+            begun,
+            status(stamp_sample!("status-unstamped.json")),
+        )
+    });
+    settle(&mut rt, 3);
+    let before = reads(&rt).len();
+    rt.update(|s, _| take_answer(&mut s.data, &digest, Answer::Lost));
+    wait_for(&mut rt, |rt| reads(rt).len() > before);
+    settle(&mut rt, 6);
+    assert_eq!(reads(&rt).len(), before + 1, "one read of the state");
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt), [digest], "nothing is sent again");
+    // It was turned on after all.
+    let serial = *reads(&rt).last().unwrap();
+    rt.update(|s, _| {
+        take_read(
+            &mut s.data,
+            serial,
+            status(stamp_sample!("status-stamped.json")),
+        )
+    });
+    wait_for(&mut rt, |rt| !open_here(rt) && has(rt, "\u{b7} On"));
+    assert_eq!(applies(&rt).len(), 1);
+}
+
+#[test]
+fn settings_approval_is_turned_off_by_one_press() {
+    let mut rt = approval_window("settings-approval-on");
+    tab_to(&mut rt, SWITCH);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| open_here(rt) && asked(rt).is_some());
+    assert_eq!(asked(&rt).unwrap().1, Turn::Off);
+    let planned = plan(stamp_sample!("unstamp.json"));
+    let digest = digest_of(&planned);
+    answer_plan(&mut rt, planned.clone());
+    wait_for(&mut rt, |rt| has(rt, rules::CHANGES_HEADING));
+    // The keyboard is on Cancel, so Return alone turns nothing off.
+    assert!(focused(&rt, review::CANCEL));
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| !open_here(rt) && focused(rt, SWITCH));
+    assert!(applies(&rt).is_empty());
+
+    let first = asked(&rt);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| open_here(rt) && asked(rt) != first);
+    answer_plan(&mut rt, planned);
+    wait_for(&mut rt, |rt| {
+        shows(rt, review::PRESS) && !off(rt, review::PRESS)
+    });
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt), std::slice::from_ref(&digest));
+    assert_eq!(
+        crate::gate::take_authorized(),
+        [operation(&digest, "Turn off")]
+    );
+    rt.update(|s, _| take_answer(&mut s.data, &digest, Answer::Done));
+    wait_for(&mut rt, |rt| !open_here(rt) && has(rt, rules::OFF_ABOUT));
+}
+
+#[test]
+fn settings_approval_not_known_offers_only_to_read_again() {
+    let mut rt = approval_window("settings-approval-not-known");
+    assert!(has(&rt, rules::NOT_KNOWN));
+    assert!(!shows(&rt, SWITCH));
+    // The read that began with the page fails as well.
+    let serial = *reads(&rt).last().unwrap();
+    rt.update(|s, _| {
+        take_read(
+            &mut s.data,
+            serial,
+            Read {
+                status: Err("no answer".into()),
+                ..status(stamp_sample!("status-stamped.json"))
+            },
+        )
+    });
+    wait_for(&mut rt, |rt| !off(rt, TRY_AGAIN));
+    let before = reads(&rt).len();
+    tab_to(&mut rt, TRY_AGAIN);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| reads(rt).len() == before + 1);
+}
+
+#[test]
+fn settings_approval_is_not_turned_on_where_nobody_can_be_asked() {
+    let mut rt = approval_window("settings-approval-cant-ask");
+    wait_for(&mut rt, |rt| shows(rt, CANT_ASK));
+    assert!(off(&rt, SWITCH));
+    assert!(has(
+        &rt,
+        "CortexKit can't ask whether it's you yet. Set it up with ck setup operator-prompt. It \
+         needs your administrator password once."
+    ));
+    rt.update(|s, tx| super::approval_review::open_from(s, Turn::On, SWITCH, tx));
+    settle(&mut rt, 3);
+    assert!(!open_here(&rt) && asked(&rt).is_none());
+}
+
+/// Where the service keeps updates working with approval on, the lock leads
+/// to the page; where it doesn't, the page isn't there and the lock keeps
+/// its explanation.
+#[test]
+fn settings_approval_page_is_where_the_lock_leads_only_while_it_is_listed() {
+    let nav = |rt: &Runtime<App>| {
+        let pane = pane_id(&rt.state);
+        shows(rt, &format!("settings-nav-{pane}-approval"))
+    };
+    let mut rt = approval_window("settings-approval-off");
+    let lock = protection::key(pane_id(&rt.state));
+    assert!(nav(&rt));
+    assert!(
+        !shows(&rt, &lock),
+        "on the page itself the lock would lead nowhere"
+    );
+    rt.update(|s, tx| go(s, pane_id(s), Page::Safety, tx));
+    wait_for(&mut rt, |rt| shows(rt, &lock));
+    enter(&mut rt, &lock);
+    wait_for(&mut rt, |rt| has(rt, rules::OFF_ABOUT));
+    assert!(rt.state.windows.first().dialog.is_none());
+
+    rt.update(|s, tx| go(s, pane_id(s), Page::Safety, tx));
+    let serial = *reads(&rt).last().unwrap();
+    rt.update(|s, _| {
+        take_read(
+            &mut s.data,
+            serial,
+            Read {
+                served: Served::No,
+                ..status(stamp_sample!("status-unstamped.json"))
+            },
+        )
+    });
+    wait_for(&mut rt, |rt| !nav(rt));
+    rt.update(|s, tx| go(s, pane_id(s), Page::Approval, tx));
+    settle(&mut rt, 3);
+    assert!(!has(&rt, rules::OFF_ABOUT));
+    enter(&mut rt, &lock);
+    wait_for(&mut rt, |rt| {
+        matches!(
+            rt.state.windows.first().dialog.as_ref(),
+            Some(Dialog::SettingsProtection(_))
+        )
+    });
+}
+
+#[test]
+fn settings_approval_lists_what_waits_and_opens_its_review() {
+    let mut rt = approval_window("settings-approval-on-waiting");
+    for words in [
+        rules::WAITING_FOR_YOU,
+        "3 settings changed",
+        "By Cedar \u{b7} Context and Memory Manager, Code Tools",
+        "Code Tools was replaced",
+    ] {
+        wait_for(&mut rt, |rt| {
+            has(rt, words) || has(rt, &words.to_uppercase())
+        });
+    }
+    let key = review_key(&Waits::Settings);
+    tab_to(&mut rt, &key);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| {
+        matches!(
+            rt.state.windows.first().dialog.as_ref(),
+            Some(Dialog::SettingsChange)
+        )
+    });
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| rt.state.windows.first().dialog.is_none());
+    wait_for(&mut rt, |rt| focused(rt, &key));
+    // The replaced program's button follows, and leads to its module's page.
+    let program = review_key(&Waits::Program("aft".into()));
+    push(&mut rt, Key::Tab);
+    assert!(focused(&rt, &program));
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| {
+        rt.state.windows.first().panes.settings.page == Page::Module("aft".into())
+    });
+    assert!(rt.state.windows.first().dialog.is_none());
+}
+
+fn offered(rt: &Runtime<App>) -> bool {
+    crate::approvals_panel::ordered(&rt.state)
+        .iter()
+        .any(|approval| {
+            approval.target() == alfonso_core::panes::approvals_panel::Target::ProtectSettings
+        })
+}
+
+#[test]
+fn settings_approval_is_offered_over_the_pages_until_the_person_says_not_now() {
+    let mut rt = approval_window("settings-approval-offer");
+    wait_for(&mut rt, |rt| has(rt, rules::INVITE_TITLE));
+    assert!(offered(&rt));
+    // The review opens from the notice, and closing it leads back there.
+    focus(&mut rt, INVITE_REVIEW);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| open_here(rt) && asked(rt).is_some());
+    assert_eq!(asked(&rt).unwrap().1, Turn::On);
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| !open_here(rt) && focused(rt, INVITE_REVIEW));
+
+    // The page itself has the button, and no notice over it.
+    let before = rt.state.windows.first().panes.settings.page.clone();
+    rt.update(|s, tx| go(s, pane_id(s), Page::Approval, tx));
+    wait_for(&mut rt, |rt| shows(rt, SWITCH) && !shows(rt, INVITE_REVIEW));
+    rt.update(|s, tx| go(s, pane_id(s), before, tx));
+    wait_for(&mut rt, |rt| shows(rt, NOT_NOW));
+
+    let _ = crate::gate::take_attempted();
+    focus(&mut rt, NOT_NOW);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| !has(rt, rules::INVITE_TITLE));
+    assert!(!offered(&rt));
+    assert!(applies(&rt).is_empty() && crate::gate::take_attempted().is_empty());
+}
+
+#[test]
+fn settings_approval_offer_in_the_approvals_list_opens_the_review_over_settings() {
+    let mut rt = approval_window("settings-approval-offer");
+    rt.update(|s, tx| {
+        s.model.asks.clear();
+        s.data.device_approvals.landed(Ok((Vec::new(), Vec::new())));
+        crate::approvals_panel::toggle(s, true, tx);
+    });
+    wait_for(&mut rt, |rt| shows(rt, "approval-protect-settings"));
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| open_here(rt) && asked(rt).is_some());
+    assert!(applies(&rt).is_empty());
+    // Turned on, the offer is gone everywhere, and the keyboard is in the
+    // pane the notice stood in.
+    let planned = plan(stamp_sample!("stamp.json"));
+    let digest = digest_of(&planned);
+    answer_plan(&mut rt, planned);
+    wait_for(&mut rt, |rt| {
+        shows(rt, review::PRESS) && !off(rt, review::PRESS)
+    });
+    press(&mut rt, Key::Enter, ON_KEY);
+    assert_eq!(applies(&rt), std::slice::from_ref(&digest));
+    rt.update(|s, _| take_answer(&mut s.data, &digest, Answer::Done));
+    wait_for(&mut rt, |rt| !open_here(rt) && !shows(rt, INVITE_REVIEW));
+    assert!(!offered(&rt));
+    let pane = crate::holder::pane_key(pane_id(&rt.state));
+    wait_for(&mut rt, |rt| focused(rt, &pane));
+}
+
+/// The recorded reply of `config.show` after an update of the module `a`,
+/// over a schema with its four settings.
+fn updated(sample: &[u8]) -> Runtime<App> {
+    let show: Show = decode_show(sample).unwrap();
+    let schema = decode_schema(
+        json!({"module_id": "a", "schema_digest": format!("sha256:{}", "a".repeat(64)),
+        "schema": {"type": "object", "x-ck-apply": "live", "x-ck-layers": ["user"], "properties": {
+            "interval": {"type": "integer", "title": "Check interval", "default": 30},
+            "language": {"type": "string", "title": "Language", "default": "en"},
+            "proxy": {"type": "string", "title": "Proxy", "default": ""},
+            "threads": {"type": "integer", "title": "Threads", "default": 4}}}})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut rt = window();
+    rt.update(|s, _| {
+        linked(s);
+        sample::setup(s, Page::Module("a".into()));
+        s.data.settings.modules = Some(Ok(alfonso_core::wire::settings::decode_modules(
+            json!({"stamped": true, "modules": [{"module_id": "a", "display_name": "Alpha",
+                "gated": true, "status": "adopted", "approved_generation": 3}]})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap()));
+        sample::install(s, (schema, show));
+        *s.windows.first_mut().gate = Gate::settled(crate::gate::now(s));
+    });
+    wait_for(&mut rt, |rt| has(rt, "Check interval"));
+    rt
+}
+
+macro_rules! settings_sample {
+    ($name:literal) => {
+        include_bytes!(concat!("../../../fixtures/config-settings-v1/", $name)).as_slice()
+    };
+}
+
+#[test]
+fn settings_notes_of_an_update_show_the_services_sentences_on_their_rows() {
+    const KEPT: &str = "Version 1.4.0 suggests 30 instead of 60.";
+    const REPLACED: &str = "Version 1.4.0 doesn't accept 32 any more, so 4 applies.";
+    const WAITS: &str = "Your settings file sets this, and the setting is new in version 1.4.0. \
+                         The line isn't used until you approve it in Alfonso.";
+    const NEW: &str = "New in 1.4.0";
+    let cases: [(&[u8], [bool; 4]); 5] = [
+        (
+            settings_sample!("show-update.kept.reply.json"),
+            [true, false, false, false],
+        ),
+        (
+            settings_sample!("show-update.new.reply.json"),
+            [false, false, false, true],
+        ),
+        (
+            settings_sample!("show-update.replaced.reply.json"),
+            [false, true, false, false],
+        ),
+        (
+            settings_sample!("show-update.waiting.reply.json"),
+            [false, false, true, false],
+        ),
+        (settings_sample!("show-update.reply.json"), [true; 4]),
+    ];
+    for (sample, expected) in cases {
+        let rt = updated(sample);
+        assert_eq!(
+            [KEPT, REPLACED, WAITS, NEW].map(|words| has(&rt, words)),
+            expected
+        );
+        assert!(!has(&rt, "New in version 1.4.0."), "the tag says it");
+        let pane = pane_id(&rt.state);
+        assert_eq!(
+            shows(&rt, &row_notes::use_key(pane, "/interval")),
+            expected[0]
+        );
+        // No change of the file was read, so there is nothing to review.
+        assert!(!shows(&rt, &row_notes::review_key(pane, "/proxy")));
+    }
+}
+
+#[test]
+fn settings_note_puts_the_suggested_value_in_the_draft_and_saves_nothing() {
+    let mut rt = updated(settings_sample!("show-update.reply.json"));
+    let key = row_notes::use_key(pane_id(&rt.state), "/interval");
+    assert!(has(&rt, "Use 30"));
+    rt.update(|s, _| s.settings_reads.calls.as_mut().unwrap().clear());
+    focus(&mut rt, &key);
+    push(&mut rt, Key::Enter);
+    wait_for(&mut rt, |rt| {
+        action_at(rt, "/interval") == Some(EditAction::Set(json!(30)))
+    });
+    // It waits in the page's draft like any other change, and the button,
+    // which would do nothing more, keeps its place.
+    wait_for(&mut rt, |rt| off(rt, &key));
+    settle(&mut rt, 3);
+    assert!(
+        calls(&rt)
+            .iter()
+            .all(|call| matches!(call, Request::Shows(_) | Request::Registry)),
+        "nothing is planned or saved: {:?}",
+        calls(&rt)
+    );
+    assert!(crate::gate::take_attempted().is_empty());
+}
+
+#[test]
+fn settings_note_of_a_waiting_line_opens_the_files_review() {
+    let mut rt = approval_window("settings-approval-notes");
+    wait_for(&mut rt, |rt| has(rt, "Use 15m") && has(rt, "New in 0.50.0"));
+    let key = row_notes::review_key(pane_id(&rt.state), "/language");
+    wait_for(&mut rt, |rt| shows(rt, &key));
+    enter(&mut rt, &key);
+    wait_for(&mut rt, |rt| {
+        matches!(
+            rt.state.windows.first().dialog.as_ref(),
+            Some(Dialog::SettingsChange)
+        )
+    });
+    push(&mut rt, Key::Escape);
+    wait_for(&mut rt, |rt| focused(rt, &key));
+}
+
+#[test]
+fn settings_approval_review_builds_only_the_rows_near_sight() {
+    let rt = approval_window("settings-approval-turn-on-long");
+    assert!(open_here(&rt));
+    let rows = rt
+        .elements()
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("settings-approval-setting-aft"))
+        })
+        .count();
+    assert!(rows > 0 && rows < 100, "{rows} of 200 rows are built");
+}

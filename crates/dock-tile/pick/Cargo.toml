@@ -1,0 +1,19 @@
+[package]
+# What Alfonso and its Dock plug-in (`crates/dock-tile`) agree on: where the
+# picked icon color is kept, how the plug-in hears of a change, and which
+# picture belongs to a color.
+name = "alfonso-dock-tile-pick"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFPreferences", "CFString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString",
+] }

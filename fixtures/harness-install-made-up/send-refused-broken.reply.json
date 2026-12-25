@@ -1,0 +1,8 @@
+{
+  "code": "runner_refused",
+  "detail": {
+    "class": "final",
+    "runnerCode": "harness_broken"
+  },
+  "message": "Claude Code 2.1.9 stalls before the first reply."
+}

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src https://pq.cloudflareresearch.com/cdn-cgi/trace">
+<title>Page view TLS probe</title>
+<h1>Page view TLS probe</h1>
+<pre id="status">Waiting for Cloudflare's connection trace…</pre>
+<script>
+"use strict";
+(async () => {
+    const endpoint = "https://pq.cloudflareresearch.com/cdn-cgi/trace";
+    const status = document.getElementById("status");
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 15000);
+    try {
+        const response = await fetch(endpoint, {
+            cache: "no-store", credentials: "omit", redirect: "error", signal: abort.signal,
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        // The trace also contains the client's IP address. Keep only the TLS and HTTP fields.
+        const fields = (await response.text()).split(/\r?\n/).filter(line => /^(kex|tls|http)=/.test(line));
+        status.textContent = fields.join("\n");
+        globalThis.tlsProbeResult = "trace\n" + status.textContent;
+    } catch (error) {
+        status.textContent = abort.signal.aborted ? "request timed out" : String(error.message);
+        globalThis.tlsProbeResult = "error\n" + status.textContent;
+    } finally {
+        clearTimeout(timer);
+    }
+})();
+</script>
+</html>

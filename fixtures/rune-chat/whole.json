@@ -1,0 +1,806 @@
+{
+ "title": "4 Everything",
+ "note": "Every call, housekeeping too, with all thinking, how long each call took, what each result costs, the seal on what is to be dropped, a command's last lines, and what arrived, in full. Messages to other Alfonsos and what arrives stand between the blocks of work.",
+ "data": {
+  "level": 4,
+  "agent": "Clio",
+  "live": true,
+  "elapsed": "2 m 14 s",
+  "items": [
+   {
+    "kind": "user",
+    "id": "u1",
+    "photos": 2,
+    "text": "The pickup times of an order look off on the page. Check them against the sketch."
+   },
+   {
+    "kind": "work",
+    "id": "w1",
+    "entries": [
+     {
+      "kind": "reasoning",
+      "id": "k1",
+      "text": "The slip is fine. Ada means the opened order, and I have never looked at it with a real one. Stella's last test order is twenty pages back, so I need a new one."
+     },
+     {
+      "kind": "call",
+      "id": "c1",
+      "icon": "file-text",
+      "title": "orders_view.rs",
+      "trailing": {
+       "kind": "text",
+       "text": "1,236 lines"
+      },
+      "subtitle": "src",
+      "truncate": "middle",
+      "took": "12 ms",
+      "tokens": "8,760",
+      "stamped": true,
+      "doing": "Reading orders_view.rs",
+      "group": "reads",
+      "sum": {
+       "key": "read",
+       "verb": "Read",
+       "one": "file",
+       "many": "files",
+       "thing": "src/orders_view.rs"
+      },
+      "at": 1795457042000,
+      "tok": 8760,
+      "end": 1795457042012
+     },
+     {
+      "kind": "call",
+      "id": "c2",
+      "icon": "search",
+      "title": "open_orders",
+      "trailing": {
+       "kind": "text",
+       "text": "No matches"
+      },
+      "subtitle": "src/pages",
+      "took": "42 ms",
+      "tokens": "118",
+      "stamped": true,
+      "doing": "Searching for open_orders",
+      "group": "reads",
+      "sum": {
+       "key": "search",
+       "verb": "Searched",
+       "one": "time",
+       "many": "times"
+      },
+      "at": 1795457045000,
+      "tok": 118,
+      "end": 1795457045042
+     },
+     {
+      "kind": "call",
+      "id": "c3",
+      "icon": "search",
+      "title": "scroll_to_slot",
+      "trailing": {
+       "kind": "text",
+       "text": "18 matches"
+      },
+      "subtitle": "src",
+      "took": "13 ms",
+      "tokens": "604",
+      "stamped": true,
+      "doing": "Searching for scroll_to_slot",
+      "group": "reads",
+      "sum": {
+       "key": "search",
+       "verb": "Searched",
+       "one": "time",
+       "many": "times"
+      },
+      "at": 1795457048000,
+      "tok": 604,
+      "end": 1795457048013
+     },
+     {
+      "kind": "reasoning",
+      "id": "k2",
+      "dropped": {
+       "tokens": "312"
+      },
+      "text": "An order opens only with the mouse. The arrow keys move between days here, so the keyboard never gets to an order."
+     },
+     {
+      "kind": "call",
+      "id": "c4",
+      "icon": "file-text",
+      "title": "time.rs",
+      "trailing": {
+       "kind": "text",
+       "text": "84 lines"
+      },
+      "subtitle": "calendar/crates/cal/src",
+      "truncate": "middle",
+      "took": "10 ms",
+      "dropped": true,
+      "doing": "Reading time.rs",
+      "group": "reads",
+      "sum": {
+       "key": "read",
+       "verb": "Read",
+       "one": "file",
+       "many": "files",
+       "thing": "calendar/crates/cal/src/time.rs"
+      },
+      "at": 1795457060000,
+      "tok": 0,
+      "end": 1795457060010
+     },
+     {
+      "kind": "call",
+      "id": "c5",
+      "icon": "square-terminal",
+      "title": "Picture a test order in the test copy",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 0"
+      },
+      "took": "14.2 s",
+      "tokens": "84",
+      "doing": "Picture a test order in the test copy",
+      "group": "shell",
+      "sum": {
+       "key": "bash",
+       "verb": "Ran",
+       "one": "command",
+       "many": "commands"
+      },
+      "at": 1795457070000,
+      "tok": 84,
+      "end": 1795457084200
+     },
+     {
+      "kind": "notice",
+      "id": "n1",
+      "from": "Magic Context",
+      "text": "Now: Mon 23 Nov 19:04Z"
+     }
+    ]
+   },
+   {
+    "kind": "commentary",
+    "id": "t1",
+    "text": "The slip itself is right. The times go wrong once an order is open, so that is next."
+   },
+   {
+    "kind": "message",
+    "id": "m1",
+    "from": {
+     "name": "Clio"
+    },
+    "to": {
+     "name": "Stella"
+    },
+    "time": "19:05",
+    "text": "A small request, and it can wait. When you send the next order list to Ada, please add the pickup times and tell me the date."
+   },
+   {
+    "kind": "said",
+    "id": "r1",
+    "html": "<p>I can see the order now. The times have five mistakes against the sketch you liked. I am correcting them, and pictures come after.</p>",
+    "time": "19:06"
+   },
+   {
+    "kind": "work",
+    "id": "w2",
+    "entries": [
+     {
+      "kind": "call",
+      "id": "c6",
+      "icon": "pencil",
+      "title": "orders_view.rs",
+      "trailing": {
+       "kind": "changes",
+       "added": 45,
+       "removed": 11
+      },
+      "subtitle": "src",
+      "truncate": "middle",
+      "took": "38 ms",
+      "tokens": "286",
+      "doing": "Editing orders_view.rs",
+      "group": "edits",
+      "sum": {
+       "key": "edit",
+       "verb": "Edited",
+       "one": "file",
+       "many": "files",
+       "thing": "src/orders_view.rs"
+      },
+      "at": 1795457230000,
+      "tok": 286,
+      "end": 1795457230038
+     },
+     {
+      "kind": "call",
+      "id": "c7",
+      "icon": "pencil",
+      "title": "order_layout.rs",
+      "trailing": {
+       "kind": "changes",
+       "added": 6,
+       "removed": 2
+      },
+      "subtitle": "src",
+      "truncate": "middle",
+      "took": "21 ms",
+      "tokens": "93",
+      "doing": "Editing order_layout.rs",
+      "group": "edits",
+      "sum": {
+       "key": "edit",
+       "verb": "Edited",
+       "one": "file",
+       "many": "files",
+       "thing": "src/order_layout.rs"
+      },
+      "at": 1795457250000,
+      "tok": 93,
+      "end": 1795457250021
+     },
+     {
+      "kind": "call",
+      "id": "c8",
+      "icon": "square-terminal",
+      "title": "Linux: lint, all tests, price check",
+      "trailing": {
+       "kind": "background"
+      },
+      "took": "0.4 s",
+      "tokens": "71",
+      "doing": "Linux: lint, all tests, price check",
+      "group": "shell",
+      "sum": {
+       "key": "bash",
+       "verb": "Ran",
+       "one": "command",
+       "many": "commands"
+      },
+      "at": 1795457280000,
+      "tok": 71,
+      "end": 1795457280400
+     },
+     {
+      "kind": "call",
+      "id": "c9",
+      "icon": "square-terminal",
+      "title": "Rebuild the test shop page",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 101",
+       "tone": "danger"
+      },
+      "failed": true,
+      "took": "21.5 s",
+      "tokens": "1,318",
+      "doing": "Rebuild the test shop page",
+      "group": "shell",
+      "sum": {
+       "key": "bash",
+       "verb": "Ran",
+       "one": "command",
+       "many": "commands"
+      },
+      "at": 1795457290000,
+      "tok": 1318,
+      "end": 1795457311500,
+      "preview": {
+       "lines": [
+        {
+         "text": "error[E0599]: no method named `has_open_slot` found for struct `PickupCalendar`"
+        },
+        {
+         "text": "   = help: the following trait defines an item `has_open_slot`: `Slots`",
+         "error": false
+        },
+        {
+         "text": "error: could not compile `bakery-orders` (bin test) due to 1 previous error",
+         "error": true
+        }
+       ]
+      }
+     },
+     {
+      "kind": "reasoning",
+      "id": "k3",
+      "text": "The new test forgot an import. has_open_slot comes from a trait that the file does not use yet."
+     },
+     {
+      "kind": "call",
+      "id": "c10",
+      "icon": "pencil",
+      "title": "pickup_day.rs",
+      "trailing": {
+       "kind": "changes",
+       "added": 1,
+       "removed": 0
+      },
+      "subtitle": "src/pages",
+      "truncate": "middle",
+      "took": "19 ms",
+      "tokens": "38",
+      "doing": "Editing pickup_day.rs",
+      "group": "edits",
+      "sum": {
+       "key": "edit",
+       "verb": "Edited",
+       "one": "file",
+       "many": "files",
+       "thing": "src/pages/pickup_day.rs"
+      },
+      "at": 1795457340000,
+      "tok": 38,
+      "end": 1795457340019
+     }
+    ]
+   },
+   {
+    "kind": "arrivals",
+    "id": "a1",
+    "caption": {
+     "icon": "corner-down-right",
+     "text": "Arrived at 19:16 with a result · 2 items"
+    },
+    "rows": [
+     {
+      "id": "a1r1",
+      "from": {
+       "mark": "command"
+      },
+      "subject": "Ended",
+      "text": "Linux: lint, all tests, price check · 3 m 50 s",
+      "ended": {
+       "text": "Exit 0",
+       "tone": "success"
+      },
+      "time": "19:16"
+     },
+     {
+      "id": "a1r2",
+      "from": {
+       "mark": "rooms"
+      },
+      "subject": "#shop-notices",
+      "lead": "3 posts",
+      "text": "Elliot → @Stella: the price list is on both tills. The old one is gone here, and orders have been fine since 18:23.",
+      "time": "19:16"
+     }
+    ]
+   },
+   {
+    "kind": "work",
+    "id": "w3",
+    "entries": [
+     {
+      "kind": "call",
+      "id": "c11",
+      "icon": "square-terminal",
+      "title": "Picture the order at three widths",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 0"
+      },
+      "took": "48 s",
+      "tokens": "197",
+      "doing": "Picture the order at three widths",
+      "group": "shell",
+      "sum": {
+       "key": "bash",
+       "verb": "Ran",
+       "one": "command",
+       "many": "commands"
+      },
+      "at": 1795457770000,
+      "tok": 197,
+      "end": 1795457818000
+     },
+     {
+      "kind": "notice",
+      "id": "n2",
+      "from": "Magic Context",
+      "text": "38 spent tool outputs (about 29k tokens) can be dropped."
+     },
+     {
+      "kind": "call",
+      "id": "c12",
+      "icon": "stamp",
+      "title": "Stamp 57 spent parts",
+      "trailing": {
+       "kind": "text",
+       "text": "57 stamped"
+      },
+      "took": "30 ms",
+      "tokens": "21",
+      "doing": "Stamping old outputs",
+      "group": "housekeeping",
+      "sum": {
+       "key": "stamp",
+       "verb": "Stamped old outputs",
+       "once": true
+      },
+      "at": 1795457825000,
+      "tok": 21,
+      "end": 1795457825030
+     },
+     {
+      "kind": "call",
+      "id": "c13",
+      "icon": "square-terminal",
+      "title": "Commit the pickup time fixes",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 0"
+      },
+      "took": "1.1 s",
+      "tokens": "69",
+      "doing": "Commit the pickup time fixes",
+      "group": "shell",
+      "sum": {
+       "key": "bash",
+       "verb": "Ran",
+       "one": "command",
+       "many": "commands"
+      },
+      "at": 1795457840000,
+      "tok": 69,
+      "end": 1795457841100
+     }
+    ]
+   },
+   {
+    "kind": "said",
+    "id": "r2",
+    "quote": "The pickup times of an order look off on the page. Check them against the sketch.",
+    "html": "<p>The pickup times now match the sketch. Three things you will see:</p><ul><li><strong>Day by day:</strong> two days stand next to each other when the window is wide.</li><li><strong>Full hours marked:</strong> the list shows every full hour in grey, with a line through it.</li><li><strong>Keyboard:</strong> <code>n</code> on the page opens the next free hour.</li></ul>",
+    "time": "20:38"
+   },
+   {
+    "kind": "changes",
+    "id": "d1",
+    "repo": "ada-example/bakery-orders",
+    "change": "Commit 5d20c8a",
+    "added": 351,
+    "removed": 28,
+    "more": "and 4 more files",
+    "files": [
+     {
+      "path": "src/orders_view.rs",
+      "added": 184,
+      "removed": 17
+     },
+     {
+      "path": "src/pages/pickup_day.rs",
+      "added": 66,
+      "removed": 1
+     },
+     {
+      "path": "src/open_hours.rs",
+      "added": 42,
+      "removed": 3
+     },
+     {
+      "path": "src/basket.rs",
+      "added": 12,
+      "removed": 5
+     }
+    ]
+   },
+   {
+    "kind": "media",
+    "id": "f1",
+    "items": [
+     {
+      "kind": "image"
+     },
+     {
+      "kind": "image"
+     },
+     {
+      "kind": "file",
+      "name": "pickup-times.html",
+      "note": "764 KB"
+     },
+     {
+      "kind": "link",
+      "name": "github.com/ada-example/bakery-kitchen/commit/3e91b6f"
+     }
+    ]
+   },
+   {
+    "kind": "ask",
+    "id": "q1",
+    "question": "Restart the shop's tablet to load the page built at 20:38 your time?",
+    "answers": [
+     {
+      "answer": "The tablet is restarted"
+     }
+    ]
+   },
+   {
+    "kind": "line",
+    "id": "l1",
+    "tone": "model",
+    "text": "Answered by Claude Opus 4.8 instead of Claude Fable 5.2"
+   },
+   {
+    "kind": "arrivals",
+    "id": "a2",
+    "caption": {
+     "text": "Woken at 20:41 · 3 items"
+    },
+    "rows": [
+     {
+      "id": "a2r1",
+      "from": {
+       "name": "Alma"
+      },
+      "to": {
+       "name": "Clio"
+      },
+      "time": "20:41",
+      "text": "The sign-up page works, and has since 15 Nov. A new walk reaches members as an email, and the site keeps a list of it with the sender and everybody who got one."
+     },
+     {
+      "id": "a2r2",
+      "from": {
+       "name": "Milo"
+      },
+      "to": {
+       "name": "Clio"
+      },
+      "time": "20:41",
+      "urgent": true,
+      "text": "The kitchen printer refused your slip 16 s after it was sent, not after 31 minutes. Just print it again."
+     },
+     {
+      "id": "a2r3",
+      "from": {
+       "mark": "rooms"
+      },
+      "subject": "#shop-notices",
+      "lead": "9 posts",
+      "text": "Stella → @Elliot: the new price list is on both tills. I deleted the two older lists on the shop computer.",
+      "time": "20:40"
+     }
+    ]
+   },
+   {
+    "kind": "work",
+    "id": "w4",
+    "entries": [
+     {
+      "kind": "reasoning",
+      "id": "k4",
+      "text": "Milo's log is clear: the printer said no after 16 seconds. The half hour was my own page showing that step last. The page should print the slip again."
+     },
+     {
+      "kind": "call",
+      "id": "c15",
+      "icon": "pencil",
+      "title": "slip",
+      "trailing": {
+       "kind": "changes",
+       "added": 14,
+       "removed": 1
+      },
+      "subtitle": "script",
+      "took": "17 ms",
+      "tokens": "47",
+      "doing": "Editing slip",
+      "group": "edits",
+      "sum": {
+       "key": "edit",
+       "verb": "Edited",
+       "one": "file",
+       "many": "files",
+       "thing": "script/slip"
+      },
+      "at": 1795462920000,
+      "tok": 47,
+      "end": 1795462920017
+     },
+     {
+      "kind": "call",
+      "id": "c16",
+      "icon": "square-terminal",
+      "title": "Try printing again on a stand-in, five cases",
+      "trailing": {
+       "kind": "text",
+       "text": "Exit 0"
+      },
+      "took": "16.8 s",
+      "tokens": "203",
+      "doing": "Try printing again on a stand-in, five cases",
+      "group": "shell",
+      "sum": {
+       "key": "bash",
+       "verb": "Ran",
+       "one": "command",
+       "many": "commands"
+      },
+      "at": 1795462930000,
+      "tok": 203,
+      "end": 1795462946800
+     },
+     {
+      "kind": "call",
+      "id": "c17",
+      "icon": "kanban",
+      "title": "Board",
+      "trailing": {
+       "kind": "text",
+       "text": "2 items updated"
+      },
+      "took": "30 ms",
+      "tokens": "124",
+      "doing": "Updating the board",
+      "group": "housekeeping",
+      "sum": {
+       "key": "board",
+       "verb": "Updated the board"
+      },
+      "at": 1795462980000,
+      "tok": 124,
+      "end": 1795462980030
+     }
+    ]
+   },
+   {
+    "kind": "message",
+    "id": "m2",
+    "from": {
+     "name": "Clio"
+    },
+    "to": {
+     "name": "Milo"
+    },
+    "time": "20:44",
+    "text": "Thanks, then I had it wrong. The page now prints a slip again when the printer doesn't answer in time."
+   },
+   {
+    "kind": "said",
+    "id": "r3",
+    "html": "<p>I told you something wrong earlier: the slip was refused after 16 seconds, not 31 minutes. The page now prints such a slip again by itself.</p>",
+    "time": "20:45"
+   },
+   {
+    "kind": "arrivals",
+    "id": "a3",
+    "caption": {
+     "text": "Woken at 21:02 · 6 items"
+    },
+    "rows": [
+     {
+      "id": "a3r1",
+      "from": {
+       "mark": "worker"
+      },
+      "subject": "What the shop's calendar tool can do now",
+      "text": "The write-up is done: days, hours, closed days, keyboard use and file size, each with a place in the docs.",
+      "time": "21:02"
+     },
+     {
+      "id": "a3r2",
+      "from": {
+       "mark": "worker-asks"
+      },
+      "subject": "Checking tool for price lists",
+      "text": "May I round a price that ends in half a cent up?",
+      "time": "21:01"
+     },
+     {
+      "id": "a3r3",
+      "from": {
+       "mark": "sidekick"
+      },
+      "subject": "Comment review",
+      "text": "Comment review of today's changes: 5 of 5 files read, 1 comment to rewrite.",
+      "time": "21:01"
+     },
+     {
+      "id": "a3r4",
+      "from": {
+       "mark": "flow"
+      },
+      "subject": "board-hygiene",
+      "text": "2 board items are past their date. Move or close them.",
+      "time": "21:00"
+     },
+     {
+      "id": "a3r5",
+      "from": {
+       "mark": "approval"
+      },
+      "subject": "Abel",
+      "text": "Asks to run sudo to move the photo archive to the external disk.",
+      "time": "21:00"
+     },
+     {
+      "id": "a3r6",
+      "from": {
+       "mark": "ask"
+      },
+      "subject": "No answer",
+      "lead": "Went ahead with Keep the shop's green.",
+      "text": "Which colour should pickup times that are nearly full have?",
+      "time": "20:58"
+     }
+    ]
+   },
+   {
+    "kind": "work",
+    "id": "w5",
+    "entries": [
+     {
+      "kind": "reasoning",
+      "id": "k5",
+      "text": "First the worker's question, because it stopped there. Then the report."
+     },
+     {
+      "kind": "call",
+      "id": "c18",
+      "icon": "users",
+      "title": "Answered the worker",
+      "trailing": {
+       "kind": "text",
+       "text": "Sent"
+      },
+      "took": "41 ms",
+      "tokens": "55",
+      "doing": "Answering a worker",
+      "group": "workers",
+      "sum": {
+       "key": "worker-answer",
+       "verb": "Answered",
+       "one": "worker",
+       "many": "workers"
+      },
+      "at": 1795464150000,
+      "tok": 55,
+      "end": 1795464150041
+     },
+     {
+      "kind": "call",
+      "id": "c19",
+      "icon": "square-terminal",
+      "title": "Run the order check on three tills",
+      "trailing": {
+       "kind": "running",
+       "elapsed": "2 m 10 s"
+      },
+      "took": "2 m 10 s",
+      "doing": "Run the order check on three tills",
+      "group": "shell",
+      "sum": {
+       "key": "bash",
+       "verb": "Ran",
+       "one": "command",
+       "many": "commands"
+      },
+      "at": 1795464160000,
+      "tok": 0
+     }
+    ]
+   },
+   {
+    "kind": "user",
+    "id": "u3",
+    "text": "Please try it on a phone as well.",
+    "sending": {
+     "kind": "floating",
+     "text": "Queued: sends when Clio finishes this turn",
+     "actions": [
+      "Send now"
+     ]
+    }
+   }
+  ]
+ }
+}

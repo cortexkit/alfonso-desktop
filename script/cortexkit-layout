@@ -1,0 +1,38 @@
+#!/bin/bash
+# Keep private files out of git and project skills visible to it.
+#
+# .cortexkit/ holds local working files, which stay out of git.
+# The pattern below lists the exceptions.
+# Project skills live outside this folder, in .agents/skills/.
+#
+# The check names what may be tracked. Asking git for files that are both
+# tracked and ignored is not enough: a stray `!` line in any .gitignore
+# un-ignores a private file, and that question then finds nothing. A failing
+# `git ls-files` stops the check too, because its empty output would read as
+# "nothing is tracked".
+set -u
+cd "$(dirname "$0")/.."
+all=$(git ls-files -- .cortexkit) || {
+    echo "cortexkit-layout: git ls-files failed, so nothing was checked" >&2
+    exit 2
+}
+outside=$(printf '%s\n' "$all" \
+    | grep -vE '^\.cortexkit/(release-notes/|rules/|WORKER\.md$|[a-z0-9-]+\.jsonc$)' \
+    | grep -v '^$')
+if [ -n "$outside" ]; then
+    echo "tracked under .cortexkit/, where git may hold only release-notes/, rules/, WORKER.md and <module>.jsonc:" >&2
+    echo "$outside" >&2
+    exit 1
+fi
+
+# Probe even before the first skill exists. Without --no-index, git silently
+# skips files already tracked, so a new ignore rule can go unnoticed.
+shopt -s nullglob
+skills=(.agents/skills/*/SKILL.md)
+[ -e .agents/skills/x/SKILL.md ] || skills+=(.agents/skills/x/SKILL.md)
+ignored=$(git check-ignore --no-index -- "${skills[@]}")
+case $? in
+    1) exit 0 ;;
+    0) printf 'Project skills must not be ignored:\n%s\n' "$ignored" >&2; exit 1 ;;
+    *) echo 'cortexkit-layout: git check-ignore failed' >&2; exit 2 ;;
+esac

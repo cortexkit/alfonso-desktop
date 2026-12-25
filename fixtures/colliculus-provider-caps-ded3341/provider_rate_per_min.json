@@ -1,0 +1,18 @@
+{
+  "default": {},
+  "description": "Set a cap on requests per minute for each provider. Providers without a cap are not rate limited.",
+  "patternProperties": {
+    "^[^\\s\\p{Cc}]{1,256}$": {
+      "description": "The cap on requests per minute for this provider.",
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "title": "Requests per minute",
+      "type": "integer",
+      "x-ck-required": false
+    }
+  },
+  "title": "Provider request caps",
+  "type": "object",
+  "unevaluatedProperties": false,
+  "x-ck-level": "expert"
+}

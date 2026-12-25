@@ -1,0 +1,12 @@
+[package]
+# Keeps the Linux programs able to start on a system with glibc 2.34. It has
+# no code of its own to call: a program that names it (`use … as _`) carries
+# the functions in `src/older.c`.
+name = "alfonso-older-glibc"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[build-dependencies]
+cc = "1"

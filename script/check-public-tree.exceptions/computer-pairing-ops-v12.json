@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/computer-pairing-ops-v12/cases.json",
+    "category": "ip",
+    "sha256": "af8652b006cb94a658488a9cb19eecd3ffd4697451119db5bccb73a1b365ddd0",
+    "reason": "An invented address on a local network, in the samples of pairing two computers."
+  }
+]

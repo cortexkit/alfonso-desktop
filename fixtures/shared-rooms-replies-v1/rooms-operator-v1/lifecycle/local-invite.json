@@ -1,0 +1,17 @@
+{
+  "reply": {
+    "eventId": "local-ev:19:<local-room-id>:1:3",
+    "roomId": "<local-room-id>",
+    "state": "committed"
+  },
+  "request": {
+    "method": "rooms.invite",
+    "params": {
+      "invitee": {
+        "agent": "Scout"
+      },
+      "roomId": "<local-room-id>",
+      "sendId": "local-invite"
+    }
+  }
+}

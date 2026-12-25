@@ -1,0 +1,8 @@
+[
+  {
+    "path": "fixtures/route-settings-page-v1.3/page.json",
+    "category": "account-id",
+    "sha256": "8875509b9ba068f3caf2bea2f2c21beb4681841588c9455c5c20eaf3b3f1775b",
+    "reason": "Account ids invented by the program that recorded AI Model Routing's page samples"
+  }
+]

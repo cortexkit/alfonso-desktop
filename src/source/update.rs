@@ -1,0 +1,532 @@
+//! Updates this computer by starting the installed `ck`: reads the plan
+//! (`ck --json upgrade --dry-run`), starts exactly that plan once
+//! (`ck upgrade --stream --plan …`), and follows the run's lines, its own or
+//! one started elsewhere (`ck upgrade --follow …`).
+//!
+//! The run belongs to nobody. `ck` does the work in a process of its own,
+//! and the children started here only ask, print or read. So nothing here
+//! stops an update, waits for one as the app quits, or reads silence as an
+//! ending: when a run's lines stop short, `ck` is asked once how it stands.
+//! That is the difference from setup's driver ([`super::setup`]), whose
+//! child is setup itself.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+#[cfg(not(test))]
+use std::time::Duration;
+
+use alfonso_core::panes::update::{Next, Plan, Run};
+#[cfg(not(test))]
+use alfonso_core::setup::inputs::Ck;
+use alfonso_core::setup::upgrade::{self, RunState};
+use alfonso_core::wire::update_restart::Restart;
+use alfonso_core::wire::updates::{self, Report};
+
+#[cfg(not(test))]
+use super::setup::process::{self, Child};
+use super::setup::{Feed, Recording, Said, Stopped};
+use super::{Change, Data, Live, Out};
+use crate::instance;
+use crate::shown::Shown;
+
+/// What the dialog shows: the plan before an update, then the run. Every
+/// window shows the same one.
+#[derive(Debug, Default)]
+pub(crate) struct Read {
+    pub(crate) plan: Plan,
+    pub(crate) run: Option<Run>,
+    /// The newest child for each, so that a late answer of an older one
+    /// changes nothing.
+    plan_number: u64,
+    run_number: u64,
+    /// This app started the run shown, so its lines go only here.
+    from_here: bool,
+    /// What the last answer asks for. The poll does it.
+    next: Option<Next>,
+}
+
+/// What the window says of a run outside the dialog. It changes far less
+/// often than the run's own lines, so the bars and the Updates page read
+/// this and not the run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Outside {
+    /// The Updates page's line while a run is on.
+    pub(crate) line: Option<String>,
+    /// The link is gone because the run restarts CortexKit.
+    pub(crate) restarting: bool,
+}
+
+impl Outside {
+    pub(crate) fn running(&self) -> bool {
+        self.line.is_some()
+    }
+}
+
+/// How long the app waits for the plan, which may first have to fetch the
+/// signed list, and for how the newest run stands. Both only read, so giving
+/// one up changes nothing.
+#[cfg(not(test))]
+const PLAN_WAIT: Duration = Duration::from_secs(120);
+#[cfg(not(test))]
+const LAST_WAIT: Duration = Duration::from_secs(30);
+
+/// What a scene or a test plays in place of `ck`, each in the order asked
+/// for. Once it runs out, `ck` stays silent.
+#[derive(Default)]
+#[cfg_attr(not(any(feature = "tooling", test)), allow(dead_code))]
+pub(crate) struct Script {
+    /// What the commands that print one object answer: the plan, and how
+    /// the newest run stands.
+    pub(crate) answers: VecDeque<String>,
+    pub(crate) runs: VecDeque<Recording>,
+    /// Every command the app would have started.
+    pub(crate) asked: Vec<Vec<String>>,
+    feed: Option<Feed>,
+}
+
+#[cfg(any(feature = "tooling", test))]
+impl Script {
+    pub(crate) fn answering(answers: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            answers: answers.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+}
+
+pub(crate) struct Driver {
+    send: Sender<Change>,
+    changes: Receiver<Change>,
+    numbers: u64,
+    pub(crate) script: Option<Script>,
+    pub(crate) restart: Restart,
+    /// The run the service last named that was followed, so that one the
+    /// person has seen end isn't opened again while the service still names
+    /// it.
+    named: Option<String>,
+    /// `ck` was asked for a run since the link was last up.
+    looked: bool,
+    #[cfg(test)]
+    pub(crate) live_attempts: usize,
+}
+
+impl Default for Driver {
+    fn default() -> Self {
+        let (send, changes) = channel();
+        Self {
+            send,
+            changes,
+            numbers: 0,
+            script: None,
+            restart: Restart::default(),
+            named: None,
+            looked: false,
+            #[cfg(test)]
+            live_attempts: 0,
+        }
+    }
+}
+
+/// Takes one thing a run's child said, if it is still the newest child.
+fn heard(data: &mut Data, number: u64, said: Said) {
+    Shown::apply(&mut data.update, |read| {
+        if read.run_number != number {
+            return false;
+        }
+        let Some(run) = &mut read.run else {
+            return false;
+        };
+        match said {
+            Said::Line(line) => run.apply(line),
+            Said::Stopped(Stopped::Exit(code)) => {
+                read.next = Some(run.process_ended(code));
+                true
+            }
+            Said::Stopped(stopped) => {
+                if let Some(failure) = stopped.failure() {
+                    run.cant_start(failure);
+                }
+                true
+            }
+        }
+    });
+}
+
+/// One finished command: what it printed, or why it was never run.
+type Answer = Result<Vec<u8>, Stopped>;
+
+fn plan_answered(data: &mut Data, number: u64, answer: Answer) {
+    Shown::apply(&mut data.update, |read| {
+        if read.plan_number != number {
+            return false;
+        }
+        let Plan::Reading { note } = &mut read.plan else {
+            return false;
+        };
+        let note = note.take();
+        read.plan = match answer {
+            Ok(stdout) => Plan::Read {
+                planned: upgrade::read_plan(&stdout),
+                note,
+            },
+            Err(stopped) => Plan::CantAsk(
+                stopped
+                    .failure()
+                    .map_or(alfonso_core::panes::update::UNREADABLE, |failure| {
+                        alfonso_core::panes::update::cant_start(failure)
+                    })
+                    .into(),
+            ),
+        };
+        true
+    });
+}
+
+fn last_answered(data: &mut Data, number: u64, answer: Answer) {
+    let last = answer.ok().and_then(|stdout| upgrade::read_last(&stdout));
+    Shown::apply(&mut data.update, |read| {
+        if read.run_number != number {
+            return false;
+        }
+        match &mut read.run {
+            Some(run) => {
+                read.next = Some(run.last_answered(last));
+                true
+            }
+            // Nothing was known of any run: only one that goes on now is
+            // worth following.
+            None => {
+                read.next = last
+                    .filter(|last| last.state == RunState::Running)
+                    .map(|last| Next::Follow(last.run_id));
+                false
+            }
+        }
+    });
+}
+
+impl Driver {
+    /// Whether a run is on, so that the dialog shows it and starts none.
+    pub(crate) fn running(data: &Data) -> bool {
+        Shown::peek(&data.update)
+            .run
+            .as_ref()
+            .is_some_and(|run| !run.over())
+    }
+
+    /// Whether an update this app started goes on. One whose lines were lost
+    /// for good goes on by itself, and closing the app cuts nothing off.
+    pub(crate) fn runs_from_here(data: &Data) -> bool {
+        data.update.from_here
+            && data
+                .update
+                .run
+                .as_ref()
+                .is_some_and(|run| !run.over() && !run.out_of_sight())
+    }
+
+    /// Only the person's own live window starts `ck`: a window a script
+    /// drives, a sample, a scene, a copy started only to look at a build and
+    /// the setup program start nothing.
+    fn may_start(&mut self, live: Option<&Live>, run: instance::Run) -> bool {
+        if self.script.is_some() {
+            return true;
+        }
+        let allowed = run.read_live(|| run.desktop(|| ())).flatten().is_some();
+        #[cfg(test)]
+        {
+            let _ = live;
+            self.live_attempts += usize::from(allowed);
+            false
+        }
+        #[cfg(not(test))]
+        {
+            allowed && live.is_some()
+        }
+    }
+
+    fn out(&self, live: Option<&Live>) -> Out {
+        Out {
+            send: self.send.clone(),
+            waker: live.map_or_else(|| Arc::new(|| {}) as rune::Waker, Live::poll_waker),
+        }
+    }
+
+    /// Starts a child that prints a run's lines. The caller has checked
+    /// [`Self::may_start`].
+    fn stream(&mut self, live: Option<&Live>, args: Vec<String>, starts: bool) -> u64 {
+        self.numbers += 1;
+        let number = self.numbers;
+        let out = self.out(live);
+        if let Some(script) = &mut self.script {
+            script.asked.push(args);
+            let feed = script
+                .feed
+                .insert(Feed::new("update", out, number, false, heard));
+            #[cfg(any(feature = "tooling", test))]
+            if let Some(recording) = script.runs.pop_front() {
+                recording.replay(feed);
+            }
+            #[cfg(not(any(feature = "tooling", test)))]
+            let _ = feed;
+            return number;
+        }
+        #[cfg(not(test))]
+        if let Some(live) = live {
+            alfonso_core::log_line!(
+                "update: {} ck upgrade",
+                if starts { "starting" } else { "following" }
+            );
+            let kind = if starts {
+                Child::StartsUpdate
+            } else {
+                Child::FollowsUpdate
+            };
+            let feed = Feed::new("update", out, number, true, heard);
+            // Nothing here keeps hold of the child, so nothing can stop it.
+            drop(process::start(live, feed, Ck::Installed, args, kind));
+        }
+        #[cfg(test)]
+        let _ = starts;
+        number
+    }
+
+    /// Runs a command that prints one object and changes nothing.
+    fn ask(
+        &mut self,
+        live: Option<&Live>,
+        args: Vec<String>,
+        answered: fn(&mut Data, u64, Answer),
+    ) -> u64 {
+        self.numbers += 1;
+        let number = self.numbers;
+        let out = self.out(live);
+        if let Some(script) = &mut self.script {
+            script.asked.push(args);
+            if let Some(answer) = script.answers.pop_front() {
+                out.change(move |data| answered(data, number, Ok(answer.into_bytes())));
+            }
+            return number;
+        }
+        #[cfg(not(test))]
+        if let Some(live) = live {
+            let wait = if args == upgrade::plan_args() {
+                PLAN_WAIT
+            } else {
+                LAST_WAIT
+            };
+            live.runtime.spawn(async move {
+                use super::ck::{self, NotRun};
+                let answer = match tokio::time::timeout(wait, ck::answer(args, true)).await {
+                    Ok(Ok((_, stdout))) => Ok(stdout),
+                    Ok(Err(NotRun::NotFound(paths))) => Err(Stopped::NotFound(paths)),
+                    Ok(Err(NotRun::CantStart(path))) => Err(Stopped::CantStart(path)),
+                    Err(_) => Ok(Vec::new()),
+                };
+                out.change(move |data| answered(data, number, answer));
+            });
+        }
+        number
+    }
+
+    /// Reads the plan for the dialog's first page, in place of an ended run
+    /// and of any plan read before. `note` is why the person sees a plan
+    /// again. A run that goes on stays.
+    pub(crate) fn read_plan(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+        note: Option<String>,
+    ) {
+        if Self::running(data) {
+            return;
+        }
+        let number = if self.may_start(live, run) {
+            self.ask(live, upgrade::plan_args(), plan_answered)
+        } else {
+            0
+        };
+        let read = &mut *data.update;
+        read.run = None;
+        read.plan = Plan::Reading { note };
+        read.plan_number = number;
+    }
+
+    /// Starts an update of exactly the plan `digest` names. Only a press the
+    /// input gate admitted for that very plan calls this. It starts nothing
+    /// while a run goes on, or once the plan shown is another one or has
+    /// already been used: one press, one update.
+    pub(crate) fn start(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+        (digest, backup): (&str, bool),
+        parent_window: Option<usize>,
+    ) -> bool {
+        if !Self::may_begin(data, digest, backup) || !self.may_start(live, run) {
+            return false;
+        }
+        let args = upgrade::start_args(digest, backup, parent_window);
+        let number = self.stream(live, args, true);
+        let read = &mut *data.update;
+        read.plan = Plan::None;
+        read.run = Some(Run::started(digest));
+        read.from_here = true;
+        read.run_number = number;
+        self.take(data, live, run);
+        true
+    }
+
+    /// Whether an update of the plan `digest` names, with that choice of
+    /// backup, may start now.
+    pub(crate) fn may_begin(data: &Data, digest: &str, backup: bool) -> bool {
+        !Self::running(data) && Shown::peek(&data.update).plan.may_start(digest, backup)
+    }
+
+    /// Follows the run `id`, which goes on whether anybody follows it or
+    /// not. What is known of it stays.
+    fn follow(&mut self, data: &mut Data, live: Option<&Live>, run: instance::Run, id: &str) {
+        let Some(args) = upgrade::follow_args(id) else {
+            alfonso_core::log_line!("update: the run's id can't be followed");
+            return;
+        };
+        if !self.may_start(live, run) {
+            return;
+        }
+        let number = self.stream(live, args, false);
+        let read = &mut *data.update;
+        if read.run.as_ref().and_then(Run::id) != Some(id) {
+            read.run = Some(Run::followed(id));
+            read.from_here = false;
+            read.plan = Plan::None;
+        }
+        read.run_number = number;
+    }
+
+    /// Try again on a run that is out of sight.
+    pub(crate) fn look_again(&mut self, data: &mut Data, live: Option<&Live>, run: instance::Run) {
+        Shown::apply(&mut data.update, |read| {
+            let Some(shown) = &mut read.run else {
+                return false;
+            };
+            read.next = Some(shown.look_again());
+            true
+        });
+        self.take(data, live, run);
+    }
+
+    /// Follows a run that goes on and that this app doesn't know: one the
+    /// service names, or, while there is no link to ask the service over,
+    /// one that `ck` names, asked once each time the link is lost.
+    pub(crate) fn find_running(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+        no_link: bool,
+    ) {
+        if let Some(id) = Shown::peek(&data.update).run.as_ref().and_then(Run::id)
+            && self.named.as_deref() != Some(id)
+        {
+            self.named = Some(id.to_owned());
+        }
+        if Self::running(data) {
+            return;
+        }
+        let named = match &Shown::peek(&data.software).0 {
+            Report::Snapshot(status) => updates::apply(status),
+            _ => None,
+        };
+        if let Some(apply) = named
+            && apply.state == RunState::Running
+            && self.named.as_deref() != Some(&apply.run_id)
+        {
+            self.follow(data, live, run, &apply.run_id);
+            self.named = Some(apply.run_id);
+        }
+        if !no_link {
+            self.looked = false;
+        } else if !std::mem::replace(&mut self.looked, true)
+            && Shown::peek(&data.update).run.is_none()
+            && self.may_start(live, run)
+        {
+            let number = self.ask(live, upgrade::last_args(), last_answered);
+            Shown::quiet(&mut data.update).run_number = number;
+        }
+    }
+
+    /// Applies what the children said since the last poll, and does what
+    /// that asks for.
+    pub(crate) fn take(
+        &mut self,
+        data: &mut Data,
+        live: Option<&Live>,
+        run: instance::Run,
+    ) -> bool {
+        let before = crate::shown::write_stamp();
+        loop {
+            while let Ok(change) = self.changes.try_recv() {
+                #[cfg(any(feature = "tooling", test))]
+                crate::poll_log::arrival(change.producer, || (change.apply)(data, 0));
+                #[cfg(not(any(feature = "tooling", test)))]
+                (change.apply)(data, 0);
+            }
+            match Shown::quiet(&mut data.update).next.take() {
+                None | Some(Next::Nothing) => break,
+                Some(Next::AskLast) => {
+                    if self.may_start(live, run) {
+                        let number = self.ask(live, upgrade::last_args(), last_answered);
+                        Shown::quiet(&mut data.update).run_number = number;
+                    }
+                }
+                Some(Next::Follow(id)) => self.follow(data, live, run, &id),
+            }
+        }
+        if let Some(note) = Shown::peek(&data.update)
+            .run
+            .as_ref()
+            .and_then(Run::plan_again)
+        {
+            self.read_plan(data, live, run, Some(note));
+        }
+        crate::shown::write_stamp() != before
+    }
+
+    /// Forgets the plan and an ended run once no window shows the dialog.
+    /// The run stays while the words about its restart still stand.
+    pub(crate) fn forget(&mut self, data: &mut Data) {
+        let read = Shown::peek(&data.update);
+        let nothing = read.run.is_none() && read.plan == Plan::None;
+        if !nothing && !Self::running(data) && self.restart.deadline().is_none() {
+            let read = &mut *data.update;
+            read.run = None;
+            read.plan = Plan::None;
+            read.plan_number = 0;
+        }
+    }
+
+    /// Plays more of the run being played: the lines `from` to `through` of
+    /// `stdout`, then the exit if there is one.
+    #[cfg(test)]
+    pub(crate) fn play(
+        &mut self,
+        stdout: &'static str,
+        from: usize,
+        through: usize,
+        exit: Option<i32>,
+    ) {
+        let Some(feed) = self.script.as_mut().and_then(|script| script.feed.as_mut()) else {
+            return;
+        };
+        for line in stdout.lines().take(through).skip(from) {
+            let line = feed.decode(line.as_bytes());
+            feed.line(line);
+        }
+        if let Some(exit) = exit {
+            feed.stop(Stopped::Exit(Some(exit)));
+        }
+    }
+}

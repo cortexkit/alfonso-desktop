@@ -1,0 +1,4 @@
+[
+  {"t": 0.3, "type": "tap", "key": "run:a2"},
+  {"t": 1.2, "type": "mark", "name": "end"}
+]

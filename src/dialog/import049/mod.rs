@@ -1,0 +1,1470 @@
+//! The sheet that imports from Magic Context 0.49: what the scan found, the
+//! chats to bring, a page for each project, the review and the run
+//! (`alfonso_core::panes::import049` holds the rules; `draw` draws them).
+//!
+//! It opens from Settings and the Projects place while Magic Context's scan
+//! finds anything not yet imported, or an import runs or can resume. Nothing is made
+//! before the one press on Import, which the input gate lets through once
+//! for everything the review showed; a row's Try again is one press of its
+//! own. Closing the sheet keeps the picks made in this window, and a run
+//! goes on without it: opening the sheet again shows the run.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use alfonso_core::panes::details_dialog::harness::Listing;
+use alfonso_core::panes::import049::chats::{self, Group, GroupKey, Picks, Place};
+use alfonso_core::panes::import049::gone;
+use alfonso_core::panes::import049::launch::{Launch, Refusal};
+use alfonso_core::panes::import049::memories;
+use alfonso_core::panes::import049::no_model as no_model_rules;
+use alfonso_core::panes::import049::programs::{Installs, Missing};
+use alfonso_core::panes::import049::run::{self as rows, Button};
+use alfonso_core::panes::import049::setup::{self, Setup, Workspace};
+use alfonso_core::panes::import049::{self as rules, ChatRef, Known, Stage};
+use alfonso_core::panes::model_dialog::Offers;
+use alfonso_core::wire::harness_switch::ModelRef;
+use alfonso_core::wire::import_run::NewAvatar;
+use alfonso_core::wire::mc_import::Scan;
+use alfonso_core::wire::outbox;
+use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
+
+use super::{Dialog, choose_model};
+use crate::shown::Shown;
+use crate::source::import049::{self as source, Answer};
+use crate::state::{App, Which, WindowId};
+
+pub(super) mod art;
+pub(crate) mod avatar;
+mod draw;
+pub(crate) mod folders;
+mod memories_row;
+mod no_model;
+mod numbered;
+pub(crate) mod programs;
+pub(crate) mod scenes;
+#[cfg(test)]
+mod tests;
+
+pub(super) use draw::draw;
+
+pub(crate) const IMPORT: &str = "import049-import";
+pub(crate) const NEXT: &str = "import049-next";
+const SELECT_ALL: &str = "import049-select-all";
+const DESELECT_ALL: &str = "import049-deselect-all";
+pub(crate) const BACK: &str = "import049-back";
+pub(crate) const SCAN: &str = "import049-scan";
+pub(crate) const CLOSE: &str = "import049-close";
+pub(crate) const WORKSPACE: &str = "import049-workspace";
+pub(crate) const NEW_WORKSPACE: &str = "import049-new-workspace";
+
+/// The key of the row at `at` among those the arrows move through on the
+/// chats' page: a chat, or a project's memories and notes.
+pub(crate) fn chat_key(at: usize) -> String {
+    format!("import049-chat-{at}")
+}
+
+/// The keys of an Alfonso's fields on its project's page, by its place on
+/// the page.
+pub(crate) fn name_key(at: usize) -> String {
+    format!("import049-name-{at}")
+}
+
+pub(crate) fn model_key(at: usize) -> String {
+    format!("import049-model-{at}")
+}
+
+pub(crate) fn avatar_key(at: usize) -> String {
+    format!("import049-avatar-{at}")
+}
+
+pub(crate) fn head_key(at: usize) -> String {
+    format!("import049-head-{at}")
+}
+
+/// How many rows Page Up and Page Down move, about as many as the sheet
+/// shows at once.
+const PAGE: isize = 10;
+
+/// What the keys of the run's rows start with.
+const ROW: &str = "import049-row-";
+
+/// The keys of a run row and of its button.
+pub(crate) fn row_key(row: &str) -> String {
+    format!("{ROW}{row}")
+}
+
+pub(crate) fn row_button_key(row: &str) -> String {
+    format!("import049-row-button-{row}")
+}
+
+pub(crate) fn rename_key(row: &str) -> String {
+    format!("import049-rename-{row}")
+}
+
+pub(crate) fn retag_key(row: &str) -> String {
+    format!("import049-retag-{row}")
+}
+
+/// The press on Import, sent and not yet answered, or refused.
+pub(crate) struct Launching {
+    pub launch: Launch,
+    pub sending: bool,
+    pub failure: Option<Refusal>,
+}
+
+pub struct Opened {
+    pub(super) stage: Stage,
+    pub(super) picks: Picks,
+    pub(super) setup: Setup,
+    /// Each Alfonso's name field, by the chat it continues.
+    pub(super) names: HashMap<ChatRef, TextEdit>,
+    /// The name field of a workspace a project's page makes.
+    pub(super) workspaces: HashMap<GroupKey, TextEdit>,
+    /// The control that takes the keyboard as soon as the sheet shows it
+    /// again: after the installation this sheet opened, the button that
+    /// opened it or the Model menu that stands there by then, and after an
+    /// import that didn't start, Import.
+    pub(super) returns_to: Option<String>,
+    pub(super) launching: Option<Launching>,
+    /// The press on Import that installs programs first, until each is
+    /// ready and the import goes.
+    pub(super) preparing: Option<programs::Preparing>,
+    /// The programs that press installed, whose steps stay over the run's.
+    pub(super) installed: Vec<&'static str>,
+    /// The programs an import found missing.
+    pub(super) missing: Missing,
+    /// The programs whose chats were taken off Review.
+    pub(super) taken: BTreeSet<&'static str>,
+    /// The run this sheet started, and with what.
+    started: Option<(String, Launch)>,
+    /// The run the sheet shows, by Prefrontal's id.
+    pub(super) run: Option<String>,
+    resume: Option<source::Resume>,
+    resume_failed: bool,
+    /// Each new Alfonso's avatar, and each project's name, as the press on
+    /// Import sent them, for the run's rows.
+    pub(super) avatars: BTreeMap<ChatRef, NewAvatar>,
+    pub(super) projects: BTreeMap<String, String>,
+    /// Replacements typed on the run page, by the failed row they edit.
+    pub(super) renames: HashMap<String, TextEdit>,
+    pub(super) retags: HashMap<String, TextEdit>,
+    /// The rows whose Try again is on its way, and why one was refused.
+    pub(super) retrying: BTreeSet<String>,
+    pub(super) retry_failed: BTreeMap<String, String>,
+    /// The folders chosen in place of ones that are gone.
+    pub(super) moved: gone::Moved,
+    /// The page on which the projects' folders were last looked for, whether
+    /// its window was the active one, and the folders.
+    looked: Option<(Stage, bool, BTreeSet<String>)>,
+    /// The row that last had the keyboard on the chats' page and on the
+    /// run's, where Tab enters the list again.
+    pub(super) chat_at: usize,
+    pub(super) row_at: Option<String>,
+    /// Which change of the numbers beside the projects the picks and the
+    /// projects set up went along with last ([`numbered`]).
+    numbered: u64,
+    art: art::Art,
+    /// The creature picker open under an Alfonso's card on a project's
+    /// page, with the chat that Alfonso continues.
+    pub(super) choosing: Option<(ChatRef, Box<crate::dialog::avatar_picker::Choosing>)>,
+    /// Names each request. A test gives its own, so what it sees is the
+    /// same each time.
+    key: fn() -> String,
+    /// Draws each new Alfonso's avatar; a test draws the same ones.
+    avatar: fn() -> Option<NewAvatar>,
+}
+
+fn new_avatar() -> Option<NewAvatar> {
+    art::random(None)
+}
+
+impl Opened {
+    pub(super) fn new() -> Self {
+        Self {
+            stage: Stage::Found,
+            picks: Picks::default(),
+            setup: Setup::default(),
+            names: HashMap::new(),
+            workspaces: HashMap::new(),
+            returns_to: None,
+            launching: None,
+            preparing: None,
+            installed: Vec::new(),
+            missing: Missing::default(),
+            taken: BTreeSet::new(),
+            started: None,
+            run: None,
+            resume: None,
+            resume_failed: false,
+            avatars: BTreeMap::new(),
+            projects: BTreeMap::new(),
+            renames: HashMap::new(),
+            retags: HashMap::new(),
+            retrying: BTreeSet::new(),
+            retry_failed: BTreeMap::new(),
+            moved: gone::Moved::new(),
+            looked: None,
+            chat_at: 0,
+            row_at: None,
+            numbered: 0,
+            art: art::Art::default(),
+            choosing: None,
+            key: outbox::new_id,
+            avatar: new_avatar,
+        }
+    }
+}
+
+/// The home folder, which the sheet shows folders under as `~`.
+fn home() -> Option<String> {
+    static HOME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| dirs::home_dir().and_then(|path| path.into_os_string().into_string().ok()))
+        .clone()
+}
+
+/// What the app knows of the registry's projects and the fleet.
+pub(crate) fn known(s: &App) -> Known {
+    Known::read(s.data.projects.registry.as_ref(), &s.data.fleet, home())
+}
+
+/// The chats of `scan`, which is the one [`programs::scan`] gives, by project,
+/// each with its row for the project's memories and notes where this
+/// computer's Prefrontal takes a project without a chat.
+pub(super) fn groups<'a>(
+    s: &App,
+    opened: &Opened,
+    scan: &'a Scan,
+    known: &'a Known,
+) -> Vec<Group<'a>> {
+    let mut groups = chats::groups(scan, known);
+    if s.data.import049.memories_alone {
+        memories::offer(
+            &mut groups,
+            scan,
+            &programs::kept_out(s, opened),
+            s.data.import049.projects.as_ref(),
+            known,
+        );
+    }
+    gone::mark(&mut groups, &opened.moved, known.home.as_deref());
+    groups
+}
+
+/// Whether the chats' page has a row the person can reach.
+pub(super) fn any_row(s: &App, opened: &Opened) -> bool {
+    programs::scan(s, opened).is_some_and(|scan| {
+        let known = known(s);
+        !chats::order(&groups(s, opened, &scan, &known)).is_empty()
+    })
+}
+
+/// Whether Settings and the Projects place offer the sheet: Magic Context's
+/// scan found something not yet imported, or an import runs or can resume.
+pub(crate) fn offered(s: &App) -> bool {
+    let held = &s.data.import049;
+    alfonso_core::panes::import049::found::offered(held.scan.as_ref(), held.running().is_some())
+        || held.resumable().next().is_some()
+}
+
+/// Whether the command list finds the sheet. Unlike the two places, the list
+/// starts no scan, so before the first one it leads there too: the sheet
+/// itself then says whether there is an old store.
+pub(crate) fn findable(s: &App) -> bool {
+    s.data.import049.scan.is_none() || offered(s)
+}
+
+pub(super) fn opened(s: &App, which: impl Which) -> Option<&Opened> {
+    match s.windows.get(which).dialog.as_ref()? {
+        Dialog::Import049(opened) => Some(opened),
+        _ => None,
+    }
+}
+
+pub(super) fn opened_mut(s: &mut App, which: impl Which) -> Option<&mut Opened> {
+    match s.windows.get_mut(which).dialog.as_mut()? {
+        Dialog::Import049(opened) => Some(opened),
+        _ => None,
+    }
+}
+
+/// The sheet open in the window `which`, also while the dialog that chooses
+/// a model covers it.
+fn held(s: &App, which: impl Which) -> Option<&Opened> {
+    let window = s.windows.get(which);
+    window
+        .dialog
+        .iter()
+        .chain(window.covered_dialogs.iter().map(|(dialog, _)| dialog))
+        .find_map(|dialog| match dialog {
+            Dialog::Import049(opened) => Some(&**opened),
+            _ => None,
+        })
+}
+
+/// What the sheet holds for the Fonso that continues `chat`, for the model
+/// dialog over it; none once the sheet is gone or shows another page.
+pub(super) fn model_choice<'a>(
+    s: &'a App,
+    which: WindowId,
+    chat: &ChatRef,
+) -> Option<choose_model::Held<'a>> {
+    let sheet = held(s, which)?;
+    let Stage::Project(at) = sheet.stage else {
+        return None;
+    };
+    let alfonso = sheet
+        .setup
+        .projects
+        .get(at)?
+        .alfonsos
+        .iter()
+        .find(|one| one.chat == *chat)?;
+    let models = &s.data.import049.models;
+    let harness = setup::runs_on(alfonso)?;
+    Some(choose_model::Held {
+        runs_on: choose_model::RunsOn {
+            computer: None,
+            harness,
+        },
+        list: match models.get(harness) {
+            Some(Listing::Failed(_)) => choose_model::List::Failed,
+            _ if !setup::models_read(models, alfonso) => choose_model::List::Reading,
+            _ => choose_model::List::Read(Offers::Named(setup::offers(models, alfonso))),
+        },
+        model: setup::model(models, alfonso).map(choose_model::plain),
+    })
+}
+
+/// Puts `model` on the Fonso that continues `chat`, also under the model
+/// dialog. Whether the sheet took it.
+pub(super) fn take_model(s: &mut App, which: WindowId, chat: &ChatRef, model: &ModelRef) -> bool {
+    let models = s.data.import049.models.clone();
+    let window = s.windows.get_mut(which);
+    window
+        .dialog
+        .iter_mut()
+        .chain(window.covered_dialogs.iter_mut().map(|(dialog, _)| dialog))
+        .find_map(|dialog| match dialog {
+            Dialog::Import049(opened) => Some(opened),
+            _ => None,
+        })
+        .and_then(|sheet| {
+            sheet
+                .setup
+                .projects
+                .iter_mut()
+                .find_map(|project| project.alfonso_mut(chat))
+        })
+        .is_some_and(|alfonso| setup::pick_named(&models, alfonso, model))
+}
+
+/// Opens the sheet in the window `tx` runs in, with the picks this window
+/// made before, or at the run going on.
+pub(crate) fn open(s: &mut App, tx: &mut Tx) {
+    let which = tx.window_key();
+    let stashed = s.windows.get_mut(which).import049.take();
+    let mut opened = stashed.map_or_else(Opened::new, |held| *held);
+    // A picker left open when the sheet closed is put away unused.
+    opened.choosing = None;
+    opened.returns_to = None;
+    opened.resume = None;
+    opened.resume_failed = false;
+    // An import that waited for a program doesn't start without the sheet:
+    // it takes another press on Import.
+    if opened.preparing.take().is_some() {
+        opened.stage = Stage::Review;
+    }
+    if opened.retrying.is_empty()
+        && opened
+            .run
+            .as_deref()
+            .and_then(|id| s.data.import049.run(id))
+            .is_some_and(|run| run.state == alfonso_core::wire::import_run::RunState::Stopped)
+    {
+        // A service update can make a stopped import retryable. Its watch
+        // has ended, so reopening must use the new list, not the last frame.
+        opened.stage = Stage::Found;
+        opened.run = None;
+        opened.projects.clear();
+        opened.avatars.clear();
+        opened.installed.clear();
+        opened.started = None;
+    }
+    let held = Shown::quiet(&mut s.data.import049);
+    held.revisit();
+    held.recount();
+    if opened.run.is_none()
+        && opened.launching.is_none()
+        && let Some(run) = s.data.import049.running()
+    {
+        opened.run = Some(run.import_id.clone());
+        opened.installed.clear();
+        opened.stage = Stage::Import;
+    }
+    if opened.stage != Stage::Import {
+        Shown::apply(&mut s.data.import049, |held| {
+            setup::revisit_models(&mut held.models)
+        });
+    }
+    s.open_dialog(which, Dialog::Import049(Box::new(opened)));
+    crate::ui::focus_when_shown(tx, crate::dialog::SURFACE);
+    tx.instant();
+}
+
+/// Moves the sheet to `stage`, its keyboard to `focus`.
+fn go(s: &mut App, stage: Stage, focus: &str, tx: &mut Tx) {
+    if matches!(stage, Stage::Project(_))
+        && opened(s, tx.window_key()).is_some_and(|sheet| sheet.stage != stage)
+    {
+        Shown::apply(&mut s.data.import049, |held| {
+            setup::revisit_models(&mut held.models)
+        });
+    }
+    if let Some(opened) = opened_mut(s, tx.window_key()) {
+        opened.stage = stage;
+        // Another page puts the creature picker away unused.
+        opened.choosing = None;
+        crate::ui::focus_when_shown(tx, focus.to_owned());
+        tx.instant();
+    }
+}
+
+/// Scan again: Magic Context's scan is read anew; the picks stay.
+pub(super) fn scan_again(s: &mut App, tx: &mut Tx) {
+    if s.data.import049.scanning {
+        return;
+    }
+    source::scan(s);
+    tx.instant();
+}
+
+/// Refresh just the selected run. This action neither starts an import nor
+/// retries a row, even when only one chat stopped.
+fn resume(s: &mut App, id: &str, tx: &mut Tx) {
+    if tx.key_repeat()
+        || !opened(s, tx.window_key())
+            .is_some_and(|o| o.stage == Stage::Found && o.resume.is_none())
+        || !s.data.import049.resumable().any(|r| r.import_id == id)
+    {
+        return;
+    }
+    let read = source::resume(s, id);
+    let sheet = opened_mut(s, tx.window_key()).expect("open import sheet");
+    sheet.resume_failed = false;
+    sheet.resume = Some(read);
+    tx.instant();
+}
+
+fn take_resume(s: &mut App, tx: &mut Tx) -> bool {
+    let which = tx.window_key();
+    if opened(s, which).is_none_or(|sheet| sheet.resume.is_none()) {
+        return false;
+    }
+    let Some(sheet) = opened_mut(s, which) else {
+        return false;
+    };
+    if sheet.stage != Stage::Found {
+        sheet.resume = None;
+        return false;
+    }
+    let Some(reply) = sheet.resume.as_mut().and_then(source::Resume::take) else {
+        return false;
+    };
+    sheet.resume = None;
+    let Some(run) = reply.filter(|run| {
+        wanted(s).follow.is_none()
+            && s.data.import049.running().is_none()
+            && s.data
+                .import049
+                .resumable()
+                .any(|listed| listed.import_id == run.import_id)
+    }) else {
+        opened_mut(s, which)
+            .expect("open import sheet")
+            .resume_failed = true;
+        return true;
+    };
+    let id = run.import_id.clone();
+    let projects = run
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let project = row.project_id.as_ref()?;
+            let name = &s.data.projects.registry.as_ref()?.project(project)?.name;
+            Some((project.clone(), name.clone()))
+        })
+        .collect();
+    Shown::apply(&mut s.data.import049, |held| held.followed.take(run));
+    let sheet = opened_mut(s, which).expect("open import sheet");
+    sheet.run = Some(id);
+    sheet.installed.clear();
+    sheet.projects = projects;
+    sheet.renames.clear();
+    sheet.retags.clear();
+    sheet.retry_failed.clear();
+    go(s, Stage::Import, CLOSE, tx);
+    true
+}
+
+/// Pick chats: the chats' page, the keyboard on its first row.
+pub(super) fn pick_chats(s: &mut App, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key()).filter(|opened| opened.resume.is_none()) else {
+        return;
+    };
+    let any = any_row(s, opened);
+    let first = chat_key(0);
+    go(s, Stage::Chats, if any { &first } else { BACK }, tx);
+}
+
+/// Picks or unpicks a chat.
+pub(super) fn toggle(s: &mut App, chat: &ChatRef, tx: &mut Tx) {
+    let Some(scan) = opened(s, tx.window_key())
+        .and_then(|opened| programs::scan(s, opened))
+        .map(Cow::into_owned)
+    else {
+        return;
+    };
+    if let Some(opened) = opened_mut(s, tx.window_key())
+        && opened.picks.toggle(chat, &scan)
+    {
+        tx.instant();
+    }
+}
+
+/// Ticks or unticks the memories and notes of project `key`.
+pub(super) fn toggle_memories(s: &mut App, key: &GroupKey, tx: &mut Tx) {
+    let which = tx.window_key();
+    let Some(sheet) = opened(s, which) else {
+        return;
+    };
+    let Some(scan) = programs::scan(s, sheet).map(Cow::into_owned) else {
+        return;
+    };
+    let known = known(s);
+    let groups = groups(s, sheet, &scan, &known);
+    if let Some(group) = groups.iter().find(|group| group.key == *key)
+        && let Some(opened) = opened_mut(s, which)
+        && opened.picks.toggle_memories(group)
+    {
+        tx.instant();
+    }
+}
+
+/// Only change this window's draft. The projects are still prepared by Next.
+fn set_all(s: &mut App, select: bool, tx: &mut Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    let Some(scan) = opened(s, tx.window_key())
+        .filter(|opened| opened.stage == Stage::Chats)
+        .and_then(|opened| programs::scan(s, opened))
+        .map(Cow::into_owned)
+    else {
+        return;
+    };
+    let known = known(s);
+    let groups =
+        opened(s, tx.window_key()).map_or_else(Vec::new, |opened| groups(s, opened, &scan, &known));
+    if let Some(opened) = opened_mut(s, tx.window_key()) {
+        opened.picks.set_all(&scan, select);
+        opened.picks.set_all_memories(&groups, select);
+        crate::ui::focus(tx, if select { DESELECT_ALL } else { SELECT_ALL });
+        tx.instant();
+    }
+}
+
+/// Where the keyboard goes on the page of `project`: its first name field,
+/// or without a chat its Workspace menu, or Next when nothing is to choose.
+fn page_focus(project: &setup::Project, groups: &[Group]) -> String {
+    let kept = || {
+        groups
+            .iter()
+            .find(|group| group.key == project.key)
+            .is_some_and(|group| setup::kept_workspace(group).is_some())
+    };
+    if !project.alone() {
+        name_key(0)
+    } else if kept() {
+        NEXT.into()
+    } else {
+        WORKSPACE.into()
+    }
+}
+
+/// Set up the projects: a page for each project the picks reach, each
+/// Alfonso with a name field and a new avatar.
+pub(super) fn set_up(s: &mut App, tx: &mut Tx) {
+    let Some(scan) = opened(s, tx.window_key())
+        .and_then(|opened| programs::scan(s, opened))
+        .map(Cow::into_owned)
+    else {
+        return;
+    };
+    let known = known(s);
+    let groups =
+        opened(s, tx.window_key()).map_or_else(Vec::new, |opened| groups(s, opened, &scan, &known));
+    let Some(opened) = opened_mut(s, tx.window_key()) else {
+        return;
+    };
+    // The projects are set up anew from the picks, so no chat was taken off
+    // Review yet.
+    opened.taken.clear();
+    let make = opened.avatar;
+    let mut failed = false;
+    opened.setup.follow(&groups, &opened.picks, || {
+        make().unwrap_or_else(|| {
+            failed = true;
+            NewAvatar {
+                kind: String::new(),
+                genome: std::sync::Arc::from([]),
+                version: None,
+            }
+        })
+    });
+    if failed || opened.setup.projects.is_empty() {
+        return;
+    }
+    for alfonso in opened.setup.projects.iter().flat_map(|one| &one.alfonsos) {
+        opened
+            .names
+            .entry(alfonso.chat.clone())
+            .or_insert_with(|| TextEdit::new(alfonso.name.clone()));
+    }
+    let focus = page_focus(&opened.setup.projects[0], &groups);
+    go(s, Stage::Project(0), &focus, tx);
+}
+
+/// Next on a project's page: the next page, or the review after the last.
+pub(super) fn next_project(s: &mut App, at: usize, tx: &mut Tx) {
+    let Some(opened) = opened(s, tx.window_key()) else {
+        return;
+    };
+    let Some(scan) = programs::scan(s, opened) else {
+        return;
+    };
+    let known = known(s);
+    let groups = groups(s, opened, &scan, &known);
+    let models = &s.data.import049.models;
+    let Some((project, group)) = opened.setup.projects.get(at).and_then(|project| {
+        Some((
+            project,
+            groups.iter().find(|group| group.key == project.key)?,
+        ))
+    }) else {
+        return;
+    };
+    // While a creature is being chosen, the page waits for Use or Cancel.
+    let stands = programs::stands(s, opened);
+    if folders::looked_gone(s, project) {
+        return;
+    }
+    if setup::missing(project, group, &opened.setup, models, stands).is_some()
+        || opened.choosing.is_some()
+    {
+        return;
+    }
+    if let Some(next) = opened.setup.projects.get(at + 1) {
+        let focus = page_focus(next, &groups);
+        let mut setup = opened.setup.clone();
+        setup.start_with_the_last(at + 1, &groups);
+        if let Some(sheet) = opened_mut(s, tx.window_key()) {
+            sheet.setup = setup;
+        }
+        go(s, Stage::Project(at + 1), &focus, tx);
+    } else {
+        go(s, Stage::Review, IMPORT, tx);
+        let which = s.windows.id_of(tx.window_key());
+        programs::settle(s, which);
+    }
+}
+
+/// Back: the page before.
+pub(super) fn back(s: &mut App, tx: &mut Tx) {
+    let Some(stage) = opened(s, tx.window_key()).map(|opened| opened.stage) else {
+        return;
+    };
+    match stage {
+        Stage::Chats => go(s, Stage::Found, NEXT, tx),
+        Stage::Project(0) => go(s, Stage::Chats, chat_key(0).as_str(), tx),
+        Stage::Project(at) => go(s, Stage::Project(at - 1), NEXT, tx),
+        Stage::Review => {
+            let pages = opened(s, tx.window_key()).map_or(0, |one| one.setup.projects.len());
+            match pages.checked_sub(1) {
+                Some(last) => go(s, Stage::Project(last), NEXT, tx),
+                None => go(s, Stage::Chats, BACK, tx),
+            }
+        }
+        // A program that couldn't be installed: Review again, where the
+        // picks can change.
+        Stage::Import => {
+            if let Some(opened) = opened_mut(s, tx.window_key())
+                && opened
+                    .preparing
+                    .as_ref()
+                    .is_some_and(|held| held.installs.failed())
+            {
+                opened.preparing = None;
+                go(s, Stage::Review, IMPORT, tx);
+            }
+        }
+        Stage::Found => {}
+    }
+}
+
+/// Changes the Alfonso continuing `chat`, on a project's page.
+pub(super) fn change_alfonso(
+    s: &mut App,
+    which: impl Which,
+    chat: &ChatRef,
+    change: impl FnOnce(&mut setup::Alfonso, &alfonso_core::panes::import049::setup::Models) -> bool,
+) -> bool {
+    let models = s.data.import049.models.clone();
+    let Some(opened) = opened_mut(s, which) else {
+        return false;
+    };
+    opened
+        .setup
+        .projects
+        .iter_mut()
+        .find_map(|project| project.alfonso_mut(chat))
+        .is_some_and(|alfonso| change(alfonso, &models))
+}
+
+/// Changes the project of the page at `at`.
+pub(super) fn change_project(
+    s: &mut App,
+    which: impl Which,
+    at: usize,
+    change: impl FnOnce(&mut setup::Project) -> bool,
+) -> bool {
+    opened_mut(s, which)
+        .and_then(|opened| opened.setup.projects.get_mut(at))
+        .is_some_and(change)
+}
+
+/// Changes the workspace of a project's page. A name's field that `change`
+/// left without its words, or gave to another page, is made anew from them.
+pub(super) fn change_workspace(
+    s: &mut App,
+    which: impl Which,
+    change: impl FnOnce(&mut Setup) -> bool,
+) -> bool {
+    let Some(opened) = opened_mut(s, which) else {
+        return false;
+    };
+    let changed = change(&mut opened.setup);
+    let setup = &opened.setup;
+    opened
+        .workspaces
+        .retain(|key, field| setup.typed(key) == field.text);
+    changed
+}
+
+/// Another avatar: a new random creature for the Alfonso continuing `chat`.
+pub(super) fn another_avatar(s: &mut App, chat: &ChatRef, tx: &mut Tx) {
+    let Some(make) = opened(s, tx.window_key()).map(|opened| opened.avatar) else {
+        return;
+    };
+    let Some(avatar) = make() else {
+        return;
+    };
+    if change_alfonso(s, tx.window_key(), chat, |alfonso, _| {
+        alfonso.avatar = avatar;
+        true
+    }) {
+        tx.instant();
+    }
+}
+
+/// What Review shows now, as one press on Import sends it, including edits
+/// made after a refused start.
+fn reviewed(s: &App, opened: &Opened) -> Option<Launch> {
+    let scan = programs::scan(s, opened)?;
+    let known = known(s);
+    Launch::from_review(
+        &opened.setup,
+        &groups(s, opened, &scan, &known),
+        s.data.projects.registry.as_ref()?,
+        &s.data.import049.models,
+        opened.key,
+        opened.launching.as_ref().map(|held| &held.launch),
+    )
+}
+
+/// The one press on Import: the gate lets it through once for everything
+/// the review shows now, and for installing the programs its first lines
+/// name.
+pub(super) fn import(s: &mut App, tx: &mut Tx) {
+    let which = s.windows.id_of(tx.window_key());
+    let Some(opened) = opened(s, which) else {
+        return;
+    };
+    if opened.stage != Stage::Review
+        || opened.launching.as_ref().is_some_and(|one| one.sending)
+        || programs::off_words(s, opened).is_some()
+        || opened
+            .setup
+            .projects
+            .iter()
+            .any(|project| folders::looked_gone(s, project))
+    {
+        return;
+    }
+    let held = &s.data.harness_programs.programs;
+    let installs = Installs::for_import(&opened.setup, held, &opened.missing);
+    let left = installs
+        .as_ref()
+        .map_or_else(Vec::new, |installs| installs.left(held));
+    let Some(launch) = reviewed(s, opened) else {
+        return;
+    };
+    if !source::can_call(s) {
+        // The press would end in nothing. It isn't kept for later either.
+        opened_mut(s, which)
+            .expect("the sheet that imported")
+            .launching = Some(Launching {
+            launch,
+            sending: false,
+            failure: Some(Refusal::unsent()),
+        });
+        tx.instant();
+        return;
+    }
+    if !s.allows(IMPORT, &launch.operation_after(&left), tx) {
+        return;
+    }
+    let opened = opened_mut(s, which).expect("the sheet that imported");
+    opened.stage = Stage::Import;
+    if let Some(installs) = installs {
+        // The earlier press's failure no longer stands in Review's foot.
+        if let Some(earlier) = &mut opened.launching {
+            earlier.failure = None;
+        }
+        opened.preparing = Some(programs::Preparing { launch, installs });
+        programs::step(s, which);
+    } else {
+        opened.launching = Some(Launching {
+            launch: launch.clone(),
+            sending: true,
+            failure: None,
+        });
+        source::launch(s, launch);
+    }
+    crate::ui::focus_when_shown(tx, CLOSE);
+    tx.instant();
+}
+
+/// A row's Try again: the gate lets through the retry once, with the
+/// replacements allowed for the row's current stop.
+pub(super) fn retry(s: &mut App, row: &str, tx: &mut Tx) {
+    let which = tx.window_key();
+    let Some(opened) = opened(s, which) else {
+        return;
+    };
+    let Some(import) = opened.run.clone() else {
+        return;
+    };
+    if opened.retrying.contains(row) {
+        return;
+    }
+    let Some(line) = s
+        .data
+        .import049
+        .run(&import)
+        .and_then(|run| run.rows.iter().find(|one| one.row_id == row))
+    else {
+        return;
+    };
+    let name = opened.renames.get(row).map(|edit| edit.text.as_str());
+    let tag = opened.retags.get(row).map(|edit| edit.text.as_str());
+    let Some((operation, request)) = rows::retry(&import, line, name, tag) else {
+        return;
+    };
+    if !source::can_call(s) {
+        let opened = opened_mut(s, which).expect("the sheet that retried");
+        opened
+            .retry_failed
+            .insert(row.to_owned(), rules::NOT_CONNECTED.into());
+        tx.instant();
+        return;
+    }
+    if !s.allows(&row_button_key(row), &operation, tx) {
+        return;
+    }
+    let opened = opened_mut(s, which).expect("the sheet that retried");
+    opened.retrying.insert(row.to_owned());
+    opened.retry_failed.remove(row);
+    source::retry(s, request, row.to_owned());
+    tx.instant();
+}
+
+/// Open on a ready row: the Alfonso, in place of the sheet.
+pub(super) fn open_alfonso(s: &mut App, agent: &str, tx: &mut Tx) {
+    s.close_dialog(tx.window_key());
+    s.show_alfonso(agent, tx);
+}
+
+/// Open on a project that came without a chat: its memories, in place of the
+/// sheet.
+fn open_memories(s: &mut App, project: String, tx: &mut Tx) {
+    s.close_dialog(tx.window_key());
+    crate::magic_context::open_memories(s, project, tx);
+}
+
+/// The run as the sheet shows it: each project named as the press on Import
+/// sent it, each supervisor by agent id, from the fleet or by the last name
+/// this run saw for it. The fleet is only looked up, for the supervisors the
+/// rows name.
+pub(super) fn run_view(
+    s: &App,
+    projects: &BTreeMap<String, String>,
+    run: &alfonso_core::wire::import_run::Run,
+) -> rows::View {
+    static NONE: BTreeMap<String, String> = BTreeMap::new();
+    let fleet = &s.data.fleet.agents;
+    let now = |id: &str| fleet.get(id).map(|agent| agent.display_name.as_str());
+    let seen = s
+        .data
+        .import049
+        .supervisors
+        .get(&run.import_id)
+        .unwrap_or(&NONE);
+    let programs = &s.data.harness_programs.programs;
+    rows::view(
+        run,
+        projects,
+        rows::Supervisors {
+            now: &now,
+            seen,
+            installable: &|program| programs.installable(program),
+            counts: s.data.import049.memories_alone,
+        },
+    )
+}
+
+/// What a run row's button does, by the row's id.
+pub(super) fn press_row(s: &mut App, row: &str, tx: &mut Tx) {
+    if opened(s, tx.window_key()).is_some_and(|opened| opened.preparing.is_some()) {
+        programs::again(s, row, tx);
+        return;
+    }
+    let Some(import) = opened(s, tx.window_key()).and_then(|opened| opened.run.clone()) else {
+        return;
+    };
+    let projects = opened(s, tx.window_key())
+        .map(|one| one.projects.clone())
+        .unwrap_or_default();
+    let Some(run) = s.data.import049.run(&import) else {
+        return;
+    };
+    let view = run_view(s, &projects, run);
+    let button = view
+        .groups
+        .iter()
+        .flat_map(|group| &group.lines)
+        .find(|line| line.row == row)
+        .and_then(|line| line.button.clone());
+    match button {
+        Some(Button::Open(agent)) => open_alfonso(s, &agent, tx),
+        Some(Button::Memories(project)) => open_memories(s, project, tx),
+        Some(Button::TryAgain) => retry(s, row, tx),
+        None => {}
+    }
+}
+
+/// The rows the arrows move through on the run's page, in order.
+fn run_rows(s: &App, which: impl Which) -> Vec<String> {
+    let Some(opened) = opened(s, which) else {
+        return Vec::new();
+    };
+    let run = opened
+        .run
+        .as_deref()
+        .filter(|_| opened.preparing.is_none())
+        .and_then(|id| s.data.import049.run(id));
+    let rows = run.map(|run| run_view(s, &opened.projects, run).groups);
+    programs::steps(s, opened)
+        .into_iter()
+        .chain(rows.into_iter().flatten().flat_map(|group| group.lines))
+        .map(|line| line.row)
+        .collect()
+}
+
+/// The sheet's keys before what holds the keyboard inside it: on the
+/// chats' page the arrows move through the rows and Space picks; on the
+/// run's page the arrows move through the rows and Return does what the
+/// row's button does.
+pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(stage) = opened(s, tx.window_key()).map(|opened| opened.stage) else {
+        return false;
+    };
+    if avatar::key(s, ev, tx) {
+        return true;
+    }
+    if ev.mods != Mods::default() {
+        return false;
+    }
+    let focused = tx.focused().map(str::to_owned);
+    // How many rows a key moves; the ends of a list keep the row inside it.
+    let by = match &ev.key {
+        Key::Up => Some(-1),
+        Key::Down => Some(1),
+        Key::PageUp => Some(-PAGE),
+        Key::PageDown => Some(PAGE),
+        Key::Home => Some(isize::MIN),
+        Key::End => Some(isize::MAX),
+        _ => None,
+    }
+    // Only the arrows lead into a list from elsewhere on the page.
+    .filter(|by| {
+        by.abs_diff(0) == 1
+            || focused
+                .as_deref()
+                .is_some_and(|key| key.starts_with("import049-chat-") || key.starts_with(ROW))
+    });
+    match stage {
+        Stage::Chats => {
+            let Some(sheet) = opened(s, tx.window_key()) else {
+                return false;
+            };
+            let Some(scan) = programs::scan(s, sheet) else {
+                return false;
+            };
+            let known = known(s);
+            let order = chats::order(&groups(s, sheet, &scan, &known));
+            let at = focused
+                .as_deref()
+                .and_then(|key| key.strip_prefix("import049-chat-"))
+                .and_then(|at| at.parse::<usize>().ok());
+            match &ev.key {
+                _ if by.is_some() => {
+                    let by = by.unwrap_or_default();
+                    let next = chats::step(&order, at.and_then(|at| order.get(at)), by);
+                    if let Some(place) =
+                        next.and_then(|next| order.iter().position(|one| *one == next))
+                    {
+                        // A long list builds only the rows near sight, so a
+                        // row far off is scrolled to first.
+                        tx.scroll_into_view(chat_key(place));
+                        crate::ui::focus_when_shown(tx, chat_key(place));
+                        tx.instant();
+                    }
+                    true
+                }
+                Key::Text(text) if text == " " => {
+                    let Some(place) = at.and_then(|at| order.get(at)).cloned() else {
+                        return false;
+                    };
+                    // Taken here, before the row sees it, so one Space is
+                    // one pick whatever the row does with it.
+                    if !tx.key_repeat() {
+                        match place {
+                            Place::Chat(chat) => toggle(s, &chat, tx),
+                            Place::Memories(project) => toggle_memories(s, &project, tx),
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        Stage::Import => {
+            let rows = run_rows(s, tx.window_key());
+            let at = focused
+                .as_deref()
+                .and_then(|key| key.strip_prefix(ROW))
+                .and_then(|row| rows.iter().position(|one| one == row));
+            match &ev.key {
+                _ if by.is_some() && (at.is_some() || by.is_some_and(|by| by.abs_diff(0) == 1)) => {
+                    let by = by.unwrap_or_default();
+                    let last = rows.len().saturating_sub(1);
+                    let next = match at {
+                        Some(at) => at.saturating_add_signed(by).min(last),
+                        None if by < 0 => last,
+                        None => 0,
+                    };
+                    if let Some(row) = rows.get(next) {
+                        crate::ui::focus(tx, row_key(row));
+                        tx.instant();
+                    }
+                    true
+                }
+                Key::Enter => {
+                    let Some(row) = at.and_then(|at| rows.get(at)).cloned() else {
+                        return false;
+                    };
+                    if !tx.key_repeat() {
+                        press_row(s, &row, tx);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Takes the launch's and the retries' answers for the sheet in this
+/// window, open or closed.
+fn take_answers(s: &mut App, which: WindowId) -> bool {
+    if s.data.import049.answers.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let mut cannot_ask = false;
+    let answers = std::mem::take(&mut Shown::quiet(&mut s.data.import049).answers);
+    let mut later = Vec::new();
+    for answer in answers {
+        let window = s.windows.get_mut(which);
+        let sheet = match window.dialog.as_mut() {
+            Some(Dialog::Import049(opened)) => Some(&mut **opened),
+            _ => window.import049.as_deref_mut(),
+        };
+        let Some(sheet) = sheet else {
+            later.push(answer);
+            continue;
+        };
+        match answer {
+            Answer::Launched(launch, result)
+                if sheet
+                    .launching
+                    .as_ref()
+                    .is_some_and(|held| held.launch.key == launch.key) =>
+            {
+                match result {
+                    Ok(started) => {
+                        sheet.avatars = launch.avatars.clone();
+                        sheet.projects = launch.projects.clone();
+                        sheet.run = Some(started.import_id.clone());
+                        sheet.started = Some((started.import_id, *launch));
+                        sheet.launching = None;
+                    }
+                    Err(refusal) => {
+                        cannot_ask |= refusal.cannot_ask;
+                        sheet.launching = Some(Launching {
+                            launch: *launch,
+                            sending: false,
+                            failure: Some(refusal),
+                        });
+                        sheet.stage = Stage::Review;
+                        sheet.returns_to = Some(IMPORT.into());
+                    }
+                }
+                changed = true;
+            }
+            Answer::Retried(row, result) if sheet.retrying.contains(&row) => {
+                sheet.retrying.remove(&row);
+                if let Err(failure) = result {
+                    sheet
+                        .retry_failed
+                        .insert(row.clone(), rows::retry_words(&failure).into());
+                } else {
+                    sheet.renames.remove(&row);
+                    sheet.retags.remove(&row);
+                }
+                changed = true;
+            }
+            other => later.push(other),
+        }
+    }
+    if !later.is_empty() {
+        Shown::quiet(&mut s.data.import049).answers.extend(later);
+    }
+    if cannot_ask {
+        // The card gives the settings' advice for a computer that can't ask,
+        // which is read anew.
+        s.data.operator_prompt_after_refusal(true);
+        s.wake_for_poll();
+    }
+    changed
+}
+
+/// What every window wants read for the sheet.
+fn wanted(s: &App) -> source::Wanted {
+    use crate::views::Component;
+    let mut wanted = source::Wanted::default();
+    for window in s.windows.ids() {
+        wanted.offering |= s
+            .shown_panes(window)
+            .iter()
+            .any(|(_, component)| matches!(component, Component::Settings | Component::Projects));
+        let Some(opened) = opened(s, window) else {
+            continue;
+        };
+        wanted.sheet = true;
+        if opened.stage == Stage::Import {
+            wanted.follow = wanted.follow.take().or_else(|| opened.run.clone());
+        }
+        add_lists(&mut wanted.models, setup::models_needed(&opened.setup));
+        add_lists(&mut wanted.unmet, unmet(s, opened));
+    }
+    wanted
+}
+
+/// Adds `harnesses` to `lists`, each once, with the runner that routing lists
+/// its models for.
+fn add_lists(lists: &mut Vec<(&'static str, &'static str)>, harnesses: Vec<&'static str>) {
+    for harness in harnesses {
+        let runner = if harness == "broca" {
+            "broca"
+        } else {
+            "thalamus-harness"
+        };
+        if !lists.contains(&(runner, harness)) {
+            lists.push((runner, harness));
+        }
+    }
+}
+
+/// The harnesses whose list leaves the project's page that `opened` shows
+/// without a model.
+fn unmet(s: &App, opened: &Opened) -> Vec<&'static str> {
+    let Stage::Project(at) = opened.stage else {
+        return Vec::new();
+    };
+    opened
+        .setup
+        .projects
+        .get(at)
+        .map_or_else(Vec::new, |project| {
+            no_model_rules::unmet(project, &s.data.import049.models)
+        })
+}
+
+/// How long until a list that left a page without a model is read again.
+pub(crate) fn models_due(s: &App) -> Option<std::time::Duration> {
+    let mut lists = Vec::new();
+    for window in s.windows.ids() {
+        if let Some(opened) = opened(s, window) {
+            add_lists(&mut lists, unmet(s, opened));
+        }
+    }
+    source::unmet_due(s, &lists)
+}
+
+/// The project list may catch up after the registry writes succeeded but
+/// the import didn't start. Follow the new ids without losing the edits or
+/// invalidating the dialog on every poll.
+fn follow_registrations(s: &mut App, which: WindowId) -> bool {
+    let Some(sheet) = opened(s, which) else {
+        return false;
+    };
+    let Some(held) = sheet.launching.as_ref().filter(|attempt| !attempt.sending) else {
+        return false;
+    };
+    let Some(listing) = &s.data.projects.registry else {
+        return false;
+    };
+    let mut changes = Vec::new();
+    for (at, project) in sheet.setup.projects.iter().enumerate() {
+        let id = match &project.key {
+            GroupKey::Folder(path) => held.launch.registered_id(listing, path),
+            GroupKey::Project(_) => None,
+        };
+        let workspace = match &project.workspace {
+            Workspace::New(key) => held
+                .launch
+                .created_workspace_id(listing, sheet.setup.new_name(key)),
+            _ => None,
+        };
+        if id.is_some() || workspace.is_some() {
+            changes.push((at, id.map(str::to_owned), workspace.map(str::to_owned)));
+        }
+    }
+    if changes.is_empty() {
+        return false;
+    }
+    let sheet = opened_mut(s, which).expect("the sheet with a refused start");
+    for (at, id, workspace) in changes {
+        if let Some(id) = id {
+            let old = sheet.setup.projects[at].key.clone();
+            let new = GroupKey::Project(id);
+            sheet.setup.renamed(&old, &new);
+            sheet.picks.renamed(&old, &new);
+            if let Some(field) = sheet.workspaces.remove(&old) {
+                sheet.workspaces.insert(new, field);
+            }
+        }
+        if let Some(id) = workspace {
+            // Each project that picked it is among the changes.
+            sheet.setup.projects[at].workspace = Workspace::Existing(id);
+        }
+    }
+    true
+}
+
+/// Applies the import's answers, starts the reads the windows want, gives
+/// new chats their first picks and takes drawn avatars. True when the
+/// window draws something new.
+pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let which = s.windows.id_of(tx.window_key());
+    let wanted = wanted(s);
+    let place = numbered::focused_row(s, which, tx);
+    let mut changed = source::poll(s, wanted);
+    changed |= numbered::follow(s, which, place, tx);
+    changed |= take_answers(s, which);
+    changed |= programs::nothing_came(s, which, tx);
+    changed |= programs::settle(s, which);
+    changed |= programs::step(s, which);
+    changed |= take_resume(s, tx);
+    // The registry's list says which folders are projects already.
+    if opened(s, which).is_some() {
+        read_registry(s);
+        changed |= follow_registrations(s, which);
+    }
+    if let Some(Ok(scan)) = &s.data.import049.scan
+        && opened(s, which).is_some_and(|opened| opened.picks.unseen(scan))
+    {
+        let scan = scan.clone();
+        if let Some(opened) = opened_mut(s, which) {
+            opened.picks.seed(&scan);
+            changed = true;
+        }
+    }
+    if opened(s, which).is_some_and(|sheet| sheet.returns_to.is_some())
+        && let Some(key) = opened_mut(s, which).and_then(|sheet| sheet.returns_to.take())
+    {
+        crate::ui::focus_when_shown(tx, key);
+    }
+    folders::look(s, which);
+    changed |= keep_row(s, which, tx);
+    changed |= refresh_art(s, which);
+    changed |= avatar::refresh(s, which);
+    if changed {
+        tx.instant();
+    }
+    changed
+}
+
+/// Notes the row of a list that has the keyboard, so that Tab comes back to
+/// it. True when it is another one, which the list then draws as its stop.
+fn keep_row(s: &mut App, which: WindowId, tx: &Tx) -> bool {
+    let Some(sheet) = opened(s, which) else {
+        return false;
+    };
+    let Some(focused) = tx.focused() else {
+        return false;
+    };
+    match sheet.stage {
+        Stage::Chats => {
+            let at = focused
+                .strip_prefix("import049-chat-")
+                .and_then(|at| at.parse().ok());
+            let Some(at) = at.filter(|at| *at != sheet.chat_at) else {
+                return false;
+            };
+            if let Some(sheet) = opened_mut(s, which) {
+                sheet.chat_at = at;
+            }
+        }
+        Stage::Import => {
+            let Some(row) = focused
+                .strip_prefix(ROW)
+                .filter(|row| !row.starts_with("button-") && sheet.row_at.as_deref() != Some(*row))
+                .map(str::to_owned)
+            else {
+                return false;
+            };
+            if let Some(sheet) = opened_mut(s, which) {
+                sheet.row_at = Some(row);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Reads the registry's list of projects and workspaces once, as the
+/// Projects place does on its first visit, when no window has read it.
+fn read_registry(s: &mut App) {
+    use crate::source::projects::{self as projects, ListRead, Read};
+    let held = &s.data.projects;
+    if held.registry.is_some()
+        || held.list_pending.is_some()
+        || held.failed
+        || !projects::connected(s)
+    {
+        return;
+    }
+    Shown::quiet(&mut s.data.projects).list_pending = Some(ListRead::Initial);
+    projects::read(s, Read::List(ListRead::Initial));
+}
+
+/// The avatars the open page shows, at the sizes it shows them.
+fn wanted_art(opened: &Opened) -> Vec<(NewAvatar, crate::creatures::PickerSize)> {
+    use crate::creatures::PickerSize;
+    let size = match opened.stage {
+        Stage::Project(_) => PickerSize::Tile,
+        Stage::Review | Stage::Import => PickerSize::Earlier,
+        Stage::Found | Stage::Chats => return Vec::new(),
+    };
+    let mut wanted: Vec<_> = if opened.stage == Stage::Import {
+        opened.avatars.values().cloned().collect()
+    } else {
+        opened
+            .setup
+            .projects
+            .iter()
+            .flat_map(|project| &project.alfonsos)
+            .map(|one| one.avatar.clone())
+            .collect()
+    };
+    wanted.dedup();
+    wanted.into_iter().map(|one| (one, size)).collect()
+}
+
+/// Takes the avatars drawn since, and starts drawing those the page wants.
+fn refresh_art(s: &mut App, which: WindowId) -> bool {
+    let Some(opened) = opened(s, which) else {
+        return false;
+    };
+    let arrived = opened.art.arrivals();
+    let wanted = wanted_art(opened);
+    let scale = s.creatures.drawn_scale();
+    if arrived.is_empty() && opened.art.matches(&wanted, scale) {
+        return false;
+    }
+    let wake = s.poll_waker();
+    let Some(opened) = opened_mut(s, which) else {
+        return false;
+    };
+    let changed = !arrived.is_empty();
+    opened.art.take(arrived);
+    opened.art.start(wanted, scale, wake);
+    changed
+}
+
+/// The name typed into an Alfonso's field, copied into its choices.
+pub(super) fn named(s: &mut App, which: WindowId, chat: &ChatRef) {
+    let Some(text) = opened(s, which)
+        .and_then(|opened| opened.names.get(chat))
+        .map(|edit| edit.text.clone())
+    else {
+        return;
+    };
+    change_alfonso(s, which, chat, |alfonso, _| {
+        if alfonso.name == text {
+            return false;
+        }
+        alfonso.name = text;
+        true
+    });
+}
+
+/// The name typed for a new workspace, copied into the page's choices.
+pub(super) fn workspace_named(s: &mut App, which: WindowId, at: usize) {
+    let Some(opened) = opened(s, which) else {
+        return;
+    };
+    let Some(key) = opened.setup.named_here(at).cloned() else {
+        return;
+    };
+    let Some(text) = opened.workspaces.get(&key).map(|edit| edit.text.clone()) else {
+        return;
+    };
+    if let Some(opened) = opened_mut(s, which) {
+        opened.setup.name_workspace(&key, text);
+    }
+}

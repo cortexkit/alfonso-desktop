@@ -1,0 +1,11 @@
+[package]
+name = "alfonso-pdf-wire"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[features]
+# PDF documents generated in code for other crates' tests, so no PDF file is
+# kept in the repository. Enable it only from [dev-dependencies].
+test-support = []

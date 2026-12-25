@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "room_create_pending",
+    "message": "Room <empty-room-id> is still being created; retry this in a moment, once it exists. (retry_after_ms=250)"
+  },
+  "request": {
+    "method": "rooms.mark_read",
+    "params": {
+      "roomId": "<empty-room-id>",
+      "throughSeq": 1
+    }
+  }
+}

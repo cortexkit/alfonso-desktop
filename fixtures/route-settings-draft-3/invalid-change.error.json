@@ -1,0 +1,7 @@
+{
+ "code": "invalid_change",
+ "message": "This change can't be made here.",
+ "detail": {
+  "reason": "model_not_available_for_task"
+ }
+}

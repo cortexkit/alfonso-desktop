@@ -1,0 +1,43 @@
+{
+  "result": {
+    "harnesses": [
+      {
+        "can_install": true,
+        "download_bytes": 231000000,
+        "harness": "claude-code",
+        "sign_ins": [
+          "oauth:anthropic"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "can_install": true,
+        "download_bytes": 148000000,
+        "harness": "antigravity",
+        "sign_ins": [
+          "antigravity:google"
+        ],
+        "state": "not_installed"
+      },
+      {
+        "can_install": true,
+        "download_bytes": 231000000,
+        "harness": "opencode",
+        "reason": "the connection was closed before the download finished",
+        "reason_code": "download_failed",
+        "received_bytes": 84000000,
+        "sign_ins": [
+          "apikey:opencode-zen"
+        ],
+        "state": "failed",
+        "total_bytes": 231000000
+      },
+      {
+        "can_install": false,
+        "harness": "pi",
+        "sign_ins": [],
+        "state": "not_installed"
+      }
+    ]
+  }
+}

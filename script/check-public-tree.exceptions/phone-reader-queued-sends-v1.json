@@ -1,0 +1,20 @@
+[
+  {
+    "path": "fixtures/phone-reader-queued-sends-v1/01-newest-page.json",
+    "category": "execution-id",
+    "sha256": "13fb3d8f3ac1fcf704b2eb7a7fa6f593af13475716097685c50cf5d3aa38eebd",
+    "reason": "Tool-call ids linking calls to results in the sample; they name no person or machine"
+  },
+  {
+    "path": "fixtures/phone-reader-queued-sends-v1/06-newest-page-while-queued.json",
+    "category": "execution-id",
+    "sha256": "8ade91b91ffb12206d16748e29bf3c217511edb87889a12ad2c80a262d349a8e",
+    "reason": "Tool-call ids linking calls to results in the sample; they name no person or machine"
+  },
+  {
+    "path": "fixtures/phone-reader-queued-sends-v1/08-newest-page-after-delivery.json",
+    "category": "execution-id",
+    "sha256": "8a63cbce287eabd4c98423f062b81fdf61b9472da6fa14baab42de7bdb9b01cd",
+    "reason": "Tool-call ids linking calls to results in the sample; they name no person or machine"
+  }
+]

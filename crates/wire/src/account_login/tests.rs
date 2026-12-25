@@ -1,0 +1,239 @@
+use super::*;
+
+const ACCOUNT: &str = "acct-example-0001";
+
+fn events(recording: &str) -> Vec<Line> {
+    recording
+        .lines()
+        .map(|text| line(text.as_bytes()))
+        .collect()
+}
+
+fn link() -> Line {
+    Line::Event(Event::Link {
+        url: Secret::new(
+            "https://account.cortexkit.io/v1/machine/enroll?flow_id=example-flow&open_token=example-token",
+        ),
+        phrase: Secret::new("copper lantern seven"),
+    })
+}
+
+fn waits(wait: Wait) -> Line {
+    Line::Event(Event::Waiting(wait))
+}
+
+fn done() -> Line {
+    Line::Event(Event::Done {
+        account: ACCOUNT.into(),
+    })
+}
+
+#[test]
+fn every_way_a_login_ends_is_read_line_by_line() {
+    assert_eq!(
+        events(fixture!("ck-account-login-made-up/done.jsonl")),
+        [link(), waits(Wait::SignIn), done()]
+    );
+    assert_eq!(
+        events(fixture!("ck-account-login-made-up/done-resumed.jsonl")),
+        [
+            Line::Event(Event::Resumed),
+            link(),
+            waits(Wait::SignIn),
+            done()
+        ]
+    );
+    assert_eq!(
+        events(fixture!(
+            "ck-account-login-made-up/done-after-approval.jsonl"
+        )),
+        [
+            link(),
+            waits(Wait::SignIn),
+            Line::Event(Event::Code(Secret::new("418207963551"))),
+            waits(Wait::Approval),
+            done()
+        ]
+    );
+    assert_eq!(
+        events(fixture!("ck-account-login-made-up/stopped.jsonl")),
+        [link(), waits(Wait::SignIn)]
+    );
+    for (recording, code, message) in [
+        (
+            fixture!("ck-account-login-made-up/refused-account_mismatch.jsonl"),
+            "account_mismatch",
+            "That sign-in was for another account.",
+        ),
+        (
+            fixture!("ck-account-login-made-up/refused-sign_in_timeout.jsonl"),
+            "sign_in_timeout",
+            "The sign-in was not finished in time.",
+        ),
+        (
+            fixture!("ck-account-login-made-up/refused-join_declined.jsonl"),
+            "join_declined",
+            "The request to join was declined.",
+        ),
+        (
+            fixture!("ck-account-login-made-up/refused-enrollment_busy.jsonl"),
+            "enrollment_busy",
+            "This computer is already being added.",
+        ),
+        (
+            fixture!("ck-account-login-made-up/refused-unsupported_method.jsonl"),
+            "unsupported_method",
+            "This way of signing in can't be used here.",
+        ),
+        (
+            fixture!("ck-account-login-made-up/refused-vault_error.jsonl"),
+            "vault_error",
+            "The vault could not save this computer's key.",
+        ),
+        (
+            fixture!("ck-account-login-made-up/refused-unknown-code.jsonl"),
+            "something_new",
+            "This computer couldn't be added.",
+        ),
+    ] {
+        assert_eq!(
+            events(recording).last(),
+            Some(&Line::Event(Event::Refused(Refusal {
+                code: code.into(),
+                message: message.into(),
+            })))
+        );
+    }
+}
+
+#[test]
+fn an_unknown_event_is_passed_over_and_a_broken_one_keeps_nothing() {
+    assert_eq!(
+        events(fixture!("ck-account-login-made-up/unknown-event.jsonl")),
+        [
+            Line::Unknown("progress".into()),
+            link(),
+            waits(Wait::SignIn),
+            done()
+        ]
+    );
+    for broken in [
+        "",
+        "running 1 test",
+        r#"{"url":"https://account.cortexkit.io/secret"}"#,
+        r#"{"event":"link","url":"https://account.cortexkit.io/secret"}"#,
+        r#"{"event":"waiting","for":"rain"}"#,
+        r#"{"event":"done"}"#,
+        r#"{"event":"refused","code":"vault_error"}"#,
+    ] {
+        assert_eq!(line(broken.as_bytes()), Line::Unreadable, "{broken}");
+    }
+    assert_eq!(
+        line(b"{\"event\":\"new\\nline #1 of 2\"}"),
+        Line::Unknown("newline1of2".into()),
+        "a name can't break a log line"
+    );
+}
+
+#[test]
+fn a_debug_print_never_shows_the_link_the_phrase_or_the_code() {
+    let printed = format!(
+        "{:?}",
+        events(fixture!(
+            "ck-account-login-made-up/done-after-approval.jsonl"
+        ))
+    );
+    for hidden in ["example-token", "copper", "418207963551"] {
+        assert!(!printed.contains(hidden), "{hidden} was printed: {printed}");
+    }
+}
+
+#[test]
+fn only_an_https_page_of_the_account_service_opens() {
+    let opens = |url: &str| account_page(&Secret::new(url)).is_some();
+    assert!(opens("https://account.cortexkit.io/v1/machine/enroll?a=b"));
+    for other in [
+        "http://account.cortexkit.io/v1/machine/enroll",
+        "https://account.cortexkit.io.example.com/",
+        "https://example.com/account.cortexkit.io",
+        "https://account.cortexkit.io:8443/",
+        "https://person@account.cortexkit.io/",
+        "https://account.cortexkit.io@example.com/",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "not an address",
+        "",
+    ] {
+        assert!(!opens(other), "{other}");
+    }
+}
+
+#[test]
+fn the_status_and_its_exit_code_say_which_account_this_computer_is_in() {
+    let not_in = fixture!("ck-account-login-made-up/status-not-in-an-account.json").as_bytes();
+    let inside = fixture!("ck-account-login-made-up/status-in-an-account.json").as_bytes();
+    let deleted = fixture!("ck-account-login-made-up/status-account-deleted.json").as_bytes();
+    assert_eq!(status(Some(0), not_in), Some(Standing::NotIn));
+    assert_eq!(status(Some(0), inside), Some(Standing::In(ACCOUNT.into())));
+    assert_eq!(status(Some(5), deleted), Some(Standing::AccountDeleted));
+}
+
+/// "Unknown" must never turn into "in no account": the page would then
+/// offer to add a computer that is in one.
+#[test]
+fn a_status_that_failed_or_cannot_be_read_is_unknown() {
+    let not_in = fixture!("ck-account-login-made-up/status-not-in-an-account.json");
+    let inside = fixture!("ck-account-login-made-up/status-in-an-account.json");
+    let removed = fixture!("ck-account-login-made-up/status-removed.json");
+    for (exit, stdout) in [
+        (Some(1), removed),
+        (Some(0), removed),
+        (
+            Some(1),
+            fixture!("ck-account-login-made-up/status-unreachable.json"),
+        ),
+        (Some(1), not_in),
+        (None, not_in),
+        (Some(2), ""),
+        (Some(0), ""),
+        (Some(0), "{}"),
+        (Some(5), ""),
+        (Some(5), inside),
+        (Some(0), r#"{"signed_in":true,"account_id":null}"#),
+        (Some(0), r#"{"signed_in":true,"account_id":""}"#),
+        (Some(0), r#"{"signed_in":"no"}"#),
+    ] {
+        assert_eq!(status(exit, stdout.as_bytes()), None, "{exit:?} {stdout}");
+    }
+}
+
+#[test]
+fn the_arguments_are_the_ones_the_help_names() {
+    assert_eq!(
+        login_args(Method::Passkey, ACCOUNT).join(" "),
+        "account login --pair --json --method passkey --account acct-example-0001"
+    );
+    assert_eq!(status_args().join(" "), "account status --json");
+    assert_eq!(
+        signed_in_args(Some(Method::Apple)).join(" "),
+        "account login --pair --json --signed-in --method apple"
+    );
+    assert_eq!(
+        signed_in_args(None).join(" "),
+        "account login --pair --json --signed-in"
+    );
+}
+
+#[test]
+fn the_apps_own_sign_in_is_one_line_that_no_debug_print_shows() {
+    let line = signed_in_line(ACCOUNT, "example-jwt", "example \"context\"\n").unwrap();
+    assert_eq!(
+        std::str::from_utf8(line.as_bytes()).unwrap(),
+        concat!(
+            r#"{"account":"acct-example-0001","account_jwt":"example-jwt","#,
+            r#""signin_context":"example \"context\"\n"}"#,
+            "\n"
+        )
+    );
+    assert_eq!(format!("{line:?}"), "StdinLine(<redacted>)");
+}

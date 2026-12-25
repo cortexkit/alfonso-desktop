@@ -1,0 +1,48 @@
+[package]
+name = "alfonso-catalog"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+alfonso-analytics = { path = "../analytics" }
+alfonso-settings = { path = "../settings" }
+alfonso-wire = { path = "../wire" }
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+# Only X25519 key encapsulation and allocating single-shot sealing; no P-256/P-384.
+hpke = { version = "0.11", default-features = false, features = ["alloc", "x25519"] }
+zeroize = "1"
+serde.workspace = true
+regex.workspace = true
+url.workspace = true
+# preserve_order: a tool's parameters show in the order its schema lists
+# them, as the model reads them. Naming it here keeps that order when this
+# crate builds alone.
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+serde_jcs.workspace = true
+sha2.workspace = true
+# Reads the servers of a Codex configuration, which is TOML. Already in the
+# build; only its reader is needed.
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+subc-client-rs.workspace = true
+subc-protocol.workspace = true
+subc-control.workspace = true
+unicode-normalization.workspace = true
+# Mozilla's Public Suffix List, compiled in: the registrable domain of a
+# website whose icon the Secrets page shows (`api.example.com` belongs to
+# `example.com`), so its icon is looked for no higher than that, and a
+# redirect may not leave it.
+psl = "2.1"
+cortexkit-occipital-registry = "=0.1.11"
+
+[features]
+# Sample data built from the test vectors, for the tests of the crates above.
+test-support = ["alfonso-analytics/test-support", "alfonso-settings/test-support", "alfonso-wire/test-support"]
+
+[dev-dependencies]
+alfonso-wire = { path = "../wire", features = ["test-support"] }
+alfonso-analytics = { path = "../analytics", features = ["test-support"] }
+alfonso-settings = { path = "../settings", features = ["test-support"] }

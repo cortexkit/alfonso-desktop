@@ -1,0 +1,939 @@
+//! The setup sheet: what its right side shows for where setup is, its
+//! buttons and keys, the checklist of parts, and the operations its presses
+//! name to the input gate. Setup's own words come from its stream; the
+//! constants here are the sheet's frame words around them.
+
+use crate::doctor::{Completion, ErrorEvent};
+use crate::gate::Operation;
+use crate::setup::inputs::Entry;
+use crate::setup::state::{Open, Outcome, Part, SetupState};
+use crate::setup::{
+    Action, Choice, NoteKind, PartState, Plan, Question, QuestionKind, SecretRequest, Select,
+    SummaryNote,
+};
+
+use super::doctor::StartFailure;
+
+pub mod open_app;
+pub mod program;
+pub mod safety;
+#[cfg(test)]
+mod tests;
+
+pub const TITLE: &str = "Set up CortexKit";
+pub const WORKING: &str = "Setting up CortexKit";
+pub const ON_THIS_COMPUTER: &str = "on this computer";
+pub const KEEP_USING: &str = "You can keep using this computer. Setup asks when it needs you.";
+pub const PROMPT_TITLE: &str = "Confirm on this computer";
+pub const PROMPT_NOTE: &str =
+    "The prompt comes from the computer, not from Alfonso. Setup waits until you answer it.";
+pub use crate::setup::program::ALREADY as DONE;
+pub const NEXT: &str = "NEXT";
+/// Over the parts that are installed but can't do all of their work yet.
+pub const NOT_READY: &str = "NOT READY YET";
+pub const RECOVERY_KEY: &str = "Recovery key";
+pub const RECOVERY_KEY_LATER: &str = "Not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.";
+pub const STOPPING: &str = "Stopping setup";
+pub const STOPPED: &str = "Setup stopped";
+pub const NOTHING_CHANGED: &str = "Nothing changed";
+pub const DIDNT_RUN: &str = "Setup didn't run";
+pub const DIDNT_FINISH: &str = "Setup didn't finish";
+pub const NO_RESULT: &str = "Setup ended without a result";
+pub const NO_RESULT_NOTE: &str = "Open the setup log to see how far it got.";
+pub const TOO_OLD: &str = "This computer's CortexKit is too old to set up from Alfonso";
+pub const TOO_OLD_NOTE: &str = "Run ck setup in a terminal.";
+pub const CONTINUE: &str = "Continue";
+pub const SKIP_WORDS: &str = "Skip for now";
+pub const STOP: &str = "Hold to stop setup";
+/// The button of a setup the person stopped: the next run goes on where it
+/// stopped.
+pub const GO_ON: &str = "Continue setup";
+pub const TRY_AGAIN: &str = "Try again";
+pub const WAITING_FOR_RESTART: &str = "Still stopping the last setup run…";
+pub const OPEN_LOG: &str = "Open the setup log";
+pub const CLOSE: &str = "Close";
+pub const CHOOSE: &str = "Choose";
+pub const NEXT_WORD: &str = "Next word";
+pub const WAITING_TO_INSTALL: &str = "Waiting to install";
+pub const WAITING_TO_UPDATE: &str = "Waiting to update";
+pub const WAITING_TO_SET_UP: &str = "Waiting to set up";
+pub const WAITING_TO_REMOVE: &str = "Waiting to remove";
+/// Stop setup takes the same hold as Stop on a reply: it interrupts work
+/// under way.
+pub const STOP_HOLD: std::time::Duration = crate::wire::stop::STOP_HOLD;
+
+/// A start the person pressed after the preceding run reported its result,
+/// but before its child exited. The deadline uses the window's frame clock.
+#[derive(Clone, Copy, Debug)]
+pub struct RestartWait {
+    deadline: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RestartAction {
+    WaitUntil(f64),
+    EndPrevious,
+    WaitForExit,
+    Start,
+}
+
+impl RestartWait {
+    pub fn can_wait(state: &SetupState) -> bool {
+        matches!(state.run.completion, Completion::Ended { .. })
+    }
+
+    pub fn new(now: f64) -> Self {
+        Self {
+            deadline: Some(now + 10.),
+        }
+    }
+
+    /// Ask to end the previous child only once, and still wait for its exit
+    /// before starting another run.
+    pub fn poll(&mut self, now: f64, child_running: bool) -> RestartAction {
+        if !child_running {
+            return RestartAction::Start;
+        }
+        match self.deadline {
+            Some(deadline) if now < deadline => RestartAction::WaitUntil(deadline),
+            Some(_) => {
+                self.deadline = None;
+                RestartAction::EndPrevious
+            }
+            None => RestartAction::WaitForExit,
+        }
+    }
+}
+
+/// The left column's heading: "21 PARTS".
+pub fn parts_heading(count: usize) -> String {
+    if count == 1 {
+        "1 PART".into()
+    } else {
+        format!("{count} PARTS")
+    }
+}
+
+/// A download size in the sheet's words: "252 B", "38 MB", "1.4 GB".
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{} KB", bytes.div_ceil(1_000)),
+        1_000_000..1_000_000_000 => format!("{} MB", (bytes as f64 / 1e6).round()),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
+}
+
+/// The head's second line: "CortexKit 0.17.10 · on this computer", once
+/// setup has said which release it sets up.
+pub fn subtitle(state: &SetupState) -> Option<String> {
+    let version = state.start.as_ref()?.version.as_deref()?;
+    Some(format!("CortexKit {version} · {ON_THIS_COMPUTER}"))
+}
+
+/// A stream phrase as the start of a line: "downloading" reads
+/// "Downloading". Only the first letter changes.
+pub fn sentence_case(phrase: &str) -> String {
+    let mut letters = phrase.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// What a part's row says under its name: the plan's phrase until setup
+/// reports on it, then setup's own words, with the bytes moved so far.
+/// While setup is carrying the plan out ([`under_way`]), a part it hasn't
+/// reached yet says it waits its turn instead of what the plan would do.
+pub fn part_line(part: &Part, under_way: bool) -> String {
+    let Some(text) = &part.text else {
+        return under_way
+            .then(|| waiting(&part.plan.action))
+            .flatten()
+            .map_or_else(|| sentence_case(&part.plan.planned), str::to_owned);
+    };
+    let text = sentence_case(text);
+    match (&part.state, part.done_bytes, part.total_bytes) {
+        (Some(PartState::Working), Some(done), Some(total)) => {
+            format!("{text}, {} of {}", size(done), size(total))
+        }
+        (Some(PartState::Working), Some(done), None) => format!("{text}, {}", size(done)),
+        _ => text,
+    }
+}
+
+/// How far a part's bytes have come, from 0 to 1, while they move and both
+/// counts are known.
+pub fn part_progress(part: &Part) -> Option<f32> {
+    match (&part.state, part.done_bytes, part.total_bytes) {
+        (Some(PartState::Working | PartState::ModelDownload), Some(done), Some(total))
+            if total > 0 =>
+        {
+            Some((done as f32 / total as f32).clamp(0., 1.))
+        }
+        _ => None,
+    }
+}
+
+/// Whether setup is carrying out the plan the person agreed to and hasn't
+/// ended. Before that the parts list is the plan, and says what setup would
+/// do; after it, what setup did.
+pub fn under_way(state: &SetupState) -> bool {
+    state.running() && state.confirmed()
+}
+
+/// What a part setup hasn't reached yet says while setup is under way. A
+/// part setup keeps as it is, or one whose action the app doesn't know,
+/// keeps the plan's own phrase.
+fn waiting(action: &Action) -> Option<&'static str> {
+    match action {
+        Action::Install => Some(WAITING_TO_INSTALL),
+        Action::Update => Some(WAITING_TO_UPDATE),
+        Action::Configure => Some(WAITING_TO_SET_UP),
+        Action::Remove => Some(WAITING_TO_REMOVE),
+        Action::Keep | Action::Other(_) => None,
+    }
+}
+
+/// The row of the part setup is on now, which the parts list keeps in
+/// sight while setup is under way: the part setup reported on last, until
+/// it is through; else a part at work; else the next part setup hasn't
+/// finished, in the plan's order from the last one it reported on. Setup
+/// doesn't always go down the plan in order (it can come back to a part
+/// already through), so the next part counts from where it is. A part
+/// setup keeps as it is needs no work, and never holds the list until
+/// setup reports on it. None before the person agrees to the plan, once
+/// setup ends, and once every part is through.
+pub fn part_in_progress(state: &SetupState) -> Option<usize> {
+    if !under_way(state) {
+        return None;
+    }
+    let parts = &state.parts;
+    let through = |at: usize| match &parts[at].state {
+        Some(PartState::Done | PartState::Limited | PartState::Skipped | PartState::NotNow) => true,
+        None => parts[at].plan.action == Action::Keep,
+        _ => false,
+    };
+    let latest = state.latest_part().filter(|&at| at < parts.len());
+    if let Some(at) = latest.filter(|&at| !through(at)) {
+        return Some(at);
+    }
+    let working = parts.iter().position(|part| {
+        matches!(
+            part.state,
+            Some(PartState::Working | PartState::ModelDownload)
+        )
+    });
+    if working.is_some() {
+        return working;
+    }
+    let after = latest.map_or(0, |at| at + 1);
+    (after..parts.len())
+        .chain(0..after)
+        .find(|&at| !through(at))
+}
+
+/// How long after the person scrolls the parts list themselves it stays
+/// where they left it, in seconds: long enough to read a row they scrolled
+/// to, short enough that a part starting soon after is still followed.
+pub const HAND_PAUSE: f64 = 5.;
+
+/// Following the part in progress down the parts list. Each time setup
+/// says something new, the row of the part in progress is kept in sight:
+/// brought into sight when setup moves on to another part, and kept there
+/// as the row grows with its progress. A scroll by the person stops that
+/// until setup moves on to another part at least [`HAND_PAUSE`] after it;
+/// a part that starts sooner leaves the list where the person put it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Follow {
+    /// The part in progress the last time setup said something.
+    followed: Option<usize>,
+    /// When the person last scrolled the list, by the window's clock.
+    by_hand: Option<f64>,
+    /// The person scrolled the list, and setup hasn't moved on to another
+    /// part since, late enough to follow it again.
+    held: bool,
+}
+
+impl Follow {
+    /// The person scrolled the list at `now`.
+    pub fn scrolled_by_hand(&mut self, now: f64) {
+        self.by_hand = Some(now);
+        self.held = true;
+    }
+
+    /// The row to keep in sight now that setup has said something new, at
+    /// `now`, given the part in progress ([`part_in_progress`]). None while
+    /// the person's scroll holds the list.
+    pub fn next(&mut self, in_progress: Option<usize>, now: f64) -> Option<usize> {
+        if std::mem::replace(&mut self.followed, in_progress) != in_progress {
+            self.held = self.by_hand.is_some_and(|at| now - at < HAND_PAUSE);
+        }
+        in_progress.filter(|_| !self.held)
+    }
+}
+
+/// The plan's sentence: "CortexKit 0.17.10, 3 parts. About 36 MB to
+/// download."
+pub fn plan_line(plan: &Plan, version: Option<&str>) -> String {
+    let count = plan.parts.len();
+    let parts = if count == 1 {
+        "1 part".to_owned()
+    } else {
+        format!("{count} parts")
+    };
+    let mut line = match version {
+        Some(version) => format!("CortexKit {version}, {parts}."),
+        None => format!("{}.", sentence_case(&parts)),
+    };
+    if plan.total_download_bytes > 0 {
+        line.push_str(&format!(
+            " About {} to download.",
+            size(plan.total_download_bytes)
+        ));
+    }
+    line
+}
+
+/// The plan's promise, naming the choice that goes ahead.
+pub fn plan_note(go: &str) -> String {
+    format!(
+        "Nothing changes on this computer until you choose {go}. You can stop setup at any point."
+    )
+}
+
+/// How many parts are through, out of all the plan lists: a part setup
+/// keeps as it is counts once setup has finished it or never reports on it.
+pub fn done_line(state: &SetupState) -> String {
+    let done = state
+        .parts
+        .iter()
+        .filter(|part| match &part.state {
+            Some(PartState::Done | PartState::Limited | PartState::Skipped | PartState::NotNow) => {
+                true
+            }
+            None => part.plan.action == Action::Keep,
+            _ => false,
+        })
+        .count();
+    format!("{done} of {} parts done.", state.parts.len())
+}
+
+/// How far a setup came that stopped part-way, and that nothing of it is lost.
+/// None when it stopped before it had a plan.
+pub fn stopped_line(state: &SetupState) -> Option<String> {
+    (!state.parts.is_empty()).then(|| {
+        format!(
+            "{} Setup can go on from here at any time.",
+            done_line(state)
+        )
+    })
+}
+
+/// The follow-ups for the page of `step`. The recovery key is made in
+/// Alfonso, which isn't there yet when setup stopped part-way.
+pub fn follow_ups<'a>(
+    step: &Step<'_>,
+    state: &'a SetupState,
+) -> impl Iterator<Item = &'a SummaryNote> {
+    let stopped = matches!(step, Step::Stopped | Step::Unfinished);
+    let notes = state.notes.iter();
+    notes.filter(move |note| !stopped || note.kind != NoteKind::RecoveryKey)
+}
+
+/// The recovery words' note, for `count` words.
+pub fn words_note(count: usize) -> String {
+    format!(
+        "You can paste all {count} at once. Setup hands them to the vault. Neither keeps a copy: they are never saved, logged or shown. Skip for now, and setup tells you how to add them later."
+    )
+}
+
+/// A follow-up on the last page: its name, when it is one the page words
+/// itself, what it says, and the quieter lines under it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NoteWords<'a> {
+    pub name: Option<&'static str>,
+    pub text: &'a str,
+    pub lines: &'a [String],
+}
+
+/// Setup's note about the recovery key comes whenever there is none yet, and
+/// its text is worded for a terminal, so the page says what to do in Alfonso
+/// instead. Every other note keeps its text, also one of a kind the app
+/// doesn't know.
+pub fn note_words(note: &SummaryNote) -> NoteWords<'_> {
+    if note.kind == NoteKind::RecoveryKey {
+        return NoteWords {
+            name: Some(RECOVERY_KEY),
+            text: RECOVERY_KEY_LATER,
+            lines: &[],
+        };
+    }
+    NoteWords {
+        name: None,
+        text: &note.text,
+        lines: &note.lines,
+    }
+}
+
+/// The parts that can't do all of their work yet, each with what setup says
+/// is missing. The parts list says the same, but its end is out of sight when
+/// setup finishes, and a narrow window leaves the list out.
+pub fn not_ready(state: &SetupState) -> Vec<(&str, String)> {
+    state
+        .parts
+        .iter()
+        .filter(|part| part.state == Some(PartState::Limited))
+        .filter_map(|part| {
+            let text = part
+                .text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())?;
+            Some((part.plan.name.as_str(), sentence_case(text)))
+        })
+        .collect()
+}
+
+/// What the right side shows now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step<'a> {
+    /// Setup has said nothing yet.
+    Starting,
+    /// The plan, with setup's question about it as the buttons.
+    Plan {
+        plan: &'a Plan,
+        question: &'a Question,
+    },
+    /// Any other question that takes one answer.
+    Question(&'a Question),
+    /// A question that takes several: the parts to have on this computer.
+    Checklist(&'a Question),
+    /// A question whose kind of selection the app doesn't know. It can only
+    /// be left, never answered with a choice.
+    Unanswerable(&'a Question),
+    /// The recovery words.
+    Words(&'a SecretRequest),
+    /// A system prompt `ck` raised waits on the person.
+    Prompt(&'a str),
+    /// Parts at work.
+    Working,
+    Stopping,
+    Done,
+    PartFailed(&'a Part),
+    Stopped,
+    NothingChanged,
+    /// An error ended setup before or while it worked.
+    Refused(&'a ErrorEvent),
+    /// Exit 1 with no failed part: setup stopped part-way.
+    Unfinished,
+    /// The process ended without `end`.
+    NoResult,
+    /// An older `ck` without the stream.
+    TooOld,
+    /// The installed `ck` could not be found or started.
+    CantRun(StartFailure<'a>),
+}
+
+pub fn step<'a>(state: &'a SetupState, failure: Option<StartFailure<'a>>) -> Step<'a> {
+    if let Some(failure) = failure {
+        return Step::CantRun(failure);
+    }
+    match &state.run.completion {
+        Completion::Running => {}
+        Completion::TooOld => return Step::TooOld,
+        Completion::Unknown { .. } => return Step::NoResult,
+        Completion::Ended { outcome, .. } => {
+            return match outcome {
+                Outcome::Finished => Step::Done,
+                Outcome::NothingChanged => Step::NothingChanged,
+                Outcome::Stopped => Step::Stopped,
+                _ => {
+                    if let Some(part) = state.failed_part() {
+                        Step::PartFailed(part)
+                    } else if let Some(error) = &state.error {
+                        Step::Refused(error)
+                    } else {
+                        Step::Unfinished
+                    }
+                }
+            };
+        }
+    }
+    if state.stopping {
+        return Step::Stopping;
+    }
+    match state.open() {
+        Some(Open::Secret(request)) => return Step::Words(request),
+        Some(Open::Question(question)) => {
+            return match (&question.select, &question.kind, &state.plan) {
+                (Some(Select::Many), _, _) => Step::Checklist(question),
+                (Some(Select::Other(_)), _, _) => Step::Unanswerable(question),
+                (None, QuestionKind::ConfirmPlan, Some(plan)) => Step::Plan { plan, question },
+                (None, _, _) => Step::Question(question),
+            };
+        }
+        None => {}
+    }
+    if let Some(prompt) = &state.prompt {
+        return Step::Prompt(prompt);
+    }
+    if state.plan.is_none() {
+        Step::Starting
+    } else {
+        Step::Working
+    }
+}
+
+/// The title the right side carries for a step that has one of the sheet's
+/// own. Questions and the recovery words carry setup's titles instead.
+pub fn title(step: &Step<'_>) -> Option<String> {
+    Some(match step {
+        Step::Starting | Step::Working | Step::Prompt(_) => WORKING.into(),
+        Step::Stopping => STOPPING.into(),
+        Step::Done => DONE.into(),
+        Step::PartFailed(part) => format!("{} wasn't set up", part.plan.name),
+        Step::Stopped => STOPPED.into(),
+        Step::NothingChanged => NOTHING_CHANGED.into(),
+        Step::Refused(_) | Step::CantRun(_) => DIDNT_RUN.into(),
+        Step::Unfinished => DIDNT_FINISH.into(),
+        Step::NoResult => NO_RESULT.into(),
+        Step::TooOld => TOO_OLD.into(),
+        Step::Plan { question, .. }
+        | Step::Question(question)
+        | Step::Checklist(question)
+        | Step::Unanswerable(question) => question.title.clone(),
+        Step::Words(request) => request.title.clone(),
+    })
+}
+
+/// What a press on one of the sheet's buttons, or its key, does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Answers the open question with this choice; none leaves it.
+    Answer(Option<usize>),
+    /// Answers the question with the choice the keyboard is on.
+    AnswerPicked,
+    /// Sends the checklist's ticked parts.
+    SendTicked,
+    /// Leaves the checklist, as Escape does in a terminal.
+    LeaveChecklist,
+    /// Sends the typed recovery words.
+    SendWords,
+    /// Skips the recovery words.
+    SkipWords,
+    /// Stops setup, after a hold.
+    Stop,
+    /// Starts the same setup again.
+    TryAgain,
+    /// Opens the Alfonso this setup run installed.
+    OpenApp,
+    /// Starts another setup than the one shown.
+    Start(Entry),
+    OpenLog,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    Plain,
+    PlainDanger,
+    Primary,
+    Danger,
+    /// The primary button while what it sends is not complete yet.
+    Waiting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Button {
+    pub label: String,
+    pub act: Act,
+    pub weight: Weight,
+}
+
+fn button(label: impl Into<String>, act: Act, weight: Weight) -> Button {
+    Button {
+        label: label.into(),
+        act,
+        weight,
+    }
+}
+
+/// The foot: its buttons in drawing order, what Return and Escape do, and
+/// the key hints beside them.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Foot {
+    pub buttons: Vec<Button>,
+    pub hints: Vec<(&'static [&'static str], String)>,
+    pub escape: (String, Act),
+}
+
+impl Foot {
+    /// A one-choice question names Escape only if it offers a different way
+    /// to leave. Escape still sends the stream's leave answer when the two
+    /// labels match.
+    pub fn escape_hint(&self, step: &Step<'_>) -> Option<&str> {
+        if let Step::Question(question) = step
+            && let Some(choice) = only_choice(question)
+            && !distinct_leave(question, choice)
+        {
+            return None;
+        }
+        Some(&self.escape.0)
+    }
+
+    /// The foot while a pressed Try again, or another button that starts
+    /// setup, waits for the last setup run to stop: that button shows it is
+    /// waiting, and Return no longer names it.
+    pub fn waiting_for_restart(mut self) -> Self {
+        let starts = |act: &Act| matches!(act, Act::TryAgain | Act::Start(_));
+        if let Some(retry) = self.buttons.iter_mut().find(|b| starts(&b.act)) {
+            retry.weight = Weight::Waiting;
+        } else {
+            self.buttons
+                .push(button(TRY_AGAIN, Act::TryAgain, Weight::Waiting));
+        }
+        self.hints.retain(|(keys, _)| *keys != ["Return"]);
+        self
+    }
+}
+
+fn only_choice(question: &Question) -> Option<&Choice> {
+    match question.choices.as_slice() {
+        [choice] => Some(choice),
+        _ => None,
+    }
+}
+
+fn distinct_leave(question: &Question, choice: &Choice) -> bool {
+    question
+        .leave
+        .as_deref()
+        .is_some_and(|label| label != choice.label)
+}
+
+/// A choice that needs no selection goes straight in the foot.
+pub fn radio_choices(question: &Question) -> &[Choice] {
+    if only_choice(question).is_some() {
+        &[]
+    } else {
+        &question.choices
+    }
+}
+
+/// `words_ready` says whether every recovery word has been typed; `log`
+/// whether setup named its log.
+pub fn foot(step: &Step<'_>, words_ready: bool, log: bool) -> Foot {
+    let close = || (CLOSE.to_owned(), Act::Close);
+    let return_hint = |label: &str| (&["Return"][..], label.to_owned());
+    let leave = |question: &Question, act: Act| {
+        question
+            .leave
+            .clone()
+            .map_or_else(close, |label| (label, act))
+    };
+    let log_button = log.then(|| button(OPEN_LOG, Act::OpenLog, Weight::Plain));
+    match step {
+        Step::Plan { question, .. } => {
+            // The recommended choice goes last, filled, as a dialog's main
+            // button does; the others stand before it.
+            let recommended = question.selected.unwrap_or(0);
+            let mut order: Vec<usize> = (0..question.choices.len())
+                .filter(|&i| i != recommended)
+                .collect();
+            if recommended < question.choices.len() {
+                order.push(recommended);
+            }
+            let buttons: Vec<Button> = order
+                .into_iter()
+                .map(|i| {
+                    let choice = &question.choices[i];
+                    button(
+                        choice.label.clone(),
+                        Act::Answer(Some(i)),
+                        choice_weight(choice, i == recommended),
+                    )
+                })
+                .collect();
+            let go = buttons.last().map(|b| b.label.clone()).unwrap_or_default();
+            Foot {
+                hints: vec![return_hint(&go)],
+                escape: leave(question, Act::Answer(None)),
+                buttons,
+            }
+        }
+        Step::Question(question) => {
+            let escape = leave(question, Act::Answer(None));
+            let choice = only_choice(question);
+            let mut buttons = Vec::new();
+            if escape.1 != Act::Close
+                && choice.is_none_or(|choice| distinct_leave(question, choice))
+            {
+                buttons.push(button(escape.0.clone(), escape.1.clone(), Weight::Plain));
+            }
+            let label = choice.map_or(CONTINUE, |choice| choice.label.as_str());
+            buttons.push(button(label, Act::AnswerPicked, Weight::Primary));
+            let mut hints = Vec::new();
+            if choice.is_none() {
+                hints.push((&["↑", "↓"][..], CHOOSE.into()));
+            }
+            hints.push(return_hint(label));
+            Foot {
+                buttons,
+                hints,
+                escape,
+            }
+        }
+        Step::Checklist(question) => {
+            let escape = leave(question, Act::LeaveChecklist);
+            let mut buttons = Vec::new();
+            if escape.1 != Act::Close {
+                buttons.push(button(escape.0.clone(), escape.1.clone(), Weight::Plain));
+            }
+            buttons.push(button(CONTINUE, Act::SendTicked, Weight::Primary));
+            Foot {
+                buttons,
+                hints: vec![(&["↑", "↓"], CHOOSE.into()), return_hint(CONTINUE)],
+                escape,
+            }
+        }
+        Step::Unanswerable(question) => {
+            let label = question.leave.clone().unwrap_or_else(|| CONTINUE.into());
+            Foot {
+                buttons: vec![button(label.clone(), Act::Answer(None), Weight::Primary)],
+                hints: vec![return_hint(&label)],
+                escape: (label, Act::Answer(None)),
+            }
+        }
+        Step::Words(_) => Foot {
+            buttons: vec![
+                button(SKIP_WORDS, Act::SkipWords, Weight::Plain),
+                button(
+                    CONTINUE,
+                    Act::SendWords,
+                    if words_ready {
+                        Weight::Primary
+                    } else {
+                        Weight::Waiting
+                    },
+                ),
+            ],
+            hints: vec![(&["Tab"], NEXT_WORD.into()), return_hint(CONTINUE)],
+            escape: (SKIP_WORDS.into(), Act::SkipWords),
+        },
+        Step::Starting | Step::Working | Step::Prompt(_) => Foot {
+            buttons: vec![button(STOP, Act::Stop, Weight::PlainDanger)],
+            hints: Vec::new(),
+            escape: (STOP.into(), Act::Stop),
+        },
+        Step::Stopping => Foot {
+            buttons: Vec::new(),
+            hints: Vec::new(),
+            escape: close(),
+        },
+        Step::Done | Step::NothingChanged | Step::TooOld => Foot {
+            buttons: vec![button(CLOSE, Act::Close, Weight::Primary)],
+            hints: vec![return_hint(CLOSE)],
+            escape: close(),
+        },
+        Step::NoResult => Foot {
+            buttons: log_button
+                .into_iter()
+                .chain([button(CLOSE, Act::Close, Weight::Primary)])
+                .collect(),
+            hints: vec![return_hint(CLOSE)],
+            escape: close(),
+        },
+        Step::PartFailed(_) | Step::Unfinished => Foot {
+            buttons: log_button
+                .into_iter()
+                .chain([button(TRY_AGAIN, Act::TryAgain, Weight::Primary)])
+                .collect(),
+            hints: vec![return_hint(TRY_AGAIN)],
+            escape: close(),
+        },
+        Step::Stopped => Foot {
+            buttons: vec![
+                button(CLOSE, Act::Close, Weight::Plain),
+                button(GO_ON, Act::TryAgain, Weight::Primary),
+            ],
+            hints: vec![return_hint(GO_ON)],
+            escape: close(),
+        },
+        Step::CantRun(_) => Foot {
+            buttons: vec![
+                button(CLOSE, Act::Close, Weight::Plain),
+                button(TRY_AGAIN, Act::TryAgain, Weight::Primary),
+            ],
+            hints: vec![return_hint(TRY_AGAIN)],
+            escape: close(),
+        },
+        Step::Refused(error) => {
+            if error.retry == Some(true) {
+                Foot {
+                    buttons: vec![
+                        button(CLOSE, Act::Close, Weight::Plain),
+                        button(TRY_AGAIN, Act::TryAgain, Weight::Primary),
+                    ],
+                    hints: vec![return_hint(TRY_AGAIN)],
+                    escape: close(),
+                }
+            } else {
+                Foot {
+                    buttons: vec![button(CLOSE, Act::Close, Weight::Primary)],
+                    hints: vec![return_hint(CLOSE)],
+                    escape: close(),
+                }
+            }
+        }
+    }
+}
+
+fn choice_weight(choice: &Choice, main: bool) -> Weight {
+    match (choice.tone.is_some(), main) {
+        (true, true) => Weight::Danger,
+        (true, false) => Weight::PlainDanger,
+        (false, true) => Weight::Primary,
+        (false, false) => Weight::Plain,
+    }
+}
+
+/// The operations the sheet's presses name to the input gate. `run`
+/// numbers the setup run the sheet shows, so a press meant for one run
+/// never answers another.
+pub mod operation {
+    use super::*;
+    use crate::setup::Id;
+
+    pub const START: &str = "setup.start";
+    pub const ANSWER: &str = "setup.answer";
+    pub const WORDS: &str = "setup.words";
+    pub const STOP: &str = "setup.stop";
+
+    /// Starting setup from one of Settings' rows, from Alfonso Setup's
+    /// pages, or by Try again.
+    pub fn start(entry: Entry) -> Operation {
+        Operation {
+            kind: START,
+            target: entry.name().into(),
+            choice: String::new(),
+        }
+    }
+
+    /// An answer to question `id`, by the words of what was pressed.
+    pub fn answer(run: u64, id: &Id, choice: &str) -> Operation {
+        Operation {
+            kind: ANSWER,
+            target: format!("{run}:{id}"),
+            choice: choice.into(),
+        }
+    }
+
+    /// Sending or skipping the recovery words. The words themselves are
+    /// never part of an operation, which the gate's refusals log.
+    pub fn words(run: u64, id: &Id, send: bool) -> Operation {
+        Operation {
+            kind: WORDS,
+            target: format!("{run}:{id}"),
+            choice: if send { "send" } else { "skip" }.into(),
+        }
+    }
+
+    pub fn stop(run: u64) -> Operation {
+        Operation {
+            kind: STOP,
+            target: run.to_string(),
+            choice: "stop".into(),
+        }
+    }
+}
+
+/// The parts ticked on a checklist question, kept closed under what each
+/// part needs: ticking a part ticks what it needs, and unticking a part
+/// unticks what needs it. A row setup locks stays ticked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checklist {
+    ticked: Vec<bool>,
+}
+
+impl Checklist {
+    /// Starts from the ticks setup gives each row, never from what is
+    /// installed: a part installed now whose need isn't starts with that
+    /// need ticked.
+    pub fn new(question: &Question) -> Self {
+        Self {
+            ticked: question
+                .choices
+                .iter()
+                .map(|choice| choice.ticked || choice.locked)
+                .collect(),
+        }
+    }
+
+    pub fn is_ticked(&self, row: usize) -> bool {
+        self.ticked.get(row).copied().unwrap_or(false)
+    }
+
+    /// The ticked rows' indexes, as the answer names them.
+    pub fn ticked(&self) -> Vec<usize> {
+        (0..self.ticked.len()).filter(|&i| self.ticked[i]).collect()
+    }
+
+    /// Ticks or unticks `row`. Returns whether anything changed: unticking
+    /// is refused when the row, or a ticked row that needs it, is locked.
+    pub fn toggle(&mut self, question: &Question, row: usize) -> bool {
+        let choices = &question.choices;
+        if row >= choices.len() || self.ticked.len() != choices.len() {
+            return false;
+        }
+        if self.ticked[row] {
+            // Everything ticked that needs this row, directly or not.
+            let mut gone = vec![false; choices.len()];
+            gone[row] = true;
+            let mut grew = true;
+            while grew {
+                grew = false;
+                for (i, choice) in choices.iter().enumerate() {
+                    if self.ticked[i]
+                        && !gone[i]
+                        && choice
+                            .requires
+                            .iter()
+                            .any(|&need| gone.get(need) == Some(&true))
+                    {
+                        gone[i] = true;
+                        grew = true;
+                    }
+                }
+            }
+            if (0..choices.len()).any(|i| gone[i] && choices[i].locked) {
+                return false;
+            }
+            for (i, out) in gone.into_iter().enumerate() {
+                if out {
+                    self.ticked[i] = false;
+                }
+            }
+        } else {
+            let mut stack = vec![row];
+            while let Some(i) = stack.pop() {
+                if i < choices.len() && !self.ticked[i] {
+                    self.ticked[i] = true;
+                    stack.extend(choices[i].requires.iter().copied());
+                }
+            }
+        }
+        true
+    }
+
+    /// Why an unlocked row is ticked when another ticked row needs it:
+    /// "needed by Model Runner". None for any other row.
+    pub fn needed_by(&self, question: &Question, row: usize) -> Option<String> {
+        let this = question.choices.get(row)?;
+        if !self.is_ticked(row) || this.locked {
+            return None;
+        }
+        let (_, by) = question.choices.iter().enumerate().find(|(i, choice)| {
+            *i != row && self.is_ticked(*i) && choice.requires.contains(&row)
+        })?;
+        Some(format!("needed by {}", by.label))
+    }
+}

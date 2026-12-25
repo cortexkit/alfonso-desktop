@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/fusiform-plan-prices/served-payloads.json",
+    "category": "host",
+    "sha256": "edc5a0c9dfc908926223f94b0611da4f52b9189be67edb3f4bfa8f05908a6a00",
+    "reason": "Model Catalog's recorded replies: the public pages its models and prices were read from."
+  },
+  {
+    "path": "fixtures/fusiform-plan-prices/served-payloads.json",
+    "category": "private-repo",
+    "sha256": "edc5a0c9dfc908926223f94b0611da4f52b9189be67edb3f4bfa8f05908a6a00",
+    "reason": "Model Catalog's recorded replies: the CortexKit repository whose list of models it was checked against."
+  }
+]

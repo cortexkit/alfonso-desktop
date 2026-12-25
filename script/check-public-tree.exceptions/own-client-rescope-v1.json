@@ -1,0 +1,14 @@
+[
+  {
+    "path": "fixtures/own-client-rescope-v1/cases.json",
+    "category": "account-id",
+    "sha256": "f53d4afda8ccabf0e0d6e1d7f8fe2f014c973f5357011a68c044b9e216203b29",
+    "reason": "Invented account names in the Credential Vault's samples."
+  },
+  {
+    "path": "fixtures/own-client-rescope-v1/cases.json",
+    "category": "host",
+    "sha256": "f53d4afda8ccabf0e0d6e1d7f8fe2f014c973f5357011a68c044b9e216203b29",
+    "reason": "Slack's public sign-in page."
+  }
+]

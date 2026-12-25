@@ -1,0 +1,22 @@
+name: Design gate
+
+# A pull request that changes what the app does must link an open issue labelled
+# `design-approved` (see CONTRIBUTING.md). The check is CortexKit's shared design gate.
+# It reads labels and the pull request's text through the API and never checks out or
+# runs the pull request's code, which is why it may use pull_request_target.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review, labeled, unlabeled]
+  issues:
+    types: [labeled]
+
+jobs:
+  design-gate:
+    permissions:
+      contents: read # fetch the gate action
+      issues: read # read the linked issue's labels
+      pull-requests: write # gate comment, draft conversion, ready for review
+      checks: write # publish the design-gate check run
+    # The gate writes with this job's own token; no other credential reaches it. It
+    # follows master in every public CortexKit repository on purpose.
+    uses: cortexkit/subconscious/.github/workflows/design-gate.yml@master

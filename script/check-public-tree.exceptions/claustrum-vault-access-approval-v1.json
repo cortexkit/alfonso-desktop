@@ -1,0 +1,26 @@
+[
+  {
+    "path": "fixtures/claustrum-vault-access-approval-v1/cases.json",
+    "category": "account-id",
+    "sha256": "f430c3c8fe1f6d3170c9a965cc8742aac6e04ab85c1ad572986a8ac9c419623e",
+    "reason": "The word `required` in the Credential Vault's list of what a provider's sign-in asks for, not an account."
+  },
+  {
+    "path": "fixtures/claustrum-vault-access-approval-v1/cases.json",
+    "category": "host",
+    "sha256": "f430c3c8fe1f6d3170c9a965cc8742aac6e04ab85c1ad572986a8ac9c419623e",
+    "reason": "AKI.IO, IO.NET and above.dev are the names of model providers in the Credential Vault's list, not addresses that were visited."
+  },
+  {
+    "path": "fixtures/claustrum-vault-access-approval-v1/login-providers.gateway.json",
+    "category": "account-id",
+    "sha256": "a33b255daf7e9a4bed5aa9a1385cf0100f8103d20a139b0d9eba3022b6b76e4e",
+    "reason": "The word `required` in the Credential Vault's list of what a provider's sign-in asks for, not an account."
+  },
+  {
+    "path": "fixtures/claustrum-vault-access-approval-v1/login-providers.gateway.json",
+    "category": "host",
+    "sha256": "a33b255daf7e9a4bed5aa9a1385cf0100f8103d20a139b0d9eba3022b6b76e4e",
+    "reason": "AKI.IO, IO.NET and above.dev are the names of model providers in the Credential Vault's list, not addresses that were visited."
+  }
+]

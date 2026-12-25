@@ -1,0 +1,27 @@
+[package]
+name = "alfonso-analytics"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+alfonso-wire = { path = "../wire" }
+chrono.workspace = true
+cortexkit-agent-identity.workspace = true
+# The computer's time zone by its IANA name, which Astrocyte's spend report
+# buckets days in. Already in the build, under chrono's clock.
+iana-time-zone = "0.1"
+serde.workspace = true
+# preserve_order: a tool's parameters show in the order its schema lists
+# them, as the model reads them. Naming it here keeps that order when this
+# crate builds alone.
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+subc-client-rs.workspace = true
+
+[features]
+# Sample data built from the test vectors, for the tests of the crates above.
+test-support = ["alfonso-wire/test-support"]
+
+[dev-dependencies]
+alfonso-wire = { path = "../wire", features = ["test-support"] }
