@@ -802,7 +802,8 @@ fn arm(opened: &mut Opened, what: Armed, tx: &mut Tx) {
 
 /// Answers with `text`, option `option`'s label or the person's own words
 /// (`from_field`), on `press` ([`check::perform`]). A send kept from before
-/// goes in its place, unchanged.
+/// goes in its place, unchanged, unless an option that says something else was
+/// pressed: that one goes, and lets go of the kept send as it does.
 fn give(
     s: &mut App,
     text: String,
@@ -815,7 +816,9 @@ fn give(
         return;
     };
     let kept = s.panes.ask_dialog.kept_send(&id, ANSWER);
-    let text = answer::kept_answer(kept).unwrap_or(&text).to_string();
+    let replaces = option.is_some() && answer::replaces_kept(kept, &text);
+    let again = answer::kept_answer(kept).filter(|_| !replaces);
+    let text = again.unwrap_or(&text).to_string();
     let notes = with_notes::Plan::of(s, tx.window_key());
     let operation = notes.operation(answer::answering(&id, &text));
     let operation = bound(s, tx.window_key(), operation);
@@ -844,6 +847,19 @@ fn give(
             return leave_sample(s, tx.window_key(), &id);
         }
         let Some(revision) = revision else { return };
+        if replaces {
+            let kept = release_kept(s, &id, ANSWER);
+            // The person's own words go back into their field. An option's
+            // label is none of them.
+            let words = answer::kept_answer(kept.as_ref());
+            let is_label = |words: &str| {
+                let ask = s.model.asks.iter().find(|ask| ask.id == id);
+                ask.is_some_and(|ask| ask.options.iter().any(|option| option.label == words))
+            };
+            if let Some(words) = words.filter(|words| !is_label(words)) {
+                super::replace_field(s, &id, ANSWER, words);
+            }
+        }
         let params = asks::checked_answer_params(&id, text.trim(), revision, now_ms());
         if notes.goes() {
             return with_notes::start(s, tx, &id, notes, params);
@@ -2514,6 +2530,17 @@ fn answered(opened: &mut Opened, id: &str) {
     }
 }
 
+/// Lets go of the send kept for `field` of ask `id`, which then never goes
+/// again, and gives it.
+fn release_kept(s: &mut App, id: &str, field: &'static str) -> Option<PhotoSend> {
+    let state = &mut s.panes.ask_dialog;
+    let kept = state.kept.get_mut(&(id.to_owned(), field.to_owned()))?;
+    let frozen = kept.send.take()?;
+    kept.uploads.clear();
+    state.edited(id, field);
+    Some(frozen)
+}
+
 /// Edits the send kept for `field` instead of sending it again: its words
 /// go back into their fields, and the dialog goes on saying it may still
 /// have arrived.
@@ -2524,15 +2551,9 @@ pub(super) fn edit_instead(s: &mut App, field: &'static str, tx: &mut Tx) {
     let Some(id) = waiting(s, tx.window_key()).map(|opened| opened.id.clone()) else {
         return;
     };
-    let state = &mut s.panes.ask_dialog;
-    let Some(kept) = state.kept.get_mut(&(id.clone(), field.to_string())) else {
+    let Some(frozen) = release_kept(s, &id, field) else {
         return;
     };
-    let Some(frozen) = kept.send.take() else {
-        return;
-    };
-    kept.uploads.clear();
-    state.edited(&id, field);
     if let Some(text) = answer::kept_answer(Some(&frozen)).map(str::to_owned) {
         super::replace_field(s, &id, field, &text);
     }

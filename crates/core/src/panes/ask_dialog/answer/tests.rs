@@ -96,6 +96,9 @@ fn a_kept_send_goes_again_unchanged() {
     lost.maybe_sent = true;
     ask_failed(&mut kept, &mut uploads, send, &lost);
     assert_eq!(kept_answer(kept.as_ref()), Some("Ship it"));
+    assert!(replaces_kept(kept.as_ref(), "Hold it"));
+    assert!(!replaces_kept(kept.as_ref(), "Ship it"));
+    assert!(!replaces_kept(None, "Hold it"));
 
     let later = answer_params("ask_1", "Something else", 9_000);
     let again = ask_request(kept.as_ref(), &[], &[], Op::CoreAskAnswer, later);

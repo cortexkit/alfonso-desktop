@@ -506,10 +506,19 @@ pub const NO_LINK_KEPT: &str = "The send could not reach CortexKit. Your draft i
 pub const NO_LINK: &str = crate::wire::reconnect::THERE_IS_NO_LINK;
 
 /// The answer a kept send carries, an option's label or the person's own
-/// words. It wins over anything typed or pressed since: the person's next
-/// press sends exactly it again.
+/// words. The press on its card sends exactly it again, whatever was typed
+/// since.
 pub fn kept_answer(kept: Option<&PhotoSend>) -> Option<&str> {
     kept.and_then(|send| send.params["answer"].as_str())
+}
+
+/// Whether a press on the option `label` takes the place of the send that is
+/// `kept`. The options stand beside a kept answer, and one that says something
+/// else is a change of mind: the option goes, and the kept answer never again.
+/// If the kept one did arrive, the question is answered, and this one is
+/// refused. The option that was kept goes again as it was.
+pub fn replaces_kept(kept: Option<&PhotoSend>, label: &str) -> bool {
+    kept_answer(kept).is_some_and(|kept| kept.trim() != label.trim())
 }
 
 /// The question to the agent a send carries.

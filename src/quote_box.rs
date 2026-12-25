@@ -164,6 +164,17 @@ impl Draft {
         true
     }
 
+    /// Notes that the box goes from the screen while one of its fields has the
+    /// keyboard. A field that still says it has it would take the keyboard as
+    /// soon as the box is drawn again, wherever that is by then.
+    pub(crate) fn let_go_of_keyboard(&mut self) {
+        self.after.focused = false;
+        for part in &mut self.quotes {
+            part.before.focused = false;
+        }
+        self.first_focused_in = None;
+    }
+
     pub(crate) fn first_focus(&mut self, pane: u64, focused: bool) {
         if focused || self.first_focused_in == Some(pane) {
             self.first_focused_in = focused.then_some(pane);

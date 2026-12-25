@@ -1391,6 +1391,72 @@ fn with_no_reply_the_send_is_kept_and_the_next_press_sends_the_same_bytes() {
     );
 }
 
+/// The first answer got no reply and is kept, and the person changes their
+/// mind: the option they press is the one that goes, by pointer and by key,
+/// whether the kept answer was another option or their own words.
+#[test]
+fn another_option_pressed_beside_a_kept_answer_is_the_one_that_goes() {
+    for (own_words, by_key) in [(false, false), (false, true), (true, false)] {
+        let (mut rt, wire) = live(AskScene::Plain, vec![Err(lost()), Ok(None)]);
+        let id = opened(&rt).unwrap();
+        let labels: Vec<String> = {
+            let ask = rt.state.model.asks.iter().find(|ask| ask.id == id).unwrap();
+            ask.options
+                .iter()
+                .map(|option| option.label.clone())
+                .collect()
+        };
+        let case = format!("own words: {own_words}, by key: {by_key}");
+        let first = if own_words {
+            write(&mut rt, ANSWER, "Ship it on Friday");
+            let button = rect_of(&rt, &format!("{OWN_WORDS}-send")).unwrap();
+            click_at(&mut rt, button, 0.);
+            "Ship it on Friday"
+        } else {
+            physical(&mut rt, Key::Text("1".into()));
+            physical(&mut rt, Key::Text("1".into()));
+            &labels[0]
+        };
+        settle(&mut rt, 2);
+        assert_eq!(sent(&wire)[0]["answer"], first, "{case}");
+        assert!(rect_of(&rt, &format!("retry-{ANSWER}")).is_some(), "{case}");
+
+        if by_key {
+            physical(&mut rt, Key::Text("2".into()));
+            assert_eq!(sent(&wire).len(), 1, "{case}: one press sent it");
+            physical(&mut rt, Key::Text("2".into()));
+        } else {
+            let option = rect_of(&rt, "option-2").unwrap();
+            click_at(&mut rt, option, 0.);
+            assert_eq!(sent(&wire).len(), 1, "{case}: one press sent it");
+            click_at(&mut rt, option, 12.);
+        }
+        settle(&mut rt, 2);
+        let answers = sent(&wire);
+        assert_eq!(answers.len(), 2, "{case}");
+        assert_eq!(answers[1]["answer"], labels[1].as_str(), "{case}");
+        assert!(opened(&rt).is_none(), "{case}: the dialog stayed");
+        let kept = rt.state.panes.ask_dialog.kept_send(&id, ANSWER);
+        assert!(kept.is_none(), "{case}: the first answer is still kept");
+    }
+}
+
+/// Pressing the option that was kept sends that very request again, so one that
+/// did arrive isn't answered twice.
+#[test]
+fn the_kept_option_pressed_again_goes_as_it_was() {
+    let (mut rt, wire) = live(AskScene::Plain, vec![Err(lost()), Ok(None)]);
+    for _ in 0..2 {
+        physical(&mut rt, Key::Text("1".into()));
+        physical(&mut rt, Key::Text("1".into()));
+        std::thread::sleep(Duration::from_millis(5));
+        settle(&mut rt, 2);
+    }
+    let bytes = wire.borrow().sent.clone();
+    assert_eq!(bytes.len(), 2);
+    assert_eq!(bytes[0], bytes[1]);
+}
+
 #[test]
 fn a_window_a_script_drives_sends_nothing_whatever_is_pressed() {
     let (mut rt, wire) = live(AskScene::Plain, vec![Ok(None); 8]);

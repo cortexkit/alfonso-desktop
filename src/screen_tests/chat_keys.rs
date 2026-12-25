@@ -783,3 +783,40 @@ fn context_return_to_a_message_near_the_end_shows_it_and_keeps_following() {
     assert!(offset(&rt, pane) > end + 1.);
     rest(&mut rt);
 }
+
+/// A Fonso's number pressed while typing puts the keyboard in that Fonso's
+/// message box, not on the button beside it, which Return would press. From the
+/// pane itself it stays on the pane.
+#[test]
+fn a_fonsos_number_takes_the_keyboard_from_one_message_box_to_the_next() {
+    let mut rt = window_of((1400., 820.));
+    super::focus_message_box(&mut rt);
+    let shown = |rt: &Runtime<App>| {
+        let agent = rt.state.current_agent(crate::state::FIRST);
+        agent.expect("a Fonso").to_owned()
+    };
+    // The number of a Fonso that isn't shown yet.
+    let other = |rt: &Runtime<App>| {
+        let list = &rt.state.windows.first().rail_list;
+        let order = crate::rail::order(&rt.state.model, Some(list));
+        let now = shown(rt);
+        let at = order.iter().position(|agent| agent.id != now).unwrap();
+        char::from_digit(at as u32 + 1, 10).unwrap()
+    };
+    for _ in 0..3 {
+        let before = shown(&rt);
+        let digit = other(&rt);
+        press_key(&mut rt, Key::Command(digit));
+        settle(&mut rt, 4);
+        assert_ne!(shown(&rt), before);
+        let in_box = rt.elements().iter().any(|e| e.focused && e.caret.is_some());
+        assert!(in_box, "the keyboard is at {:?}", super::keyboard_at(&rt));
+    }
+    let pane = rt.state.windows.first().chat_typing.expect("the Chat pane");
+    rt.update(move |_, tx| tx.focus(pane_key(pane), true));
+    settle(&mut rt, 2);
+    let digit = other(&rt);
+    press_key(&mut rt, Key::Command(digit));
+    settle(&mut rt, 4);
+    assert_eq!(super::keyboard_at(&rt), Some(pane_key(pane)));
+}

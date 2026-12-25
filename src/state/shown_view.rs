@@ -354,10 +354,23 @@ impl App {
                 crate::pages::notify(self, line, tx);
             }
         }
+        let typed_in = crate::chat::shortcuts::typing_in(self, tx);
         // The keyboard goes to the group's first pane; the pane says so
         // itself when it has it (`pane_focus`).
         if let Some(pane) = self.pick_in_view(window, agent) {
             crate::ui::focus(tx, crate::holder::pane_key(pane));
+        } else if let Some((pane, before)) = typed_in
+            && let Some((_, now)) = self.view_of(window).root.pane_subject(pane)
+            && now == agent
+            && before != agent
+        {
+            // Each Fonso's message box is a field of its own. The one that had
+            // the keyboard goes, and Rune would hand it to the button beside
+            // it, which the next Return would press.
+            if let Some(own) = self.chat_box_mut(window, &before) {
+                own.editor.draft.let_go_of_keyboard();
+            }
+            crate::ui::focus_when_shown(tx, crate::chat::composer::words_key(pane, agent));
         }
         *self.windows.get_mut(window).focus = agent.to_string();
         self.uncover(false, tx);

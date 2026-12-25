@@ -117,6 +117,16 @@ fn keyboard_in(s: &App, tx: &Tx) -> Option<(u64, OwnedChatRef)> {
     })
 }
 
+/// The Chat pane of a Fonso, in the window `tx` runs in, whose message box
+/// holds the keyboard, with that Fonso.
+pub(crate) fn typing_in(s: &App, tx: &Tx) -> Option<(u64, String)> {
+    let (pane, chat) = keyboard_in(s, tx)?;
+    match chat.as_ref() {
+        chat @ ChatRef::Agent(agent) if in_box(s, pane, chat, tx) => Some((pane, agent.to_owned())),
+        _ => None,
+    }
+}
+
 /// Whether one of the message box's fields holds the keyboard: its last
 /// field, or one standing above a quote.
 fn in_box(s: &App, pane: u64, chat: ChatRef, tx: &Tx) -> bool {
