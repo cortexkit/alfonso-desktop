@@ -17,18 +17,22 @@ cat > "$fixture/mock/apple-tool" <<'BASH'
 #!/bin/bash
 set -euo pipefail
 tool=${0##*/}
-printf '%s %s\n' "$tool" "${1:-}" >> "$MOCK_CALLS"
+asked=${1:-}
+# lipo takes the file first: Xcode 16's reads whatever follows -verify_arch as
+# one more architecture.
+[[ "$tool" != lipo ]] || asked=${2:-}
+printf '%s %s\n' "$tool" "$asked" >> "$MOCK_CALLS"
 unexpected() {
     printf 'unexpected %s invocation\n' "$tool" >> "$MOCK_CALLS"
     exit 97
 }
-case "$tool:${1:-}" in
+case "$tool:$asked" in
     'uname:-s')
         [[ $# == 1 ]] || unexpected
         echo Darwin
         ;;
     'lipo:-verify_arch')
-        [[ $# == 3 && "$2" == arm64 && ( "$3" == "$MOCK_BINARY" || "$3" == "$MOCK_HELPER" || "$3" == "$MOCK_DOCK_LIBRARY" ) ]] || unexpected
+        [[ $# == 3 && "$3" == arm64 && ( "$1" == "$MOCK_BINARY" || "$1" == "$MOCK_HELPER" || "$1" == "$MOCK_DOCK_LIBRARY" ) ]] || unexpected
         ;;
     'cargo:metadata')
         [[ "$*" == "metadata --locked --manifest-path $MOCK_PROJECT/Cargo.toml --format-version 1 --no-deps" ]] || unexpected

@@ -10,7 +10,7 @@ Rune can draw a frame with no window; the `tooling` feature keeps its headless a
 
 ## Alfonso Setup
 
-**Alfonso Setup** is a program to set CortexKit up from a window. The release workflow builds it, but it isn't offered as a download; `ck setup` installs CortexKit and Alfonso. It is the same build as the app, packed under another name with CortexKit's `ck` program beside it, and all it does is show the welcome, run setup and open the installed Alfonso. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running, only from how it is packed:
+**Alfonso Setup** is a program to set CortexKit up from a window. A rehearsal of the release workflow builds it, a release doesn't, since it isn't offered as a download; `ck setup` installs CortexKit and Alfonso. It is the same build as the app, packed under another name with CortexKit's `ck` program beside it, and all it does is show the welcome, run setup and open the installed Alfonso. `is_setup_program` in `crates/wire/src/instance.rs` tells which one is running, only from how it is packed:
 
 | System | The setup program | Its `ck` |
 |---|---|---|

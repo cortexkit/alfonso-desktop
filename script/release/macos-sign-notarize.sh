@@ -262,21 +262,21 @@ main() {
     [[ "$binary" == /* ]] || binary="$PWD/$binary"
     [[ "$dist" == /* ]] || dist="$PWD/$dist"
     [[ -f "$binary" && -x "$binary" ]] || fail "Missing release executable: $binary"
-    lipo -verify_arch arm64 "$binary" || fail 'The macOS release executable must contain arm64 code'
+    lipo "$binary" -verify_arch arm64 || fail 'The macOS release executable must contain arm64 code'
     if [[ -n "$setup_ck" ]]; then
         [[ "$setup_ck" == /* ]] || setup_ck="$PWD/$setup_ck"
         [[ -f "$setup_ck" && -x "$setup_ck" ]] || fail "Missing ck program: $setup_ck"
-        lipo -verify_arch arm64 "$setup_ck" || fail 'The packed ck must contain arm64 code'
+        lipo "$setup_ck" -verify_arch arm64 || fail 'The packed ck must contain arm64 code'
         product=alfonso-setup
     else
         # bundle.sh takes the PDF reader from beside the app's executable.
         helper="${binary%/*}/alfonso-desktop-pdf"
         [[ -f "$helper" && -x "$helper" ]] || fail "Missing release executable: $helper"
-        lipo -verify_arch arm64 "$helper" || fail 'The macOS PDF reader must contain arm64 code'
+        lipo "$helper" -verify_arch arm64 || fail 'The macOS PDF reader must contain arm64 code'
         # It takes the Dock plug-in's library from there too.
         helper="${binary%/*}/libalfonso_dock_tile.dylib"
         [[ -f "$helper" ]] || fail "Missing release library: $helper"
-        lipo -verify_arch arm64 "$helper" || fail 'The Dock plug-in must contain arm64 code'
+        lipo "$helper" -verify_arch arm64 || fail 'The Dock plug-in must contain arm64 code'
     fi
 
     if [[ -z "$identity" ]]; then
