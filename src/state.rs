@@ -3559,7 +3559,11 @@ impl App {
         }
         self.creatures.colour(&mut model, |_| {});
         ShownBy::apply(&mut self.model, |held| {
-            let (agents, fleet) = model.changes_from(held);
+            let (mut agents, fleet) = model.changes_from(held);
+            if !fleet {
+                let faces = subjects::changed_faces(&agents, &model, held);
+                agents.extend(faces);
+            }
             *held = model;
             if fleet {
                 Change::All

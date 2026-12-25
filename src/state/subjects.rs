@@ -15,6 +15,28 @@ pub(crate) struct FleetModel<'m> {
     pub(crate) asks_unread: Option<&'m str>,
 }
 
+/// The key of what a Fonso's picture is drawn from. No Fonso's id has a slash.
+fn face_key(id: &str) -> String {
+    format!("face/{id}")
+}
+
+/// The keys of those of `ids` whose picture is drawn from something else in
+/// `model` than in `before`.
+pub(super) fn changed_faces<'a>(
+    ids: impl IntoIterator<Item = &'a String>,
+    model: &Model,
+    before: &Model,
+) -> Vec<String> {
+    fn face<'m>(model: &'m Model, id: &str) -> Option<(&'m str, Option<&'m str>, Mood)> {
+        let agent = model.agent(id)?;
+        Some((&agent.name, agent.creature.as_deref(), model.mood(agent)))
+    }
+    ids.into_iter()
+        .filter(|id| face(model, id) != face(before, id))
+        .map(|id| face_key(id))
+        .collect()
+}
+
 /// The model as one agent's panes may read it. A pane that draws through
 /// this view registers only that agent's key, so it is built again when that
 /// agent's data changes and not when another's does. For that to be safe the
@@ -82,6 +104,15 @@ impl App {
             now: model.now,
             asks_unread: model.asks_unread.as_deref(),
         }
+    }
+
+    /// The Fonso `id` and its mood, for its picture alone. What is drawn from
+    /// them is built again when its name, creature or mood changes, not at
+    /// each step it takes, so nothing else may be read from the Fonso here.
+    pub(crate) fn face(&self, id: &str) -> Option<(&Agent, Mood)> {
+        let model = ShownBy::of(&self.model, &Some(face_key(id)));
+        let agent = model.agent(id)?;
+        Some((agent, model.mood(agent)))
     }
 
     pub(crate) fn avatar_mood(&self, agent: &Agent) -> Mood {

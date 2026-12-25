@@ -246,10 +246,16 @@ fn list_notice(reason: &Notice<'_>, p: &Palette) -> El {
 }
 
 /// A known Fonso's avatar for a standalone analytics name. An id absent
-/// from the fleet adds no mark and leaves the name on its own.
+/// from the fleet adds no mark and leaves the name on its own. The page has
+/// nothing else of the Fonso, so it isn't built again at each of its steps.
 pub(super) fn agent_face(s: &App, agent: Option<&str>, key: String) -> Option<El> {
-    let agent = s.agent(agent?)?;
-    Some(crate::ui::avatar(s, agent, 16.).key(key).a11y_hidden())
+    let (agent, mood) = s.face(agent?)?;
+    let source = s.fleet_model().source;
+    Some(
+        crate::ui::avatar_for(s, agent, mood, source, 16.)
+            .key(key)
+            .a11y_hidden(),
+    )
 }
 
 fn ranked_list(s: &App, pane: u64, model: spend::RankedList<'_>, ring: bool, p: &Palette) -> El {

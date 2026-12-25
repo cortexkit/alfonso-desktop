@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use alfonso_core::wire::{
     Link, asks, avatars::StoredGenome, board, consent, context, decode, details,
     fleet::IdentityUpdate, quota, residence, rooms, snapshot, steps, transcript, user_notices,
@@ -173,16 +175,40 @@ fn agent_case(rt: &Runtime<App>) -> String {
         .to_owned()
 }
 
+/// A Fonso the page shows nothing of, the same one in every run: the model
+/// lists them in an order of its own each time. Analytics is about no Fonso
+/// and still draws the faces of those it names.
 fn other_agent(rt: &Runtime<App>) -> String {
     let shown = rt.state.shown_agents(crate::state::FIRST);
+    let named = faces_in_analytics(rt);
     rt.state
         .model
         .agents
         .iter()
-        .find(|agent| !shown.contains(&agent.id.as_str()))
+        .filter(|agent| !shown.contains(&agent.id.as_str()) && !named.contains(&agent.id))
+        .min_by_key(|agent| &agent.id)
         .expect("the fixture has Fonsos outside every page")
         .id
         .clone()
+}
+
+/// The Fonsos whose faces an Analytics pane draws beside their names, by id.
+pub(super) fn faces_in_analytics(rt: &Runtime<App>) -> BTreeSet<String> {
+    let elements = rt.elements();
+    let drawn = |id: &str| {
+        elements.iter().any(|element| {
+            element.key.as_deref().is_some_and(|key| {
+                key.starts_with("analytics-")
+                    && key.contains("-avatar-")
+                    && key.ends_with(&format!("-{id}"))
+            })
+        })
+    };
+    let agents = rt.state.model.agents.iter();
+    agents
+        .map(|agent| agent.id.clone())
+        .filter(|id| drawn(id))
+        .collect()
 }
 
 fn placement(agent: &str) -> Change {
@@ -794,6 +820,22 @@ pub(super) fn case_change(rt: &Runtime<App>, case: &str, another: bool) -> Chang
         .find(|(label, _)| *label == case)
         .unwrap();
     make(rt, &agent)
+}
+
+/// The change `case` makes about the Fonso `agent`.
+pub(super) fn case_about(rt: &Runtime<App>, case: &str, agent: &str) -> Change {
+    let (_, make) = GLOBAL
+        .iter()
+        .chain(LINK)
+        .chain(HOME)
+        .chain(ROOM_LIST)
+        .chain(CONTEXT_WATCH)
+        .chain(ARTIFACT_READS)
+        .chain(COMPUTER_READS)
+        .chain(IDENTITIES)
+        .find(|(label, _)| *label == case)
+        .unwrap();
+    make(rt, agent)
 }
 
 pub(super) fn matrix(probe: &mut impl Frames) {

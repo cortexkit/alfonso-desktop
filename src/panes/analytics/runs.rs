@@ -689,7 +689,6 @@ fn execution_row(
         .min_w(0.)
         .shrink();
     let agent_id = execution.attribution.alfonso.as_deref();
-    let agent = agent_id.and_then(|id| s.model.agent(id));
     let picture = if lay.compact {
         super::overview::agent_face(
             s,
@@ -697,8 +696,11 @@ fn execution_row(
             format!("{}-avatar", run_key(pane, &execution.key)),
         )
     } else {
-        Some(match agent {
-            Some(agent) => crate::ui::avatar(s, agent, PICTURE).a11y_hidden(),
+        Some(match agent_id.and_then(|id| s.face(id)) {
+            Some((agent, mood)) => {
+                let source = s.fleet_model().source;
+                crate::ui::avatar_for(s, agent, mood, source, PICTURE).a11y_hidden()
+            }
             None => el().size(PICTURE, PICTURE),
         })
     };

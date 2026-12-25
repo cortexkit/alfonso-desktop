@@ -771,6 +771,58 @@ fn other_subject_arrivals_kept_equals_fresh() {
     inputs::other_matrix(&mut Fresh(Pictures::new()));
 }
 
+/// Analytics draws the faces of the Fonsos it names and nothing else of them:
+/// one that starts to work gets the face for it, and the steps, the board and
+/// the delegated work that follow leave the page as it is.
+#[test]
+fn analytics_builds_for_a_named_fonso_only_when_its_face_changes() {
+    let page = "Analytics";
+    let (mut rt, _link) = inputs::live_page(page);
+    let named = inputs::faces_in_analytics(&rt);
+    let agent = named.first().expect("the page names Fonsos of the fleet");
+    for (case, face) in [
+        ("fleet activity", true),
+        ("model step", false),
+        ("board read", false),
+        ("delegated work and timeline", false),
+    ] {
+        let change = inputs::case_about(&rt, case, agent);
+        let changes = measure(&mut rt, |rt| inputs::queue(rt, change));
+        assert!(changes.cells.contains("App::model"), "{case} says nothing");
+        assert_eq!(changes.built.contains("Analytics #1"), face, "{case}");
+        kept_equals_fresh(&mut rt, page).unwrap_or_else(|error| panic!("{case}: {error}"));
+    }
+}
+
+/// Overview and Runs aren't built again for a Fonso they don't name, however
+/// often that one's part of the model changes. Budgets lists the whole fleet.
+#[test]
+fn overview_and_runs_do_not_build_for_a_fonso_they_do_not_name() {
+    use crate::shown::{Change, ShownBy};
+
+    let scenes = crate::scene_table::picture_scenes();
+    for name in ["analytics-live", "pane-analytics-runs"] {
+        let (_, open) = scenes.iter().find(|(scene, _)| *scene == name).unwrap();
+        let mut rt = crate::screen_tests::window_of((1440., 900.));
+        rt.update(|s, _| open(s));
+        super::settle(&mut rt, 6);
+        let changes = measure(&mut rt, |rt| {
+            rt.update(|s, _| {
+                ShownBy::apply(&mut s.model, |_| {
+                    Change::Keys(vec![Some("a Fonso with no face here".into())])
+                });
+            });
+            rt.frame(0.);
+        });
+        assert!(changes.cells.contains("App::model"));
+        let built = changes
+            .built
+            .iter()
+            .find(|part| part.starts_with("Analytics"));
+        assert_eq!(built, None, "{name}");
+    }
+}
+
 #[test]
 fn board_arrival_builds_its_board_and_keeps_it_fresh() {
     let page = busy_fleet::FOUR_BOARDS;
