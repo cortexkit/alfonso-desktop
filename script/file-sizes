@@ -10,6 +10,10 @@
 # that, and when it shrinks its number is lowered to match, so it can't grow
 # back. Each is split by area the next time it is worked in, and its line is
 # removed once it is under the limit.
+#
+# The two documents that say how the app works stay short for another reason:
+# every agent that works here carries them in each of its requests. Their
+# details are in docs/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -37,6 +41,16 @@ lines_of() {
 # was just deleted and misses one that was just created, and a check run
 # before a commit meets both.
 failed=0
+while read -r path most; do
+    bytes=$(wc -c <"$path" | tr -d ' ')
+    if [ "$bytes" -gt "$most" ]; then
+        echo "$path has $bytes bytes, more than $most; move details into docs/ or beside the code"
+        failed=1
+    fi
+done <<'DOCUMENTS'
+ARCHITECTURE.md 11000
+STRUCTURE.md 6000
+DOCUMENTS
 while read -r path; do
     [ -f "$path" ] || continue
     lines=$(lines_of "$path")

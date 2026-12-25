@@ -38,7 +38,9 @@ framework from CortexKit's fork (`github.com/cortexkit/rune`, pinned by commit i
   one component each, `dialog/` the dialogs, `gate.rs` reports presses to the input
   gate.
 
-`ARCHITECTURE.md` says how the parts work together; `STRUCTURE.md` is the map.
+`ARCHITECTURE.md` says how the parts work together; `STRUCTURE.md` is the map. Both
+stay short: a detail of one part goes into the comment beside its code or into the
+document for its area in `docs/`, never into these two.
 
 ## Build and test
 
@@ -115,8 +117,7 @@ framework from CortexKit's fork (`github.com/cortexkit/rune`, pinned by commit i
 ## Rules that bite
 
 - Every write the person makes goes through the input gate (`src/gate.rs` over
-  `alfonso_core::gate`; read both, and `ARCHITECTURE.md` under "Writes and the input
-  gate"). A press authorises exactly the operation core names for it, once. Nothing
+  `alfonso_core::gate`; read both, and the control's entry in `docs/writes.md`). A press authorises exactly the operation core names for it, once. Nothing
   is ever sent again by the app on its own.
 - A window a script drives, or one drawn with no window, sends nothing and saves
   nothing. Add no way round that, in tests or scenes either: a script or a picture

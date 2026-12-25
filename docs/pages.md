@@ -1,0 +1,34 @@
+# Pages with rules of their own
+
+What isn't obvious about single pages and windows.
+
+## The start page
+
+A person without an active Fonso sees one page in place of the title bar's pages: connect an AI plan, then make a Fonso (`src/panes/start.rs`, its rules in `crates/core/src/panes/start.rs`). It must never greet somebody who has Fonsos, so `page` in core asks for proof: the list of Fonsos was read whole and its last read didn't fail, this computer is connected, and every paired computer answers. While the account is still opening, or can't be opened, the page stays away too, since other computers may exist. A Fonso counts as archived only when Entorhinal says so now. The views, which say themselves what they wait for, stand in every other case. A Fonso just hired takes the page away before the list names it (`Held::hired` in `src/source/start.rs`).
+
+The page sends nothing. Its buttons open the Add dialog of Sign-ins & keys at one provider, and New Fonso at its last step with a workspace, project, persona, harness, model, name and creature filled in (`begin_at_hire` in `src/panes/commands/new_alfonso.rs`); each of those dialogs sends only on its own press. The persona goes into the hire by its Catalog package, which Prefrontal installs as part of the hire where it is missing. Archived Fonsos are Fleet's last cards, so the page's link to them shows Fleet in that window until it shows another page.
+
+## Several windows
+
+The person can open as many windows as they like, and every window in the window file (`src/placement.rs`) opens again at start as it was left.
+
+- **Shared `App`:** the daemon's data, the pages, chat levels, unsent drafts and settings.
+- **Per-window `WindowState`** (`src/state/window.rs`): the page it shows, its picks, rail and dialogs, each pane's cursor and scroll, its draft editors, its input gate and its hold. A draw reads `InWindow` (`src/state/in_window.rs`): the app and the one window it draws.
+- **Reads:** the poll reads what every open window shows together (`src/state/in_sight.rs`).
+- **Writes:** each window's gate settles on its own, and a press in one window never lets through what another shows. A hold finishes only in the window it started in.
+- **One holder:** a dialog that acts on one thing is open in one window at most (`crates/core/src/one_holder.rs`, `src/dialog/one_holder.rs`). Opening it from another window brings the holding window forward; where the system won't, the dialog moves into the window the person is in. The recovery key's dialogs (Manage, the review that creates or replaces the key, the file choice, the passkey file and taking the other computers' key) share one hold and are only ever brought forward, never moved: one may be waiting on the vault, whose answer goes back to its own window. Add MCP Server… moves, and arrives as a new opening that has approved nothing and holds no key: what its earlier press comes to reaches no window.
+- **Drafts:** a shared draft carries a revision (`crates/core/src/drafts.rs`); a send goes only from a window that drew its current revision.
+
+## The rail's list
+
+Each window's rail lists the Fonsos by one typed choice, its `RailList` (`crates/core/src/panes/rail.rs`): an order and the workspaces and projects chosen. Core lays it out once for the window (`rows::lay_out`): headings, rows, and the stops the keys reach. The open rail, the collapsed rail, the window frame drawn by Rune’s UI library, next and previous, the number keys and the command list's shortcut chips all take that one order.
+
+- **Order.** Workspaces by name, then id, with No workspace last; its heading is left out when it would be the only one. Within a workspace, Most asks (the default) ranks heads by their own badge (`Model::need_counts`: waiting asks and approvals, less those parked), highest first, then by name and id. Each head’s reports follow it, sorted the same way among themselves. Name is flat, by name and id. Project orders by project name and id, No project last, then nests reports in name order within each project. Both nested orders indent two levels. A deeper report starts at the left edge again, right after its supervisor, and names it. No status, activity, time, fleet order or hash decides a place.
+- **Filters.** A choice is an id, never a label or a place in a list: a whole workspace (its heads and every project in it, now or later), a project wherever it is, a workspace's No project, No workspace, or No workspace's No project. No choice means every workspace. A choice matches only by the workspace and project on each fleet row; an id no row carries matches no one, never everyone. Choices are kept as the person made them: a refresh never adds to them or folds them together, and Fonsos under two overlapping choices are listed once. The rail, Fleet's cards and the Artifacts place follow the window's choice; global counts, alerts, the Needs list and a Fonso's own panes don't. Filter and sort (`src/rail/panel/filter.rs`) works on a draft that Apply puts in place once and Cancel, Escape or a press outside drop. Its tree comes from the fleet and the Projects registry's last list; the panel asks for that list only while it is open.
+- **Records.** A window's record in the window file and the views file each keep one optional key, `rail_list`: `{"sort": "asks" | "name" | "project", "choices": [...]}`, each choice written `{"workspace": id}`, `{"project": id}`, `{"no_project": id}`, `{"no_project": null}` (No workspace's No project) or `{"no_workspace": true}`; an empty array is every workspace (`saved_rail` in `crates/core/src/views/saved.rs`). The sort and choices are read together: a `rail_list` this build can't read is read as absent, and the rest of the file still loads. An earlier build's `scope` is read only where `rail_list` is absent: null or an empty id means every workspace, and any other id means that one workspace in Most asks at once, before the fleet answers, kept until the person clears it. `scope` is never written. A record with neither key takes the views file's list, the first window takes it when there are no records, and a new window starts with the list of the window it was opened from. A look-only window saves nothing.
+
+## Runs in Analytics
+
+Spending Tracker groups calls by execution: one job with its member runs, or one standalone run. The desktop keeps that order and identifies an execution by its full key, including the computer. The list shows figures for the selected dates. The detail also shows the whole execution. Unallocated plan fees have their own line; the app never adds them to the reported total.
+
+Windows share one Runs watch. Each window reads its own pages and refreshes the rows in sight. A reply for an old filter or date range cannot update the list or totals. Opening a transcript follows the recorded run and message, not the latest message in the chat.

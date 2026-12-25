@@ -25,13 +25,13 @@ settings, pairing. The rules it keeps:
   control itself, after the window has been active and unmoved for half a second, and lets through
   only the operation that was on the screen, within ten seconds. Where a press opened a system picker,
   only that picker's answer can spend it, once, within ten minutes; a passkey window's answer likewise
-  seals only within the request's ten minutes (`ARCHITECTURE.md` has the per-dialog rules). A repeating
+  seals only within the request's ten minutes (`docs/writes.md` has the rules for each dialog). A repeating
   key, a double click and a click that only brought the window forward count as no press. A press that
   came through the accessibility interface passes only after the person has confirmed exactly that
   change to the computer, with the few exceptions named below. A few steps the app takes by itself, such
-  as opening again after CortexKit restarted, pass no gate; `ARCHITECTURE.md` lists them.
+  as opening again after CortexKit restarted, pass no gate; `docs/writes.md` lists them.
 - **Nothing is sent twice by itself.** The app repeats a write only where the module takes it at most
-  once under its first id, or where the first try certainly took nothing. `ARCHITECTURE.md` lists those
+  once under its first id, or where the first try certainly took nothing. `docs/writes.md` lists those
   cases.
 - **It has no door for other programs.** It has no link type of its own and opens no network port. Its
   command line can open sample data, or a window that only looks: that one sends nothing and saves nothing.

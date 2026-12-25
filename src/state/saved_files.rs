@@ -212,11 +212,11 @@ mod tests {
         }
     }
 
-    /// The list in STRUCTURE.md names what the app saves. A file added there
+    /// The list in docs/where.md names what the app saves. A file added there
     /// has to be copied and checked here too.
     #[test]
     fn every_saved_file_the_map_names_is_copied() {
-        let map = include_str!("../../STRUCTURE.md");
+        let map = include_str!("../../docs/where.md");
         let line = map
             .lines()
             .find(|line| line.contains("Saved settings and drafts live in"))

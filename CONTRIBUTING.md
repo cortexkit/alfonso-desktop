@@ -1,6 +1,6 @@
 # Contributing to Alfonso Desktop
 
-`ARCHITECTURE.md` explains how the app works, `STRUCTURE.md` where things are. Read the first before a
+`ARCHITECTURE.md` explains how the app works, `STRUCTURE.md` where things are, and `docs/` has the details of each area. Read the first before a
 change that is more than a small fix.
 
 ## Agree the design first
