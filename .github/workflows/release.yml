@@ -1,7 +1,15 @@
 name: Release Alfonso Desktop
 
+# A version is built once. Pushing a commit to `release/vX.Y.Z` makes its final
+# files, signed and with Apple's ticket, and publishes nothing: people install
+# and test those files. Pushing the tag `vX.Y.Z` on the same commit builds
+# nothing and publishes exactly them.
+#
+# A run started by hand is a rehearsal: its files are labelled as one and carry
+# no ticket.
 on:
   push:
+    branches: ['release/v[0-9]*']
     tags: ['v[0-9]*']
   workflow_dispatch:
 
@@ -15,6 +23,7 @@ concurrency:
 jobs:
   archives:
     name: Build and package (${{ matrix.platform }})
+    if: github.ref_type == 'branch'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -70,7 +79,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Require public source code when a license needs it
-        if: github.ref_type == 'tag' && github.event.repository.private
+        if: github.event_name == 'push' && github.event.repository.private
         shell: bash
         run: |
           python - <<'PY'
@@ -199,7 +208,7 @@ jobs:
             printf '%s\n' "$floor" > "dist/glibc-$PLATFORM.txt"
           fi
 
-      - name: Sign, notarize on tags, and package Alfonso.app and Alfonso Setup.app
+      - name: Sign, notarize for a release, and package Alfonso.app and Alfonso Setup.app
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -214,8 +223,8 @@ jobs:
           set -euo pipefail
           set +x
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:?Developer ID Application certificate is required for a tag build}"
-            : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:?Developer ID Application certificate password is required for a tag build}"
+            : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_BASE64:?Developer ID Application certificate is required for a release build}"
+            : "${DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD:?Developer ID Application certificate password is required for a release build}"
           fi
 
           # Send passwords to security on stdin, not in process arguments.
@@ -326,49 +335,83 @@ jobs:
           path: dist/
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          # A release's files wait for their tag.
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
           overwrite: true
 
-  publish:
-    name: Publish all five archives
-    if: github.event_name == 'push'
+  candidate:
+    name: Check the five finished systems together
+    if: github.event_name == 'push' && github.ref_type == 'branch'
     needs: archives
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
-      # First, since a checkout empties the folder: the release's text is in it.
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: .cortexkit/release-notes
+          persist-credentials: false
+          sparse-checkout: |
+            .cortexkit/release-notes
+            script/release
       - uses: actions/download-artifact@v4
         with:
           pattern: alfonso-desktop-*
           path: dist
           merge-multiple: true
+      - name: Check that every archive is whole, and list them
+        run: |
+          bash script/release/check-finished.sh dist
+          test -s ".cortexkit/release-notes/${GITHUB_REF_NAME#release/}.md"
+          { echo '```'; cat dist/*.zip.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish all five archives
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # First, since a checkout empties the folder: the release's text is in it.
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .cortexkit/release-notes
+            script/release
+      # The files that were tested, never new ones: those of the newest green
+      # run for this very commit on this version's branch.
+      - name: Find the run that made this version's files
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success&per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_branch == \"release/$GITHUB_REF_NAME\")] | first | .id // empty")
+          if [[ -z "$run" ]]; then
+            echo "No green run on release/$GITHUB_REF_NAME made files from $GITHUB_SHA. Push that branch first." >&2
+            exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "The files are those of run $run." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: alfonso-desktop-*
+          path: dist
+          merge-multiple: true
+          run-id: ${{ steps.candidate.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Verify the assets and publish the GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: dist
         run: |
+          bash ../script/release/check-finished.sh .
           assets=()
           for platform in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
             archive="alfonso-desktop-$platform.zip"
-            test -s "$archive"
-            shasum -a 256 "$archive" | cmp - "$archive.sha256"
             assets+=("$archive" "$archive.sha256")
-            # Alfonso Setup's archive must be whole too. It stays with the
-            # workflow run and is not attached to the release, as setting
-            # CortexKit up from it is not offered to people yet.
-            setup="alfonso-setup-$platform.zip"
-            test -s "$setup"
-            shasum -a 256 "$setup" | cmp - "$setup.sha256"
           done
           x64=$(<glibc-linux-x64.txt)
           arm64=$(<glibc-linux-arm64.txt)
-          version_pattern='^[0-9]+\.[0-9]+(\.[0-9]+)?$'
-          [[ "$x64" =~ $version_pattern && "$arm64" =~ $version_pattern ]]
           floor=$(printf '%s\n' "$x64" "$arm64" | sort -V | tail -n 1)
           # What the version brings, written by hand, then what each system's
           # files are. A version without its text isn't released.

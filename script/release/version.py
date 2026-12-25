@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set the app version for a tag build, or label a rehearsal without editing it."""
+"""Set the app version for a release build, or label a rehearsal without editing it."""
 
 import argparse
 import json
@@ -80,10 +80,10 @@ def main():
     current = manifest_version(args.root)
 
     if event == "push":
-        tag = os.environ.get("GITHUB_REF_NAME", "")
-        if not re.fullmatch(rf"v{VERSION}", tag):
-            fail(f"Invalid release tag {tag!r}: expected stable vX.Y.Z (no prerelease or build metadata)")
-        version = label = tag[1:]
+        branch = os.environ.get("GITHUB_REF_NAME", "")
+        if not re.fullmatch(rf"release/v{VERSION}", branch):
+            fail(f"Invalid release branch {branch!r}: expected release/vX.Y.Z (no prerelease or build metadata)")
+        version = label = branch.removeprefix("release/v")
         if current != version:
             write_version(args.root, manifest, current, version)
     elif event == "workflow_dispatch":
@@ -93,7 +93,7 @@ def main():
         version = current
         label = f"{version}-rehearsal.{run}"
     else:
-        fail("Expected a tag push or a manual release rehearsal")
+        fail("Expected a push to a release branch or a manual release rehearsal")
 
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8", newline="\n") as stream:

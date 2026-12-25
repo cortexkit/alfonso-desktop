@@ -23,12 +23,12 @@ grep -Fq '0.1.0-rehearsal.17' "$GITHUB_STEP_SUMMARY"
 cmp Cargo.toml manifest.before
 cmp Cargo.lock lock.before
 
-for tag in v1.2 v01.2.3 v1.2.3-rc.1 v1.2.3+build v1.2.3.4; do
-    if GITHUB_EVENT_NAME=push GITHUB_REF_NAME="$tag" python3 "$scripts/version.py" . 2> error; then
-        echo "Accepted invalid release tag $tag" >&2
+for branch in release/v1.2 release/v01.2.3 release/v1.2.3-rc.1 release/v1.2.3+build release/v1.2.3.4 v1.2.3; do
+    if GITHUB_EVENT_NAME=push GITHUB_REF_NAME="$branch" python3 "$scripts/version.py" . 2> error; then
+        echo "Accepted invalid release branch $branch" >&2
         exit 1
     fi
-    grep -Fq 'expected stable vX.Y.Z' error
+    grep -Fq 'expected release/vX.Y.Z' error
 done
 cmp Cargo.toml manifest.before
 cmp Cargo.lock lock.before
@@ -41,7 +41,7 @@ refuse_lock() {
     local name=$1 reason=$2
     cp Cargo.lock refused.lock
     : > "$GITHUB_OUTPUT"
-    if GITHUB_EVENT_NAME=push GITHUB_REF_NAME=v12.4.10 python3 "$scripts/version.py" . 2> error; then
+    if GITHUB_EVENT_NAME=push GITHUB_REF_NAME=release/v12.4.10 python3 "$scripts/version.py" . 2> error; then
         printf 'Accepted %s\n' "$name" >&2
         exit 1
     fi
@@ -67,9 +67,9 @@ refuse_lock 'one local alfonso-desktop lock entry at the wrong version' 'Cargo.l
 
 cp lock.before Cargo.lock
 : > "$GITHUB_OUTPUT"
-GITHUB_EVENT_NAME=push GITHUB_REF_NAME=v12.4.10 python3 "$scripts/version.py" .
+GITHUB_EVENT_NAME=push GITHUB_REF_NAME=release/v12.4.10 python3 "$scripts/version.py" .
 printf 'version=12.4.10\nlabel=12.4.10\n' | diff -u - "$GITHUB_OUTPUT"
 cargo build --locked --offline --target-dir "$fixture/target"
 [[ $(target/debug/alfonso-desktop) == 12.4.10 ]]
 echo 'Passed: exactly one local alfonso-desktop lock entry at the manifest version'
-echo 'Passed: rehearsal label without Cargo changes, five invalid tags, and stable tag version in a locked build'
+echo 'Passed: rehearsal label without Cargo changes, six invalid branches, and the release version in a locked build'
