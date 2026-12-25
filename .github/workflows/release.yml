@@ -192,7 +192,7 @@ jobs:
       # The app shows this file in Settings. A list it can't read stops the
       # release here, not on a person's Licenses page.
       - name: Check that the app can read its license texts
-        shell: bash
+        # Not in bash: on Windows its own `link` stands before Microsoft's linker.
         run: cargo run --locked -p alfonso-core --example licenses_file -- target/${{ matrix.target }}/release/THIRD-PARTY-NOTICES.md
 
       - name: Package Linux executables and measure the glibc floor
@@ -278,6 +278,8 @@ jobs:
             security_command unlock-keychain -p "$keychain_password" "$keychain"
             security_command import "$work/developer-id.p12" -k "$keychain" -P "$DEVELOPER_ID_APPLICATION_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
             rm -f -- "$work/developer-id.p12"
+            # codesign looks for a key only in the keychains of the search list.
+            security list-keychains -d user -s "$keychain"
             security_command set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
             args+=(--keychain "$keychain")
           else
